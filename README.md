@@ -2,7 +2,7 @@
 
 一个 Flutter 客户端，集中管理多个邮箱与域名。手机和电脑共享界面与业务代码，现有邮箱继续负责邮件收投。
 
-源码仓库：[CNB / answer/MailIsle](https://cnb.cool/answer/MailIsle)。镜像构建和自托管见 [CNB 部署说明](docs/cnb-deployment.md)。
+源码仓库 [CNB / answer/MailIsle](https://cnb.cool/answer/MailIsle) · [自托管部署](docs/cnb-deployment.md) · [Apache-2.0](LICENSE) · [第三方许可](third-party/README.md)
 
 ## 项目结构
 

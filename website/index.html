@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="信屿 MailIsle 是可自托管的邮件客户端。把多个邮箱的往来按联系人整理，在手机和电脑上继续读信和写信。">
+  <meta name="referrer" content="no-referrer">
+  <title>信屿 MailIsle · 多个邮箱，一个收件箱</title>
+  <link rel="icon" href="assets/mailisle.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top wrap">
+    <a class="brand" href="./" aria-label="信屿首页"><img src="assets/mailisle.png" width="40" height="40" alt=""><span>信屿 <small>MailIsle</small></span></a>
+    <nav aria-label="主导航">
+      <a href="#use">使用方式</a>
+      <a href="privacy.html">隐私与数据</a>
+      <a href="https://cnb.cool/answer/MailIsle">源码</a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="headline">
+      <div class="hero-copy">
+        <h1 id="headline">多个邮箱，<br><em>一个收件箱。</em></h1>
+        <p>把工作与生活里的邮件按联系人整理。先看未读，需要时再加载历史。在手机和电脑之间继续同一封草稿。</p>
+        <div class="actions">
+          <a class="button primary" href="#self-host">自托管信屿</a>
+          <a class="button" href="#hosted">了解官方托管</a>
+        </div>
+      </div>
+      <figure class="preview">
+        <div class="window">
+          <div class="window-head"><img src="assets/mailisle.png" alt="" width="24" height="24"><span>信屿</span><span class="window-mode">全部邮箱</span></div>
+          <div class="inbox">
+            <div class="inbox-list">
+              <strong>对话</strong>
+              <div class="contact active"><span class="avatar forest">林</span><span>林一<span class="snippet">周四的展览安排</span></span><i aria-label="未读"></i></div>
+              <div class="contact"><span class="avatar stone">程</span><span>程宁<span class="snippet">行程已确认</span></span></div>
+              <div class="contact"><span class="avatar clay">周</span><span>周然<span class="snippet">发你一份草图</span></span></div>
+            </div>
+            <div class="thread">
+              <div class="thread-head"><strong>林一</strong><span>周四的展览安排</span></div>
+              <span class="day">今天</span>
+              <div class="message incoming">我把展览时间整理好了，周四下午两点见。</div>
+              <div class="message outgoing">收到，到时见。</div>
+              <div class="composer">写邮件…</div>
+            </div>
+          </div>
+        </div>
+        <figcaption>界面示意，内容为虚构邮件。</figcaption>
+      </figure>
+    </section>
+
+    <section class="features wrap" aria-label="常用功能">
+      <article><h2>按联系人阅读</h2><p>同一个人的往来集中在一个对话。首屏先显示未读，往上翻可以逐页查看历史。</p></article>
+      <article><h2>跨邮箱找信</h2><p>按主题、联系人、附件名和日期搜索收件与已发邮件，点击结果定位原信。</p></article>
+      <article><h2>跨设备续写</h2><p>在同一个实例登录，草稿正文和附件同步后可在另一台设备接着写。</p></article>
+    </section>
+
+    <section id="use" class="choices">
+      <div class="wrap">
+        <h2 class="section-title">选择使用方式</h2>
+        <div class="choice-grid">
+          <article id="self-host" class="choice">
+            <h3>自托管</h3>
+            <p>在自己的服务器运行客户端和邮件网关，管理邮箱凭据、邮件缓存、草稿和备份。可以连接现有 IMAP/SMTP 邮箱，OAuth 由实例运营者配置。</p>
+            <a class="button primary" href="https://cnb.cool/answer/MailIsle">查看源码与部署文档</a>
+          </article>
+          <article id="hosted" class="choice">
+            <h3>官方托管</h3>
+            <p>面向希望直接连接邮箱的用户。官方服务处于邀请测试准备阶段，服务入口和支持的授权方式会在这里更新。</p>
+            <a class="button" href="privacy.html">查看数据处理说明</a>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="bottom wrap"><a class="brand" href="./"><img src="assets/mailisle.png" width="32" height="32" alt=""><span>信屿 <small>MailIsle</small></span></a><nav aria-label="页脚"><a href="privacy.html">隐私与数据</a><a href="https://cnb.cool/answer/MailIsle">项目仓库</a></nav></footer>
+</body>
+</html>

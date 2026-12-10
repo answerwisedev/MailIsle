@@ -50,3 +50,13 @@ OAuth 自动检查使用隔离的令牌交换替身，验证 state、PKCE、回�
 需要代理 Google 令牌交换时，设置 `mailisle.oauth.google-token-proxy=http://proxy.example.com:3128`。Gmail 的 IMAP/SMTP 可通过 `mailisle.gmail-mail-proxy` 单独配置，范围仅包括 `imap.gmail.com:993` 和 `smtp.gmail.com:465` 的隐式 TLS。
 
 代理应限制来源及 CONNECT 目标并保持端到端 TLS 验证。代理 URL 不带凭据、路径或查询串。反向代理应避免记录 OAuth 回调查询串及 Referer。
+
+## 仅部署者本人使用 Gmail
+
+新建 Google OAuth 项目时，若只有创建者自己的 Google 账号需要连接，可以使用 [Personal mode](https://support.google.com/cloud/answer/15544987)。该模式只授权创建者账号，选择后无法将同一项目转换为供其他用户使用的 External 应用。团队测试和官方托管应分别使用自己的应用和回调。
+
+## 官方托管的 Gmail API 切换
+
+当前 Gmail 接入使用 IMAP/SMTP。官方托管将以 `gmail.modify` 为目标，先在单独的测试 OAuth 项目验证账户身份、收件和已发送、正文及附件、发送和回复、已读、收藏、搜索与移入垃圾箱。Gmail API 模式将由用户重新授权；需要保留现有信屿账户身份，并处理旧 IMAP 邮件定位与历史缓存。Gmail 永久删除由 Gmail 网页端完成。
+
+`gmail.modify` 仍是 Google 受限权限。验证首页、隐私政策和回调域名后，再按实际数据处理情况提交审核。迁移期间继续保留现有入口，单独验证新入口与授权后再扩大邀请范围。 [Gmail 权限说明](https://developers.google.com/workspace/gmail/api/auth/scopes) · [应用审核](https://support.google.com/cloud/answer/13463073)

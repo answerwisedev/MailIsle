@@ -11,3 +11,25 @@
 Compose 默认只在容器网络里开放服务。部署平台应把反向代理接到该网络。本机调试可以使用仓库根目录的 [启动步骤](../README.md#本机启动)。
 
 后端实例及其数据卷应一一对应。备份时保留数据库、加密密钥及私有配置，确保备份能够一致恢复。启用 OAuth 的实例应配置自己的应用和回调地址。 [OAuth 接入](oauth.md)
+
+## 从源码构建并在本机运行
+
+需要 JDK 17、`MailApp/.fvmrc` 中指定的 Flutter，以及 Docker Compose。以下命令在仓库根目录执行。首次执行前创建自己的 `deploy/application-local.properties`。
+
+```sh
+(cd MailServer && ./gradlew bootJar)
+./scripts/flutter.sh pub get --enforce-lockfile
+./scripts/flutter.sh build web --release --no-pub --no-web-resources-cdn
+docker build -f MailServer/Dockerfile.release -t mailisle-server:local .
+docker build -f MailApp/Dockerfile.release -t mailisle-web:local .
+
+export MAILISLE_SERVER_IMAGE=mailisle-server:local
+export MAILISLE_WEB_IMAGE=mailisle-web:local
+docker compose -f deploy/compose.yml -f deploy/compose.local.yml up -d
+```
+
+打开 `http://127.0.0.1:8080`。首次创建管理员账号时，从后端容器的 `/app/data/setup-token` 读取初始化口令，并在本机填写。生产部署使用前面的 HTTPS 反向代理方式。
+
+## 官网与应用入口
+
+`website/` 是独立静态官网，可直接部署至 `mailisle.com`。官方应用规划使用 `app.mailisle.com`，Web 和 API 由同一 HTTPS 域名服务。配置新域名时先验证首页、隐私说明、应用健康和 Google 回调，再开放邀请入口。已有实例切换时，应保留原数据卷、加密密钥和私有配置。
