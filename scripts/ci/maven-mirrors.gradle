@@ -1,0 +1,19 @@
+// CI-only public mirrors, following ConsoleServer's CNB routing.
+// No private artifacts or repository credentials are needed by MailServer.
+settingsEvaluated { settings ->
+    settings.pluginManagement.repositories {
+        maven { name = 'TencentPluginMirror'; url = 'https://mirrors.tencent.com/nexus/repository/maven-public/' }
+        maven { name = 'HuaweiPluginFallback'; url = 'https://repo.huaweicloud.com/repository/maven/' }
+        gradlePluginPortal()
+    }
+}
+gradle.beforeProject { project ->
+    project.repositories.maven {
+        name = 'TencentPublicMirror'
+        url = project.uri('https://mirrors.tencent.com/nexus/repository/maven-public/')
+    }
+    project.repositories.maven {
+        name = 'HuaweiPublicFallback'
+        url = project.uri('https://repo.huaweicloud.com/repository/maven/')
+    }
+}

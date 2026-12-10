@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "MailIsle"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "MailIsle"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "MailIsle"
+    }
+  ]
+}

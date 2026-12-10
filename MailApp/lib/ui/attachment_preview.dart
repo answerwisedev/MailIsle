@@ -1,0 +1,455 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../mail_media.dart';
+import '../models.dart';
+import '../platform/attachment_files.dart' as platform;
+import 'pdf_attachment_body.dart' deferred as pdf;
+import 'theme.dart';
+
+final _textPreviews = Expando<({String? text, bool truncated})>();
+Future<void>? _pdfPreparation;
+bool _pdfPrepared = false;
+
+Future<void>? _preparePdf() {
+  // A warmed-up engine needs no asynchronous readiness check.
+  if (_pdfPrepared) return null;
+  return _pdfPreparation ??= pdf
+      .loadLibrary()
+      .then((_) => pdf.preparePdfAttachment())
+      .then<void>((_) {
+        _pdfPrepared = true;
+      })
+      .whenComplete(() {
+        _pdfPreparation = null;
+      });
+}
+
+({String? text, bool truncated}) _decodeTextPreview(Uint8List bytes) {
+  try {
+    return decodeAttachmentTextPreview(bytes);
+  } on FormatException {
+    return (text: null, truncated: false);
+  }
+}
+
+Future<void> saveMailAttachment(
+  BuildContext context,
+  Uint8List bytes,
+  String name,
+  String mime,
+) async {
+  final filename = safeAttachmentName(name);
+  if (!kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform.name == 'ohos')) {
+    final file = XFile.fromData(bytes, name: filename, mimeType: mime);
+    final box = context.findRenderObject() as RenderBox?;
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [file],
+        fileNameOverrides: [filename],
+        sharePositionOrigin: box == null
+            ? null
+            : box.localToGlobal(Offset.zero) & box.size,
+      ),
+    );
+  } else {
+    await platform.saveAttachmentBytes(bytes, filename, mime);
+  }
+}
+
+Future<void> showAttachmentPreview(
+  BuildContext context,
+  MailMediaSession session, {
+  MailAttachment? attachment,
+  MailImageAsset? image,
+  bool allowExternal = false,
+}) {
+  final closed = Completer<void>();
+  void close() {
+    if (!closed.isCompleted) closed.complete();
+  }
+
+  final bytes = _previewDownload(
+    session,
+    attachment,
+    image,
+    allowExternal,
+    closed.future,
+  );
+  bytes?.ignore();
+  final route = MaterialPageRoute<void>(
+    builder: (_) => AttachmentPreview(
+      session: session,
+      attachment: attachment,
+      image: image,
+      allowExternal: allowExternal,
+      initialBytes: bytes,
+      downloadLifetime: closed,
+    ),
+  );
+  unawaited(route.completed.whenComplete(close));
+  return Navigator.push(context, route).whenComplete(close);
+}
+
+Future<Uint8List>? _previewDownload(
+  MailMediaSession session,
+  MailAttachment? attachment,
+  MailImageAsset? image,
+  bool allowExternal,
+  Future<void> until,
+) {
+  if (image != null) {
+    return session.image(image, allowExternal: allowExternal, until: until);
+  }
+  if (attachment == null ||
+      attachmentKind(attachment) == AttachmentKind.other) {
+    return null;
+  }
+  return session.file(attachment, until: until);
+}
+
+class AttachmentPreview extends StatefulWidget {
+  const AttachmentPreview({
+    super.key,
+    required this.session,
+    this.attachment,
+    this.image,
+    this.allowExternal = false,
+    this.initialBytes,
+    this.downloadLifetime,
+  }) : assert(attachment != null || image != null);
+  final MailMediaSession session;
+  final MailAttachment? attachment;
+  final MailImageAsset? image;
+  final bool allowExternal;
+  final Future<Uint8List>? initialBytes;
+  final Completer<void>? downloadLifetime;
+  @override
+  State<AttachmentPreview> createState() => _AttachmentPreviewState();
+}
+
+class _AttachmentPreviewState extends State<AttachmentPreview> {
+  late final _downloadLifetime = widget.downloadLifetime ?? Completer<void>();
+  Future<Uint8List>? _bytes;
+  Uint8List? _initialData, _displayedBytes;
+  bool _busy = false;
+  bool _previewTooLarge = false;
+  bool _highResolution = false;
+  bool _pdfShown = false;
+  final _transform = TransformationController();
+  late final Future<void>? _pdfReady;
+  MailAttachment? get _file => widget.attachment ?? widget.image?.attachment;
+  String get _name =>
+      _file?.name ??
+      (widget.image!.label.isEmpty ? '邮件图片.png' : widget.image!.label);
+  String get _mime => _file?.contentType ?? 'image/png';
+  AttachmentKind get _kind =>
+      widget.image != null ? AttachmentKind.image : attachmentKind(_file!);
+  @override
+  void initState() {
+    super.initState();
+    if (_kind == AttachmentKind.pdf) {
+      _pdfReady = _preparePdf();
+      _pdfReady?.ignore();
+    }
+    _load(prestarted: widget.initialBytes);
+    final image = widget.image;
+    _initialData = image != null
+        ? widget.session.cachedImagePreview(
+            image,
+            allowExternal: widget.allowExternal,
+          )
+        : _kind == AttachmentKind.other
+        ? null
+        : widget.session.cachedFilePreview(_file!);
+  }
+
+  void _load({Future<Uint8List>? prestarted}) {
+    final bytes =
+        prestarted ??
+        _previewDownload(
+          widget.session,
+          widget.attachment,
+          widget.image,
+          widget.allowExternal,
+          _downloadLifetime.future,
+        );
+    if (identical(_bytes, bytes)) return;
+    _bytes = bytes;
+    _previewTooLarge = false;
+    unawaited(
+      bytes?.then<void>(
+        (_) {},
+        onError: (Object error) {
+          if (identical(_bytes, bytes)) {
+            _previewTooLarge = error is MailPreviewLimitExceeded;
+          }
+        },
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    if (!_downloadLifetime.isCompleted) _downloadLifetime.complete();
+    _transform.dispose();
+    super.dispose();
+  }
+
+  Future<void> _action(bool open) async {
+    if (_busy) return;
+    final file = _file;
+    setState(() {
+      _busy = true;
+      if (file == null || !_previewTooLarge) _load();
+    });
+    try {
+      final bytes = await (file != null
+          ? widget.session.fileForSave(file, lifetime: _downloadLifetime)
+          : _bytes!);
+      if (!mounted || ModalRoute.of(context)?.isActive == false) return;
+      final imageFile = file == null
+          ? mailImageFile(widget.image!, bytes)
+          : null;
+      final name = imageFile?.name ?? _name, mime = imageFile?.mime ?? _mime;
+      if (open) {
+        await platform.openAttachmentBytes(bytes, name, mime);
+      } else {
+        await saveMailAttachment(context, bytes, name, mime);
+      }
+    } catch (error) {
+      if (mounted && ModalRoute.of(context)?.isActive != false) {
+        showError(context, error);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _imageFailure(Uint8List bytes) {
+    final image =
+        widget.image ??
+        MailImageAsset('attachment:${_file!.part}', attachment: _file);
+    final canRetry = image.attachment != null || image.external;
+    return DefaultTextStyle.merge(
+      style: const TextStyle(color: Colors.white),
+      child: _failure(
+        canRetry ? '图片暂时无法预览，可重新加载或保存后打开' : '此图片格式暂不能预览，请保存后打开',
+        onRetry: canRetry
+            ? () {
+                widget.session.invalidateImagePreview(image, bytes);
+                setState(() {
+                  _initialData = null;
+                  _load();
+                });
+              }
+            : null,
+      ),
+    );
+  }
+
+  Widget _failure(String message, {VoidCallback? onRetry}) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.description_outlined, size: 44, color: muted),
+          const SizedBox(height: 14),
+          Text(message, textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          if (onRetry != null)
+            TextButton(
+              onPressed: _busy ? null : onRetry,
+              child: const Text('重新加载'),
+            ),
+          if (_file != null && canOpenAttachment(_file!) && !kIsWeb)
+            TextButton.icon(
+              onPressed: _busy ? null : () => _action(true),
+              icon: const Icon(Icons.open_in_new),
+              label: const Text('用其他应用打开'),
+            ),
+          TextButton.icon(
+            onPressed: _busy ? null : () => _action(false),
+            icon: const Icon(Icons.download),
+            label: const Text('保存附件'),
+          ),
+        ],
+      ),
+    ),
+  );
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      actions: [
+        if (_kind == AttachmentKind.image)
+          IconButton(
+            onPressed: () => _transform.value = Matrix4.identity(),
+            tooltip: '还原大小',
+            icon: const Icon(Icons.fit_screen),
+          ),
+        if (_file != null && canOpenAttachment(_file!) && !kIsWeb)
+          IconButton(
+            onPressed: _busy ? null : () => _action(true),
+            tooltip: '用其他应用打开',
+            icon: const Icon(Icons.open_in_new),
+          ),
+        IconButton(
+          onPressed: _busy ? null : () => _action(false),
+          tooltip: '保存附件',
+          icon: _busy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.download_outlined),
+        ),
+      ],
+    ),
+    body: FutureBuilder<Uint8List>(
+      key: ObjectKey(_bytes),
+      future: _bytes,
+      initialData: _initialData,
+      builder: (context, snapshot) {
+        final active = ModalRoute.of(context)?.isActive != false;
+        // A shared save can finish while this preview animates out.
+        if (active) _displayedBytes = snapshot.data;
+        final bytes = _displayedBytes;
+        if (snapshot.connectionState == ConnectionState.done &&
+            snapshot.hasError &&
+            active) {
+          final error = snapshot.error;
+          if (error is MailPreviewLimitExceeded && _file != null) {
+            return _failure('$error，可保存后查看');
+          }
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text('${snapshot.error}', textAlign: TextAlign.center),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(_load);
+                  },
+                  child: const Text('重新加载'),
+                ),
+              ],
+            ),
+          );
+        }
+        final kind = _kind;
+        if (bytes == null && kind != AttachmentKind.other) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        switch (kind) {
+          case AttachmentKind.image:
+            return ColoredBox(
+              color: const Color(0xFF1F2528),
+              child: SizedBox.expand(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    const maxSize = 3200;
+                    final density = MediaQuery.devicePixelRatioOf(context)
+                        .clamp(1.0, double.infinity);
+                    int decodeSize(double size) => _highResolution
+                        ? maxSize
+                        : (size * density).ceil().clamp(1, maxSize);
+                    return InteractiveViewer(
+                      transformationController: _transform,
+                      minScale: .5,
+                      maxScale: 8,
+                      onInteractionEnd: (_) {
+                        if (!_highResolution &&
+                            _transform.value.getMaxScaleOnAxis() > 1) {
+                          setState(() => _highResolution = true);
+                        }
+                      },
+                      child: Center(
+                        child: Image(
+                          image: ResizeImage(
+                            MemoryImage(bytes!),
+                            width: decodeSize(constraints.maxWidth),
+                            height: decodeSize(constraints.maxHeight),
+                            policy: ResizeImagePolicy.fit,
+                          ),
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, error, stack) =>
+                              _imageFailure(bytes),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+          case AttachmentKind.pdf:
+            Widget unavailable() => _failure('PDF 暂时无法预览，可保存或用其他应用打开');
+            return FutureBuilder<void>(
+              future: _pdfReady,
+              builder: (context, readiness) {
+                if (readiness.hasError) return unavailable();
+                if ((_pdfReady != null &&
+                        readiness.connectionState != ConnectionState.done) ||
+                    (!_pdfShown && ModalRoute.of(context)?.isActive == false)) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                _pdfShown = true;
+                return pdf.PdfAttachmentBody(
+                  bytes: bytes!,
+                  sourceName:
+                      'mail:${widget.session.mail.summary.id}:${_file!.part}',
+                  onUnavailable: unavailable,
+                );
+              },
+            );
+          case AttachmentKind.text:
+            final (:text, :truncated) = _textPreviews[bytes!] ??=
+                _decodeTextPreview(bytes);
+            if (text == null) {
+              return _failure('此文本编码暂不支持，可保存或用其他应用打开');
+            }
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: SelectionArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (truncated)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          '仅预览前 20 万字，保存后可查看完整文件。',
+                          style: TextStyle(color: muted),
+                        ),
+                      ),
+                    Text(
+                      text,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 14,
+                        height: 1.6,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          case AttachmentKind.other:
+            return _failure('此类型暂不支持内嵌预览');
+        }
+      },
+    ),
+  );
+}

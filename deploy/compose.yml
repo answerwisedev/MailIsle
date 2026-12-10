@@ -1,0 +1,22 @@
+services:
+  mailisle-server:
+    image: ${MAILISLE_SERVER_IMAGE:?Set the backend image with its immutable tag}
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 0.5
+    expose:
+      - "8086"
+    volumes:
+      - mailisle-data:/app/data
+      - ./application-local.properties:/app/config/application-local.properties:ro
+  mailisle-web:
+    image: ${MAILISLE_WEB_IMAGE:?Set the matching Web image with its immutable tag}
+    restart: unless-stopped
+    mem_limit: 128m
+    expose:
+      - "8080"
+    depends_on:
+      mailisle-server:
+        condition: service_healthy
+volumes:
+  mailisle-data:

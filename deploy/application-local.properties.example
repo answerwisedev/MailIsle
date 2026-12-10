@@ -1,0 +1,25 @@
+# This file contains no credentials. Put the real file in the deployment volume,
+# readable by container UID 10001, not in Git or the Docker build context.
+# Tomcat trusts private-network proxies (the Nginx container) and takes the
+# rightmost untrusted X-Forwarded-For address, so clients cannot choose their IP.
+# If a public CDN or load balancer sits in front, list it in
+# server.tomcat.remoteip.trusted-proxies (a regular expression).
+server.forward-headers-strategy=native
+mailisle.data-directory=/app/data
+mailisle.cors-origins=https://mail.example.com
+mailisle.session-hours=168
+# Keep TLS verification and the public mail-host allowlist enabled.
+# Add any future self-hosted IMAP/SMTP hosts explicitly.
+# OAuth applications remain optional; configure their public HTTPS callbacks
+# as described in docs/oauth.md when enabling Google/Microsoft login.
+
+# JMAP has its own exact host allowlist; keep API/download on the same origin.
+mailisle.allowed-jmap-hosts=api.fastmail.com
+# mailisle.oauth.google.client-id=
+# mailisle.oauth.google.client-secret=
+# mailisle.oauth.google.redirect-uri=https://mail.example.com/api/v1/oauth/callback/google
+# Optional, restricted HTTP CONNECT route; keeps TLS verification against Google.
+# mailisle.oauth.google-token-proxy=http://YOUR_RESTRICTED_PROXY_HOST:3128
+# mailisle.oauth.microsoft.client-id=
+# mailisle.oauth.microsoft.client-secret=
+# mailisle.oauth.microsoft.redirect-uri=https://mail.example.com/api/v1/oauth/callback/microsoft

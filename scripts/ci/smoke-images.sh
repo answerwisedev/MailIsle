@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+base=${1:?Missing image namespace}
+revision=${2:?Missing commit}
+run="mailisle-ci-$(printf '%s' "$revision" | cut -c1-12)-$$"
+cleanup() {
+    docker rm -f "$run-web" "$run-server" >/dev/null 2>&1 || true
+    docker network rm "$run" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT HUP INT TERM
+docker network create "$run" >/dev/null
+docker run -d --name "$run-server" --network "$run" --network-alias mailisle-server \
+    --memory 768m --cpus 0.5 --tmpfs /app/data:uid=10001,gid=10001,mode=0700 \
+    "$base/server:$revision" >/dev/null
+ready=false
+for attempt in $(seq 1 40); do
+    if docker exec "$run-server" curl --fail --silent http://127.0.0.1:8086/api/v1/system/status >/dev/null 2>&1; then
+        ready=true
+        break
+    fi
+    sleep 2
+done
+[ "$ready" = true ] || { echo 'Backend container did not become ready' >&2; exit 1; }
+[ "$(docker inspect --format '{{.Config.User}}' "$run-server")" = '10001:10001' ]
+code=$(docker exec "$run-server" curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/v1/accounts)
+[ "$code" = 401 ] || { echo 'Backend authentication smoke failed' >&2; exit 1; }
+docker exec "$run-server" test -r /app/data/credentials.key
+docker run -d --name "$run-web" --network "$run" "$base/web:$revision" >/dev/null
+ready=false
+for attempt in $(seq 1 20); do
+    if docker exec "$run-web" wget -q -O /dev/null http://127.0.0.1:8080/index.html >/dev/null 2>&1; then
+        ready=true
+        break
+    fi
+    sleep 1
+done
+[ "$ready" = true ] || { echo 'Web container did not become ready' >&2; exit 1; }
+docker exec "$run-web" wget -q -O - http://127.0.0.1:8080/api/v1/system/status | grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false'
+echo 'Container smoke passed: non-root backend, persistent key path, protected API, Web and reverse proxy.'

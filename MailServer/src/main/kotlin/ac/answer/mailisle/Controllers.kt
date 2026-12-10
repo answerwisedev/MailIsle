@@ -1,0 +1,252 @@
+package ac.answer.mailisle
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.validation.Valid
+import org.springframework.http.CacheControl
+import org.springframework.http.ContentDisposition
+import org.springframework.http.HttpHeaders
+import org.springframework.http.MediaType
+import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.*
+import org.springframework.web.multipart.MultipartFile
+import java.nio.charset.StandardCharsets
+
+private const val RESPONSE_CACHE_LIMIT = 2 * 1024 * 1024
+private const val RESPONSE_CACHE_TOTAL_LIMIT = 8 * 1024 * 1024
+// Switching between recent conversations or messages reuses their encoded bodies.
+private const val RECENT_RESPONSES = 16
+// Below proxy and graceful-shutdown limits, above typical idle-connection timeouts.
+private const val CHANGE_WAIT_MS = 25_000L
+
+internal fun revalidate(mapper: ObjectMapper, resource: String, data: Any): ResponseEntity<ByteArray> {
+    val body = mapper.writeValueAsBytes(ApiResponse(data = data))
+    return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+        .cacheControl(CacheControl.noStore())
+        .eTag("W/\"mailisle-$resource-${sha256(body)}\"")
+        .body(body)
+}
+
+/** Reuses encoded responses for recently viewed keys, bounded by entry count and total bytes. */
+internal class ResponseCache<T : Any>(private val mapper: ObjectMapper, private val resource: String,
+    private val maxEntries: Int = 1) {
+    private data class Snapshot<T>(val data: T, val response: ResponseEntity<ByteArray>, val bytes: Int)
+
+    private val snapshots = LinkedHashMap<Pair<String,String?>,Snapshot<T>>(maxEntries*2,0.75f,true)
+    private var totalBytes = 0
+
+    fun render(ownerId: String, data: T, key: String? = null): ResponseEntity<ByteArray> {
+        val slot = ownerId to key
+        synchronized(snapshots) { snapshots[slot] }?.takeIf { it.data == data }?.let { return it.response }
+        val response = revalidate(mapper,resource,data)
+        val bytes = response.body?.size ?: 0
+        synchronized(snapshots) {
+            snapshots.remove(slot)?.let { totalBytes -= it.bytes }
+            if (bytes <= RESPONSE_CACHE_LIMIT) {
+                snapshots[slot] = Snapshot(data,response,bytes)
+                totalBytes += bytes
+                val entries = snapshots.entries.iterator()
+                while ((snapshots.size > maxEntries || totalBytes > RESPONSE_CACHE_TOTAL_LIMIT) && snapshots.size > 1) {
+                    totalBytes -= entries.next().value.bytes
+                    entries.remove()
+                }
+            }
+        }
+        return response
+    }
+}
+
+@RestController
+@RequestMapping("/api/v1")
+class SystemController(private val auth: AuthService, private val oauth: OAuthProviders, private val discovery: MailboxDiscovery, private val gateways: GatewayRegistry) {
+    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "0.1.0"))
+    @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf("initialized" to auth.initialized()))
+    @GetMapping("/system/capabilities") fun capabilities() = ApiResponse(data = mapOf(
+        "mailProtocols" to gateways.protocols(),
+        "mailServerMode" to "EXTERNAL",
+        "selfHostedImapSmtp" to true,
+        "jmap" to ("JMAP" in gateways.protocols()),
+        "accountSync" to true,
+        "draftSync" to true,
+        "mailServerProvisioning" to false,
+        "interactiveOAuth" to oauth.views().any { it["configured"] == true },
+        "oauthProviders" to oauth.views(),
+        "conversationView" to true,
+        "conversationReadConfirmation" to true,
+        "pushNotifications" to false,
+        "maxAttachmentBytes" to 10 * 1024 * 1024,
+        "maxSendAttachmentBytes" to MAX_SEND_ATTACHMENT_BYTES,
+        "maxSendAttachments" to MAX_SEND_ATTACHMENTS,
+    ))
+    @GetMapping("/providers") fun providers() = ApiResponse(data = providerPresets())
+    @PostMapping("/providers/discover") fun discover(@Valid @RequestBody input: DiscoveryInput, request: HttpServletRequest): ApiResponse<MailboxConfiguration> {
+        owner(request)
+        return ApiResponse(data = discovery.discover(input.email))
+    }
+    @PostMapping("/auth/setup") fun setup(@Valid @RequestBody input: SetupInput) = ApiResponse(data = auth.setup(input))
+    @PostMapping("/auth/login") fun login(@Valid @RequestBody input: LoginInput, request: HttpServletRequest) = ApiResponse(data = auth.login(input,request.remoteAddr))
+    @GetMapping("/auth/me") fun me(request: HttpServletRequest) = ApiResponse(data = owner(request))
+    @PostMapping("/auth/logout") fun logout(request: HttpServletRequest): ApiResponse<Boolean> { auth.logout(bearer(request)); return ApiResponse(data = true) }
+}
+
+@RestController
+@RequestMapping("/api/v1/conversations")
+class ConversationController(private val service: ConversationService, mapper: ObjectMapper,
+    private val changes: ChangeFeed? = null, private val push: MailPushWatcher? = null) {
+    private val listResponses = ResponseCache<List<ConversationView>>(mapper,"conversations")
+    private val timelineResponses = ResponseCache<List<CachedMail>>(mapper,"conversations",RECENT_RESPONSES)
+    private val pagedTimelineResponses = ResponseCache<ConversationTimeline>(mapper,"conversation-timeline",RECENT_RESPONSES)
+    private val detailResponses = ResponseCache<MessageDetail>(mapper,"conversation-body",RECENT_RESPONSES)
+
+    @GetMapping(produces = [MediaType.APPLICATION_JSON_VALUE])
+    fun list(request: HttpServletRequest): ResponseEntity<ByteArray> {
+        val ownerId = owner(request).id
+        return listResponses.render(ownerId,service.list(ownerId))
+    }
+
+    /**
+     * Long poll: returns once the owner's cached mail or accounts change after [after], or after about 25 s.
+     * Clients can sync less often when all mailboxes use IDLE (`live`) or a mix of IDLE and fast polling (`fastPolling`).
+     */
+    @GetMapping("/changes") fun changes(@RequestParam(required=false) after: Long?, request: HttpServletRequest): ApiResponse<Map<String,Any>> {
+        val ownerId = owner(request).id
+        val feed = changes ?: throw ApiException(501,"此服务未启用变更通知")
+        push?.touch(ownerId)
+        val revision = feed.await(ownerId,after,CHANGE_WAIT_MS)
+        val monitoring = push?.monitoring(ownerId)
+        return ApiResponse(data=mapOf("revision" to revision,
+            "live" to (monitoring == MailPushWatcher.Monitoring.IDLE),
+            "fastPolling" to (monitoring == MailPushWatcher.Monitoring.FAST_POLL)))
+    }
+    @PostMapping("/sync") fun sync(@RequestParam(defaultValue="false") background: Boolean, request: HttpServletRequest) =
+        ApiResponse(data=if (background) service.startSync(owner(request).id) else service.sync(owner(request).id))
+    @GetMapping("/sync") fun syncStatus(request: HttpServletRequest) = ApiResponse(data=service.syncStatus(owner(request).id))
+    @PostMapping("/seen") fun markAllRead(@RequestBody input: MarkReadInput, request: HttpServletRequest) =
+        ApiResponse(data=service.markAllRead(owner(request).id,input.accountId))
+    @PostMapping("/{id}/seen") fun markConversationRead(@PathVariable id: String, request: HttpServletRequest) =
+        ApiResponse(data=service.markAllRead(owner(request).id,null,id))
+    @PostMapping("/history") fun history(@RequestBody query: HistoryQuery, request: HttpServletRequest) =
+        ApiResponse(data=service.history(owner(request).id,query))
+    @GetMapping("/{id}", produces = [MediaType.APPLICATION_JSON_VALUE])
+    fun messages(@PathVariable id: String, request: HttpServletRequest,
+        @RequestParam(required=false) view: String?, @RequestParam(required=false) beforeAt: Long?,
+        @RequestParam(required=false) beforeId: String?, @RequestParam(required=false) sentAccount: String?,
+        @RequestParam(required=false) sentMessageId: String?, @RequestParam(required=false) replyAccount: String?): ResponseEntity<ByteArray> {
+        val ownerId = owner(request).id
+        if (view == null) return timelineResponses.render(ownerId,service.messages(ownerId,id),id)
+        if (view !in setOf("unread","earlier") || (beforeAt == null) != (beforeId == null) ||
+            beforeId?.length?.let { it !in 1..64 } == true || (beforeAt != null && view != "earlier") ||
+            (sentAccount == null) != (sentMessageId == null) || sentAccount?.length?.let { it !in 1..36 } == true ||
+            sentMessageId?.length?.let { it !in 1..998 } == true || (sentAccount != null && view != "unread") ||
+            replyAccount?.let { it.length !in 1..36 || view != "unread" } == true)
+            throw ApiException(400,"邮件分页条件无效")
+        val before = beforeAt?.let { TimelineCursor(it,checkNotNull(beforeId)) }
+        val page = service.timeline(ownerId,id,if (view == "unread") 100 else 30,view == "unread",before,sentAccount,sentMessageId,replyAccount)
+        return pagedTimelineResponses.render(ownerId,page,"$id/$view/$beforeAt/$beforeId/$replyAccount")
+    }
+    @GetMapping("/{id}/messages/{messageId}", produces=[MediaType.APPLICATION_JSON_VALUE])
+    fun detail(@PathVariable id: String, @PathVariable messageId: String,
+        @RequestParam(defaultValue="true") markSeen: Boolean, request: HttpServletRequest): ResponseEntity<*> {
+        val ownerId = owner(request).id
+        val detail = service.detail(ownerId,id,messageId,markSeen)
+        return if (markSeen) ResponseEntity.ok(ApiResponse(data=detail))
+            else detailResponses.render(ownerId,detail,"$id/$messageId")
+    }
+    @PatchMapping("/{id}/messages/{messageId}/seen") fun seen(@PathVariable id: String, @PathVariable messageId: String,
+        request: HttpServletRequest): ApiResponse<Boolean> {
+        service.markRead(owner(request).id,id,messageId)
+        return ApiResponse(data=true)
+    }
+    @PatchMapping("/{id}/messages/{messageId}/starred") fun starred(@PathVariable id: String, @PathVariable messageId: String,
+        @Valid @RequestBody input: StarredInput, request: HttpServletRequest) = ApiResponse(data=service.starred(owner(request).id,id,messageId,input.starred!!))
+    @PostMapping("/{id}/messages/{messageId}/trash") fun trash(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.trash(owner(request).id,id,messageId); return ApiResponse(data=true)
+    }
+}
+
+@RestController
+@RequestMapping("/api/v1/oauth")
+class OAuthController(private val providers: OAuthProviders, private val service: OAuthService) {
+    @GetMapping("/providers") fun providers() = ApiResponse(data=providers.views())
+    @PostMapping("/flows") fun begin(@RequestBody input: OAuthStartInput, request: HttpServletRequest) = ApiResponse(data=service.begin(owner(request).id,input))
+    @GetMapping("/flows/{id}") fun status(@PathVariable id: String, request: HttpServletRequest) = ApiResponse(data=service.status(owner(request).id,id))
+    @DeleteMapping("/flows/{id}") fun cancel(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.cancel(owner(request).id,id); return ApiResponse(data=true)
+    }
+    @GetMapping("/callback/{provider}", produces=[MediaType.TEXT_HTML_VALUE])
+    fun callback(@PathVariable provider: String, @RequestParam state: String, @RequestParam(required=false) code: String?,
+        @RequestParam(required=false) error: String?): ResponseEntity<String> {
+        service.callback(provider,state,code,error)
+        return ResponseEntity.ok().header("Cache-Control","no-store").header("Referrer-Policy","no-referrer")
+            .header("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'")
+            .body("<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>信屿邮箱授权</title><h1>授权步骤已结束</h1><p>请返回信屿查看邮箱连接结果。可以关闭此页面。</p></html>")
+    }
+}
+
+@RestController
+@RequestMapping("/api/v1/accounts")
+class AccountController(private val accounts: AccountRepository, private val service: AccountService, private val gateways: GatewayRegistry,
+    private val mapper: ObjectMapper) {
+    @GetMapping(produces=[MediaType.APPLICATION_JSON_VALUE])
+    fun list(request: HttpServletRequest) = revalidate(mapper,"accounts",accounts.list(owner(request).id))
+    @PostMapping fun add(@Valid @RequestBody input: AccountInput, request: HttpServletRequest) =
+        ResponseEntity.status(201).body(ApiResponse(data = service.save(owner(request).id,input)))
+    @PutMapping("/{id}") fun update(@PathVariable id: String, @Valid @RequestBody input: AccountInput, request: HttpServletRequest) = ApiResponse(data = service.save(owner(request).id,input,id))
+    @DeleteMapping("/{id}") fun delete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.delete(owner(request).id,id); return ApiResponse(data = true)
+    }
+    @PostMapping("/{id}/check") fun check(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        val account = accounts.get(owner(request).id,id)
+        gateways.forAccount(account).check(account)
+        return ApiResponse(data = true)
+    }
+    @GetMapping("/{id}/folders") fun folders(@PathVariable id: String, request: HttpServletRequest): ApiResponse<List<FolderView>> {
+        val account = accounts.get(owner(request).id,id)
+        return ApiResponse(data = gateways.forAccount(account).folders(account))
+    }
+}
+
+@RestController
+@RequestMapping("/api/v1")
+class MailController(private val service: MailService, private val send: SendService, mapper: ObjectMapper) {
+    private val inboxResponses = ResponseCache<InboxView>(mapper,"inbox")
+    private val messageResponses = ResponseCache<MessageDetail>(mapper,"message",RECENT_RESPONSES)
+
+    @GetMapping("/messages", produces=[MediaType.APPLICATION_JSON_VALUE])
+    fun inbox(@RequestParam(required=false) accountId: String?, @RequestParam(defaultValue="INBOX") folder: String,
+        @RequestParam(defaultValue="50") limit: Int, request: HttpServletRequest): ResponseEntity<ByteArray> {
+        if (limit !in 1..100) throw ApiException(400,"每次最多读取 100 封邮件")
+        val ownerId = owner(request).id
+        return inboxResponses.render(ownerId,service.inbox(ownerId,accountId,folder,limit))
+    }
+    @GetMapping("/messages/{id}", produces=[MediaType.APPLICATION_JSON_VALUE])
+    fun detail(@PathVariable id: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
+        val ownerId = owner(request).id
+        return messageResponses.render(ownerId,service.detail(ownerId,id),id)
+    }
+    @PatchMapping("/messages/{id}/seen") fun seen(@PathVariable id: String, @RequestBody input: SeenInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.seen(owner(request).id,id,input.seen); return ApiResponse(data = true)
+    }
+    @DeleteMapping("/messages/{id}") fun permanentlyDelete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.permanentlyDelete(owner(request).id,id)
+        return ApiResponse(data = true)
+    }
+    @GetMapping("/messages/{id}/attachments/{part}") fun attachment(@PathVariable id: String, @PathVariable part: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
+        val download = service.attachment(owner(request).id,id,part)
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+            .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(download.name,StandardCharsets.UTF_8).build().toString())
+            .header("X-Content-Type-Options","nosniff").body(download.bytes)
+    }
+    @PostMapping("/send", consumes=[MediaType.APPLICATION_JSON_VALUE,"application/*+json"])
+    fun send(@Valid @RequestBody input: SendInput, request: HttpServletRequest) = sendResponse(send.send(owner(request).id,input))
+    @PostMapping("/send", consumes=[MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun sendMultipart(@Valid @RequestPart("message") input: SendInput,
+        @RequestPart("attachments") files: List<MultipartFile>, request: HttpServletRequest): ResponseEntity<ApiResponse<SendResult>> {
+        val ownerId = owner(request).id
+        if (files.size > MAX_SEND_ATTACHMENTS || files.sumOf { it.size } > MAX_SEND_ATTACHMENT_BYTES)
+            throw ApiException(413,"每封邮件最多 8 个附件，合计不超过 10 MB")
+        return sendResponse(send.send(ownerId,input,files.map { OutboundAttachment(it.originalFilename.orEmpty(),it.bytes) }))
+    }
+    private fun sendResponse(result: SendResult) = ResponseEntity.status(if (result.status == "SENT") 200 else 202).body(ApiResponse(data=result))
+    @GetMapping("/send/{id}") fun sendStatus(@PathVariable id: String, request: HttpServletRequest) = ApiResponse(data = send.status(owner(request).id,id))
+}

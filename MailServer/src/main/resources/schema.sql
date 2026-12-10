@@ -1,0 +1,128 @@
+CREATE TABLE IF NOT EXISTS app_owner (
+    id VARCHAR(36) PRIMARY KEY,
+    singleton_slot INTEGER NOT NULL UNIQUE,
+    username VARCHAR(100) NOT NULL UNIQUE,
+    password_hash VARCHAR(100) NOT NULL,
+    created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_session (
+    token_hash VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    expires_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_account (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    provider_id VARCHAR(40) NOT NULL,
+    protocol VARCHAR(30) NOT NULL,
+    imap_host VARCHAR(253) NOT NULL,
+    imap_port INTEGER NOT NULL,
+    imap_security VARCHAR(20) NOT NULL,
+    smtp_host VARCHAR(253) NOT NULL,
+    smtp_port INTEGER NOT NULL,
+    smtp_security VARCHAR(20) NOT NULL,
+    username VARCHAR(254) NOT NULL,
+    auth_type VARCHAR(20) NOT NULL,
+    secret_cipher TEXT NOT NULL,
+    identities_json TEXT NOT NULL,
+    save_sent_copy BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    jmap_url VARCHAR(2048),
+    UNIQUE (owner_id, email)
+);
+CREATE TABLE IF NOT EXISTS send_attempt (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    request_hash VARCHAR(64) NOT NULL,
+    delivery_status VARCHAR(20) NOT NULL,
+    message_id VARCHAR(254),
+    sent_copy_saved BOOLEAN NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_draft (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    slot VARCHAR(80) NOT NULL,
+    revision VARCHAR(36) NOT NULL,
+    payload MEDIUMTEXT,
+    list_preview MEDIUMTEXT,
+    updated_at BIGINT NOT NULL,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    UNIQUE (revision),
+    FOREIGN KEY (account_id) REFERENCES mail_account(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mail_draft_file (
+    draft_id VARCHAR(36) NOT NULL,
+    position_index INTEGER NOT NULL,
+    file_id VARCHAR(80) NOT NULL,
+    file_name VARCHAR(200) NOT NULL,
+    file_size INTEGER NOT NULL,
+    file_sha256 CHAR(64),
+    file_content MEDIUMBLOB NOT NULL,
+    PRIMARY KEY (draft_id, position_index),
+    FOREIGN KEY (draft_id) REFERENCES mail_draft(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mail_cache (
+    id VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    conversation_id VARCHAR(64) NOT NULL,
+    received_at BIGINT NOT NULL,
+    summary_json TEXT NOT NULL,
+    detail_json MEDIUMTEXT,
+    outgoing BOOLEAN NOT NULL,
+    participants_json TEXT NOT NULL,
+    blind_copy BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE TABLE IF NOT EXISTS sent_attachment (
+    request_id VARCHAR(36) NOT NULL,
+    part_index INTEGER NOT NULL,
+    cache_id VARCHAR(64) NOT NULL,
+    file_name VARCHAR(200) NOT NULL,
+    file_content MEDIUMBLOB NOT NULL,
+    PRIMARY KEY (request_id, part_index),
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS oauth_flow (
+    id VARCHAR(64) PRIMARY KEY,
+    state_hash VARCHAR(64) NOT NULL UNIQUE,
+    owner_id VARCHAR(36) NOT NULL,
+    provider VARCHAR(30) NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    display_name VARCHAR(100) NOT NULL,
+    account_id VARCHAR(36),
+    verifier_cipher TEXT NOT NULL,
+    flow_status VARCHAR(30) NOT NULL,
+    error_message VARCHAR(300),
+    expires_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_grant (
+    account_id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    provider VARCHAR(30) NOT NULL,
+    access_cipher TEXT NOT NULL,
+    refresh_cipher TEXT NOT NULL,
+    expires_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_contact (
+    cache_id VARCHAR(64) NOT NULL,
+    contact_id CHAR(64) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    conversation_id VARCHAR(64) NOT NULL,
+    received_at BIGINT NOT NULL,
+    outgoing BOOLEAN NOT NULL,
+    unread BOOLEAN NOT NULL,
+    in_trash BOOLEAN NOT NULL,
+    own_account BOOLEAN NOT NULL,
+    contact_email VARCHAR(254) NOT NULL,
+    contact_name VARCHAR(200) NOT NULL,
+    PRIMARY KEY (cache_id, contact_id),
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE
+);

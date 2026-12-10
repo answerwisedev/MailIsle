@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">信屿 · MailIsle</title>
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#2C796C"/>
+      <stop offset="1" stop-color="#123D40"/>
+    </linearGradient>
+  </defs>
+  <rect id="background" width="128" height="128" fill="url(#sea)"/>
+  <g id="symbol">
+    <circle cx="91" cy="31" r="5" fill="#F3CD89"/>
+    <path fill="#FBF6E8" d="M34 43h60a5 5 0 0 1 4 2L67.5 64a6.7 6.7 0 0 1-7 0L30 45a5 5 0 0 1 4-2Z"/>
+    <path fill="#FBF6E8" d="m28 51 29.4 18.3a12.5 12.5 0 0 0 13.2 0L100 51v26c-13.9 11-26.4 9.5-39.5 4.6C48.1 77 38.8 76.7 28 83Z"/>
+    <path fill="#96DEC6" d="M29 89c11-6.6 20.4-6.5 32.5-2 13.2 4.9 24.9 5.5 38.5-3.1v5.7c-12.8 10-25.9 10-40.1 4.8C48.2 90.1 39 89 29 94.8Z"/>
+  </g>
+</svg>

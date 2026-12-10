@@ -1,0 +1,11 @@
+**
+!MailServer/
+!MailServer/build/
+!MailServer/build/libs/
+!MailServer/build/libs/MailServer-*.jar
+!MailApp/
+!MailApp/build/
+!MailApp/build/web/
+!MailApp/build/web/**
+!deploy/
+!deploy/nginx.conf

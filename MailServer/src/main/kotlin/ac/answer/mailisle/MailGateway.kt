@@ -1,0 +1,126 @@
+package ac.answer.mailisle
+
+import jakarta.annotation.PreDestroy
+import org.springframework.stereotype.Component
+import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+
+/** Shared transport boundary for IMAP/SMTP and JMAP. */
+interface MailGateway {
+    val protocol: MailProtocol
+    fun check(account: StoredAccount)
+    fun folders(account: StoredAccount): List<FolderView>
+    fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary>
+    fun history(account: StoredAccount, query: HistoryQuery): HistoryBatch =
+        throw ApiException(501,"此协议暂不支持历史邮件")
+    fun detail(account: StoredAccount, locator: MessageLocator): MessageDetail
+    fun attachment(account: StoredAccount, locator: MessageLocator, part: String): AttachmentDownload
+    fun setSeen(account: StoredAccount, locator: MessageLocator, seen: Boolean)
+    fun markRead(account: StoredAccount, locators: List<MessageLocator>, report: (SeenBatch) -> Unit) {
+        for (locator in locators) {
+            val result = try {
+                setSeen(account,locator,true)
+                SeenBatch(marked=listOf(locator))
+            } catch (_: RemoteMessageMissing) {
+                SeenBatch(missing=listOf(locator))
+            }
+            report(result)
+        }
+    }
+    fun setStarred(account: StoredAccount, locator: MessageLocator, starred: Boolean) {
+        throw ApiException(501,"此协议暂不支持星标收藏")
+    }
+    fun trash(account: StoredAccount, locator: MessageLocator) {
+        throw ApiException(501,"此协议暂不支持移入垃圾箱")
+    }
+    fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) {
+        throw ApiException(501,"此协议暂不支持永久删除")
+    }
+    fun send(account: StoredAccount, input: SendInput, attachments: List<OutboundAttachment> = emptyList()): TransportSendResult
+    fun snapshot(account: StoredAccount, limit: Int): MailboxSnapshot =
+        MailboxSnapshot(messages(account, "INBOX", limit), listOf("尚未同步此账户的已发送文件夹"))
+    fun snapshot(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot =
+        snapshot(account,limit).also { publish(it.messages) }
+    fun inboxChanges(account: StoredAccount, position: InboxPosition?, publish: (List<MessageSummary>) -> Unit): InboxPosition? = null
+}
+
+data class InboxPosition(val uidValidity: Long, val nextUid: Long)
+
+data class SeenBatch(val marked: List<MessageLocator> = emptyList(), val missing: List<MessageLocator> = emptyList())
+
+data class MailboxSnapshot(val messages: List<MessageSummary>, val warnings: List<String> = emptyList(),
+    val missingLocators: Set<String> = emptySet())
+
+@Component
+class GatewayRegistry(gateways: List<MailGateway>) {
+    private val adapters = gateways.associateBy { it.protocol }
+    fun protocols(): List<String> = adapters.keys.map { it.name }.sorted()
+    fun forAccount(account: StoredAccount): MailGateway = adapters[account.view.protocol]
+        ?: throw ApiException(501, "该邮件协议尚未启用")
+}
+
+/** Bound aggregate reads while leaving one-account requests on their existing path. */
+@Component
+class MailboxReads {
+    private val workers = Executors.newFixedThreadPool(2)
+    private val interactiveWorkers = Executors.newFixedThreadPool(2)
+    private val pending = mutableMapOf<String,CompletableFuture<*>>()
+
+    @PreDestroy
+    fun close() { workers.shutdown(); interactiveWorkers.shutdown() }
+
+    fun <T> read(accounts: List<AccountView>, action: (AccountView) -> T): List<T> {
+        if (accounts.size < 2) return accounts.map(action)
+        val tasks = accounts.map { account -> submit(account,action) }
+        CompletableFuture.allOf(*tasks.toTypedArray()).join()
+        return tasks.map { it.join() }
+    }
+
+    /** A user action must not join the chain of every mailbox in an ongoing background sync. */
+    fun <T> interactive(accounts: List<AccountView>, action: (AccountView) -> T): List<T> {
+        if (accounts.size < 2) return accounts.map(action)
+        val tasks=accounts.map { account -> CompletableFuture.supplyAsync({ action(account) },interactiveWorkers) }
+        CompletableFuture.allOf(*tasks.toTypedArray()).join()
+        return tasks.map { it.join() }
+    }
+
+    private fun <T> submit(account: AccountView, action: (AccountView) -> T): CompletableFuture<T> =
+        synchronized(pending) {
+            val route = route(account)
+            val previous = pending[route] ?: CompletableFuture.completedFuture(Unit)
+            val task = previous.handleAsync({ _,_ -> action(account) },workers)
+            pending[route] = task
+            task.whenComplete { _,_ ->
+                synchronized(pending) {
+                    if (pending[route] === task) pending.remove(route)
+                }
+            }
+            task
+        }
+
+    private fun route(account: AccountView): String {
+        if (account.protocol == MailProtocol.JMAP) {
+            return account.jmapUrl?.let { runCatching { URI(it).host }.getOrNull() }?.lowercase() ?: account.imap.host
+        }
+        return if (isGmailMailEndpoint(account.imap) || isGmailMailEndpoint(account.smtp)) "imap.gmail.com"
+            else account.imap.host.lowercase()
+    }
+}
+
+/** Serialize remote snapshots and mutations for one mailbox, including their cache writes. */
+@Component
+class MailboxLocks {
+    private val locks = java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.locks.ReentrantLock>()
+    fun <T> withAccount(accountId: String, block: () -> T): T {
+        val lock=locks.computeIfAbsent(accountId) { java.util.concurrent.locks.ReentrantLock() }
+        lock.lock()
+        try { return block() } finally { lock.unlock() }
+    }
+
+    fun <T : Any> tryWithAccount(accountId: String, block: () -> T): T? {
+        val lock = locks.computeIfAbsent(accountId) { java.util.concurrent.locks.ReentrantLock() }
+        if (!lock.tryLock()) return null
+        try { return block() } finally { lock.unlock() }
+    }
+}

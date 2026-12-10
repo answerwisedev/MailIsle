@@ -1,0 +1,30 @@
+# Copy to application-local.properties; the real file is ignored by Git.
+# Add custom/self-hosted mail hosts explicitly. These are exact names, not URL prefixes.
+# mailisle.allowed-mail-hosts=imap.qq.com,smtp.qq.com,mail.your-domain.example
+# Enable only when the intentionally configured mail hosts resolve to a private network.
+# mailisle.allow-private-mail-hosts=true
+
+# Bind to all interfaces only behind your authenticated HTTPS reverse proxy.
+# server.address=0.0.0.0
+# mailisle.cors-origins=https://mail.your-domain.example
+
+# Keep persistent data and credentials.key on the same durable volume.
+# mailisle.data-directory=/app/data
+# A new empty MySQL database can replace embedded H2; never reuse another application's database.
+# spring.datasource.url=jdbc:mysql://mysql:3306/mailisle?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+# spring.datasource.username=mailisle
+# spring.datasource.password=REPLACE_IN_PRIVATE_CONFIG
+
+# OAuth web applications: register these exact callbacks at the provider console.
+# Keep client secrets only in this ignored private properties file.
+# mailisle.oauth.google.client-id=YOUR_GOOGLE_WEB_CLIENT_ID
+# mailisle.oauth.google.client-secret=YOUR_GOOGLE_CLIENT_SECRET
+# mailisle.oauth.google.redirect-uri=http://127.0.0.1:8086/api/v1/oauth/callback/google
+# Optional HTTP CONNECT proxy for Google's HTTPS token endpoint only; default is direct.
+# mailisle.oauth.google-token-proxy=http://YOUR_RESTRICTED_PROXY_HOST:3128
+# Optional separate route for Gmail implicit TLS only (imap.gmail.com:993 / smtp.gmail.com:465).
+# Enable only after the proxy's exact destination/source ACLs have been approved and verified.
+# mailisle.gmail-mail-proxy=http://YOUR_RESTRICTED_PROXY_HOST:3128
+# mailisle.oauth.microsoft.client-id=YOUR_ENTRA_APPLICATION_ID
+# mailisle.oauth.microsoft.client-secret=YOUR_ENTRA_CLIENT_SECRET_VALUE
+# mailisle.oauth.microsoft.redirect-uri=http://localhost:8086/api/v1/oauth/callback/microsoft

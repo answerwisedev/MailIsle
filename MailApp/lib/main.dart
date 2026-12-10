@@ -1,0 +1,77 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import 'app_state.dart';
+import 'storage/client_storage.dart';
+import 'ui/auth_screen.dart';
+import 'ui/chat_shell.dart';
+import 'ui/theme.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  final startup = PersistentStorage.open().then(
+    (storage) => AppState(storage)..start(),
+  )..ignore(); // The first frame may run after a storage error.
+  runApp(MailIsleStartup(startup: startup));
+}
+
+final _appTheme = mailTheme();
+const _startingScreen = Scaffold(
+  body: Center(child: CircularProgressIndicator()),
+);
+
+class MailIsleStartup extends StatelessWidget {
+  const MailIsleStartup({super.key, required this.startup});
+
+  final Future<AppState> startup;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<AppState>(
+    future: startup,
+    builder: (context, snapshot) {
+      if (snapshot.data case final state?) return MailIsleApp(state: state);
+      return MaterialApp(
+        title: '信屿 · MailIsle',
+        debugShowCheckedModeBanner: false,
+        theme: _appTheme,
+        home: snapshot.hasError
+            ? const Scaffold(
+                body: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: SelectableText(
+                      '无法初始化本地存储。请检查系统权限；Web 开发请先运行 dart run sqflite_common_ffi_web:setup。',
+                    ),
+                  ),
+                ),
+              )
+            : _startingScreen,
+      );
+    },
+  );
+}
+
+class MailIsleApp extends StatelessWidget {
+  const MailIsleApp({super.key, required this.state, this.autoSync = true});
+  final AppState state;
+  final bool autoSync;
+  @override
+  Widget build(BuildContext context) => ChangeNotifierProvider.value(
+    value: state,
+    child: Selector<AppState, ({bool starting, bool authenticated})>(
+      selector: (_, state) =>
+          (starting: state.starting, authenticated: state.authenticated),
+      builder: (context, session, _) => MaterialApp(
+        key: ValueKey(session.authenticated),
+        title: '信屿 · MailIsle',
+        debugShowCheckedModeBanner: false,
+        theme: _appTheme,
+        home: session.starting
+            ? _startingScreen
+            : session.authenticated
+            ? ChatShell(autoSync: autoSync)
+            : const AuthScreen(),
+      ),
+    ),
+  );
+}

@@ -1,0 +1,103 @@
+package ac.answer.mailisle
+
+import jakarta.validation.constraints.Email
+import jakarta.validation.constraints.NotBlank
+import jakarta.validation.constraints.NotNull
+import jakarta.validation.constraints.Size
+
+data class ApiResponse<T>(val code: Int = 0, val data: T? = null, val msg: String = "")
+open class ApiException(val status: Int, override val message: String) : RuntimeException(message)
+/** A successful provider lookup confirmed that this locator is no longer usable. */
+class RemoteMessageMissing(status: Int = 404) : ApiException(status,
+    if (status == 409) "服务器邮件标识已变化，请刷新列表" else "邮件已被移动或删除，请刷新列表")
+
+data class Owner(val id: String, val username: String)
+data class LoginInput(@field:NotBlank val username: String, @field:NotBlank val password: String)
+data class SetupInput(
+    @field:Size(min = 3, max = 100) val username: String,
+    @field:Size(min = 6, max = 72) val password: String,
+    @field:NotBlank val setupToken: String,
+)
+data class AuthView(val token: String, val expiresAt: Long, val owner: Owner)
+
+enum class MailProtocol { IMAP_SMTP, JMAP }
+enum class TransportSecurity { TLS, STARTTLS, NONE }
+enum class MailAuthType { PASSWORD, OAUTH2 }
+data class Endpoint(val host: String, val port: Int, val security: TransportSecurity = TransportSecurity.TLS)
+data class Identity(val email: String, val name: String = "")
+data class AccountInput(
+    @field:Size(min = 1, max = 100) val name: String,
+    @field:Email @field:NotBlank val email: String,
+    val providerId: String = "custom",
+    val protocol: MailProtocol = MailProtocol.IMAP_SMTP,
+    val imap: Endpoint = Endpoint("", 993),
+    val smtp: Endpoint = Endpoint("", 465),
+    @field:Size(min = 1, max = 254) val username: String,
+    val authType: MailAuthType = MailAuthType.PASSWORD,
+    val secret: String? = null,
+    val identities: List<Identity> = emptyList(),
+    val verifyConnection: Boolean = true,
+    val saveSentCopy: Boolean = false,
+    val jmapUrl: String? = null,
+)
+data class AccountView(
+    val id: String, val name: String, val email: String, val providerId: String,
+    val protocol: MailProtocol, val imap: Endpoint, val smtp: Endpoint,
+    val username: String, val authType: MailAuthType, val identities: List<Identity>,
+    val hasSecret: Boolean = true, val updatedAt: Long, val saveSentCopy: Boolean = false,
+    val jmapUrl: String? = null,
+)
+// Credentials never belong to API views. Do not log this object's fields.
+class StoredAccount(val ownerId: String, val view: AccountView, val encryptedSecret: String, val credentialOverride: Boolean = false)
+
+data class ProviderPreset(val id: String, val name: String, val imap: Endpoint?, val smtp: Endpoint?, val hint: String,
+    val protocol: MailProtocol = MailProtocol.IMAP_SMTP, val jmapUrl: String? = null)
+data class FolderView(val path: String, val name: String, val inTrash: Boolean = false)
+data class MailAddress(val name: String, val email: String)
+data class MessageSummary(
+    val id: String, val accountId: String, val accountName: String, val accountEmail: String,
+    val folder: String, val subject: String, val from: MailAddress,
+    val receivedAt: Long, val unread: Boolean,
+    val to: List<MailAddress> = emptyList(), val cc: List<MailAddress> = emptyList(),
+    val messageId: String? = null, val inReplyTo: String? = null,
+    val replyTo: List<MailAddress> = emptyList(), val bcc: List<MailAddress> = emptyList(),
+    val outgoing: Boolean = false,
+    val clientRequestId: String? = null,
+    val starred: Boolean = false, val inTrash: Boolean = false,
+    val attachmentNames: List<String>? = null,
+)
+data class AttachmentView(val part: String, val name: String, val contentType: String, val size: Int, val contentId: String? = null,
+    val inline: Boolean = false, val downloadMessageId: String? = null)
+data class MessageDetail(
+    val summary: MessageSummary, val to: List<MailAddress>, val cc: List<MailAddress>,
+    val bodyText: String, val bodyHtml: String?, val attachments: List<AttachmentView>,
+    val messageId: String? = null,
+    val contentVersion: Int = 0,
+)
+@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+data class MessageLocator(val accountId: String, val folder: String, val uidValidity: Long, val uid: Long, val remoteId: String? = null)
+data class AttachmentDownload(val name: String, val bytes: ByteArray)
+data class OutboundAttachment(val name: String, val bytes: ByteArray) {
+    val contentType: String = org.springframework.http.MediaTypeFactory.getMediaType(name)
+        .orElse(org.springframework.http.MediaType.APPLICATION_OCTET_STREAM).toString()
+}
+internal const val MAX_SEND_ATTACHMENTS = 8
+internal const val MAX_SEND_ATTACHMENT_BYTES = 10 * 1024 * 1024
+data class SeenInput(val seen: Boolean)
+data class StarredInput(@field:NotNull val starred: Boolean? = null)
+data class SendInput(
+    @field:NotBlank val requestId: String,
+    @field:NotBlank val accountId: String,
+    @field:Email @field:NotBlank val from: String,
+    val to: List<String>, val cc: List<String> = emptyList(), val bcc: List<String> = emptyList(),
+    @field:Size(max = 998) val subject: String,
+    @field:Size(max = 200000) val bodyText: String,
+    val inReplyTo: String? = null,
+    @field:Size(max = 30) val references: List<String> = emptyList(),
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val draftId: String? = null,
+)
+data class SendResult(val requestId: String, val status: String, val messageId: String?, val sentCopySaved: Boolean)
+data class TimelineCursor(val at: Long, val id: String)
+data class ConversationTimeline(val entries: List<CachedMail>, val next: TimelineCursor?, val replyTo: String? = null)
+data class TransportSendResult(val messageId: String, val sentCopySaved: Boolean)

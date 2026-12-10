@@ -1,0 +1,768 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../app_state.dart';
+import '../models.dart';
+import 'account_dialog.dart';
+import 'compose_dialog.dart';
+import 'message_reader.dart';
+import 'settings_dialog.dart';
+import 'theme.dart';
+
+class MailShell extends StatefulWidget {
+  const MailShell({super.key});
+  @override
+  State<MailShell> createState() => _MailShellState();
+}
+
+class _MailShellState extends State<MailShell> {
+  MessageReader? _detail;
+  VoidCallback? _cancelDetail;
+  final _search = TextEditingController();
+  final _rowIndices = Expando<Map<String, int>>();
+  bool _unreadOnly = false;
+  bool _starredOnly = false;
+  @override
+  void dispose() {
+    _cancelDetail?.call();
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _open(MailSummary summary, bool wide) {
+    final state = context.read<AppState>();
+    final inTrash = state.isTrashMessage(summary);
+    final preview = state.messagePreview(summary);
+    final future = state.openMessage(summary);
+    void cancel() => state.cancelMessageLoad(future);
+    void showDeleted() {
+      if (mounted) showError(context, '邮件已永久删除');
+    }
+
+    if (wide) {
+      _cancelDetail = cancel;
+      setState(() {
+        _detail = MessageReader(
+          key: ValueKey(summary.id),
+          future: future,
+          initialDetail: preview,
+          allowPermanentDelete: inTrash,
+          onDeleted: () {
+            if (mounted && identical(_detail?.future, future)) {
+              setState(() {
+                _detail = null;
+                _cancelDetail = null;
+              });
+            }
+            showDeleted();
+          },
+        );
+      });
+    } else {
+      final route = MaterialPageRoute<void>(
+        builder: (readerContext) => PopScope<void>(
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) cancel();
+          },
+          child: Scaffold(
+            appBar: AppBar(title: const Text('邮件')),
+            body: MessageReader(
+              future: future,
+              initialDetail: preview,
+              allowPermanentDelete: inTrash,
+              onDeleted: () {
+                if (readerContext.mounted &&
+                    ModalRoute.of(readerContext)?.isCurrent == true) {
+                  Navigator.of(readerContext).pop();
+                }
+                showDeleted();
+              },
+            ),
+          ),
+        ),
+      );
+      unawaited(Navigator.push(context, route));
+      unawaited(route.completed.whenComplete(cancel));
+    }
+  }
+
+  Widget _navigation(AppState state, {bool drawer = false}) => SafeArea(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(22, 28, 18, 32),
+          child: Row(
+            children: [
+              BrandMark(size: 36),
+              SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '信屿',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    'MAILISLE',
+                    style: TextStyle(
+                      fontSize: 9,
+                      letterSpacing: 2,
+                      color: muted,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: FilledButton.icon(
+            onPressed: state.accounts.isEmpty
+                ? null
+                : () => showCompose(context),
+            icon: const Icon(Icons.edit_outlined, size: 19),
+            label: const Text('写邮件'),
+          ),
+        ),
+        const SizedBox(height: 26),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: ListTile(
+            selected: state.selectedAccountId == null,
+            selectedTileColor: const Color(0xFFE1EADF),
+            selectedColor: accent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: const Icon(Icons.all_inbox_outlined, size: 21),
+            title: const Text(
+              '统一收件箱',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            onTap: () {
+              _search.clear();
+              state.selectMailbox(null);
+              if (drawer) Navigator.pop(context);
+            },
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(26, 28, 18, 10),
+          child: Text(
+            '我的邮箱',
+            style: TextStyle(fontSize: 11, color: muted, letterSpacing: 1),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            children: [
+              ...state.accounts.map(
+                (a) => ListTile(
+                  selected: state.selectedAccountId == a.id,
+                  selectedColor: accent,
+                  selectedTileColor: const Color(0xFFE9EFE6),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: CircleAvatar(
+                    radius: 13,
+                    backgroundColor: const Color(0xFFE3E9DE),
+                    child: Text(
+                      a.name.characters.first,
+                      style: const TextStyle(fontSize: 11, color: accent),
+                    ),
+                  ),
+                  title: Text(a.name, style: const TextStyle(fontSize: 13)),
+                  subtitle: Text(
+                    a.email,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: muted),
+                  ),
+                  onTap: () {
+                    _search.clear();
+                    state.selectMailbox(a.id);
+                    if (drawer) Navigator.pop(context);
+                  },
+                ),
+              ),
+              if (state.selectedAccountId != null)
+                ...state.folders
+                    .where((f) => f['path'] != 'INBOX')
+                    .map(
+                      (f) => ListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.only(
+                          left: 32,
+                          right: 8,
+                        ),
+                        leading: Icon(
+                          f['inTrash'] == true
+                              ? Icons.delete_outline
+                              : Icons.folder_outlined,
+                          size: 17,
+                        ),
+                        title: Text(
+                          f['name'],
+                          style: const TextStyle(fontSize: 12),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        selected: state.folder == f['path'],
+                        onTap: () {
+                          _search.clear();
+                          state.selectMailbox(
+                            state.selectedAccountId,
+                            f['path'],
+                          );
+                          if (drawer) Navigator.pop(context);
+                        },
+                      ),
+                    ),
+              ListTile(
+                leading: const Icon(
+                  Icons.add_circle_outline,
+                  size: 19,
+                  color: muted,
+                ),
+                title: const Text(
+                  '连接邮箱',
+                  style: TextStyle(fontSize: 13, color: muted),
+                ),
+                onTap: () => showAccountDialog(context),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.drafts_outlined,
+                  size: 19,
+                  color: muted,
+                ),
+                title: const Text(
+                  '继续写邮件',
+                  style: TextStyle(fontSize: 13, color: muted),
+                ),
+                onTap: () => showCompose(context),
+              ),
+            ],
+          ),
+        ),
+        const Divider(indent: 22, endIndent: 22),
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+          leading: const Icon(Icons.tune_rounded, size: 20),
+          title: const Text('设置', style: TextStyle(fontSize: 13)),
+          onTap: () => showSettings(context),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(26, 0, 20, 24),
+          child: Row(
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: state.offline ? Colors.orange : accent,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                state.offline ? '正在使用本机缓存' : '服务已连接',
+                style: const TextStyle(color: muted, fontSize: 10),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget _empty({
+    required String title,
+    required String detail,
+    VoidCallback? action,
+    String? actionText,
+    IconData actionIcon = Icons.add,
+  }) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(24),
+            decoration: const BoxDecoration(
+              color: Color(0xFFEBF0E6),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.mark_email_read_outlined,
+              size: 44,
+              color: accent,
+            ),
+          ),
+          const SizedBox(height: 26),
+          Text(
+            title,
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Text(
+              detail,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: muted, height: 1.7),
+            ),
+          ),
+          if (action != null) ...[
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: action,
+              icon: Icon(actionIcon),
+              label: Text(actionText ?? '连接邮箱'),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+  Widget _list(AppState state, bool wide) {
+    final matchingText = state.visibleMessages;
+    final filteringStatus = _unreadOnly || _starredOnly;
+    final messages = filteringStatus
+        ? matchingText
+              .where((message) {
+                return (!_unreadOnly || message.unread) &&
+                    (!_starredOnly || message.starred);
+              })
+              .toList(growable: false)
+        : matchingText;
+    final filtering = filteringStatus || state.filter.trim().isNotEmpty;
+    return Column(
+      children: [
+        Selector(
+          selector: (_, AppState state) => (
+            refreshing: state.refreshing,
+            error: state.error,
+            warnings: state.mailboxWarnings,
+          ),
+          builder: (_, status, _) => Column(
+            children: [
+              if (status.refreshing)
+                const LinearProgressIndicator(minHeight: 2),
+              if (status.error case final error?)
+                Container(
+                  width: double.infinity,
+                  color: const Color(0xFFFFF3E6),
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    error,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF805638),
+                    ),
+                  ),
+                ),
+              if (status.warnings.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  color: const Color(0xFFFFF3E6),
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    status.warnings.join('\n'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: messages.isEmpty
+              ? Selector<AppState, bool>(
+                  selector: (_, state) =>
+                      state.refreshing && state.messages.isEmpty,
+                  builder: (_, loading, _) => loading
+                      ? const Center(
+                          child: Text(
+                            '正在加载邮件…',
+                            style: TextStyle(color: muted),
+                          ),
+                        )
+                      : _empty(
+                          title: filtering ? '没有匹配的邮件' : '这里很安静',
+                          detail: filtering
+                              ? '筛选只覆盖当前加载的最近邮件。'
+                              : state.offline
+                              ? '离线时可以查看已缓存的邮件列表。'
+                              : '当前文件夹没有已加载的邮件。点击刷新检查新来信。',
+                          action: filtering ? () => _clearFilters(state) : null,
+                          actionText: '清除筛选',
+                          actionIcon: Icons.filter_alt_off_outlined,
+                        ),
+                )
+              : RefreshIndicator(
+                  onRefresh: state.loadInbox,
+                  child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: messages.length,
+                    findItemIndexCallback: (key) {
+                      if (key is! ValueKey<String>) return null;
+                      final indices = _rowIndices[messages] ??= {
+                        for (final (index, mail) in messages.indexed)
+                          mail.id: index,
+                      };
+                      return indices[key.value];
+                    },
+                    separatorBuilder: (_, index) =>
+                        const Divider(indent: 22, endIndent: 22),
+                    itemBuilder: (context, index) {
+                      final m = messages[index];
+                      final date = DateTime.fromMillisecondsSinceEpoch(
+                        m.receivedAt,
+                      ).toLocal();
+                      final now = DateTime.now();
+                      final time =
+                          date.year == now.year &&
+                              date.month == now.month &&
+                              date.day == now.day
+                          ? '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}'
+                          : '${date.month}/${date.day}';
+                      return Material(
+                        key: ValueKey(m.id),
+                        color: state.selectedMessageId == m.id
+                            ? const Color(0xFFEDF3E9)
+                            : Colors.white,
+                        child: InkWell(
+                          onTap: () => _open(m, wide),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 22,
+                              vertical: 20,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (m.unread) ...[
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: const BoxDecoration(
+                                          color: accent,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        m.from.name.isEmpty
+                                            ? m.from.email
+                                            : m.from.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: m.unread
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    if (m.starred) ...[
+                                      const SizedBox(width: 8),
+                                      const Icon(
+                                        Icons.star_rounded,
+                                        size: 17,
+                                        color: Color(0xFF805638),
+                                        semanticLabel: '已收藏',
+                                      ),
+                                    ],
+                                    const SizedBox(width: 10),
+                                    Text(
+                                      time,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  m.subject,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.5,
+                                    fontWeight: m.unread
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF1F4EE),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    m.accountName,
+                                    style: const TextStyle(
+                                      color: muted,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final view = context.select(
+      (AppState state) => (
+        accounts: state.accounts,
+        accountId: state.selectedAccountId,
+        folder: state.folder,
+        folders: state.folders,
+        messages: state.messages,
+        messageId: state.selectedMessageId,
+        filter: state.filter,
+        username: state.username,
+        offline: state.offline,
+      ),
+    );
+    final state = context.read<AppState>();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 1080,
+            sidebar = constraints.maxWidth >= 820;
+        final content = Column(
+          children: [
+            Container(
+              padding: EdgeInsets.fromLTRB(sidebar ? 28 : 16, 18, 18, 18),
+              child: Row(
+                children: [
+                  if (!sidebar)
+                    Builder(
+                      builder: (context) => IconButton(
+                        onPressed: () => Scaffold.of(context).openDrawer(),
+                        icon: const Icon(Icons.menu),
+                        tooltip: '打开邮箱导航',
+                      ),
+                    ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          state.title,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          view.accountId == null
+                              ? '所有来信，在一处相遇。'
+                              : state.account(view.accountId!)?.email ?? '',
+                          style: const TextStyle(fontSize: 12, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Selector<AppState, bool>(
+                    selector: (_, state) => state.refreshing,
+                    builder: (_, refreshing, _) => IconButton(
+                      onPressed: refreshing
+                          ? null
+                          : view.accounts.isEmpty
+                          ? state.refresh
+                          : state.loadInbox,
+                      icon: const Icon(Icons.refresh_rounded),
+                      tooltip: '刷新邮箱',
+                    ),
+                  ),
+                  if (sidebar)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 10),
+                      child: CircleAvatar(
+                        radius: 17,
+                        backgroundColor: const Color(0xFFE4EBDD),
+                        child: Text(
+                          view.username.characters.firstOrNull
+                                  ?.toUpperCase() ??
+                              'M',
+                          style: const TextStyle(fontSize: 12, color: accent),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (view.accounts.isEmpty)
+              Expanded(
+                child: _empty(
+                  title: '欢迎来到你的信屿',
+                  detail: '连接第一个邮箱，开始集中管理来信。现有邮箱地址和邮件会继续保留。',
+                  action: () => showAccountDialog(context),
+                ),
+              )
+            else
+              Expanded(
+                child: Container(
+                  margin: EdgeInsets.fromLTRB(
+                    sidebar ? 24 : 12,
+                    0,
+                    sidebar ? 24 : 12,
+                    18,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    border: Border.all(color: line),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: wide ? 360 : null,
+                        child: wide
+                            ? Column(
+                                children: [
+                                  _searchBar(state),
+                                  const Divider(),
+                                  Expanded(child: _list(state, true)),
+                                ],
+                              )
+                            : null,
+                      ),
+                      if (!wide)
+                        Expanded(
+                          child: Column(
+                            children: [
+                              _searchBar(state),
+                              const Divider(),
+                              Expanded(child: _list(state, false)),
+                            ],
+                          ),
+                        ),
+                      if (wide) ...[
+                        const VerticalDivider(width: 1),
+                        Expanded(
+                          child:
+                              view.messageId == null || _detail == null
+                              ? _empty(
+                                  title: '留一点空间，读一封信',
+                                  detail: '从左侧选择邮件，或写下新的消息。',
+                                )
+                              : _detail!,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+        return Scaffold(
+          drawer: sidebar
+              ? null
+              : Drawer(
+                  backgroundColor: canvas,
+                  child: _navigation(state, drawer: true),
+                ),
+          body: SafeArea(
+            child: Row(
+              children: [
+                if (sidebar) ...[
+                  SizedBox(width: 232, child: _navigation(state)),
+                  const VerticalDivider(width: 1),
+                ],
+                Expanded(child: content),
+              ],
+            ),
+          ),
+          floatingActionButton: !sidebar && view.accounts.isNotEmpty
+              ? FloatingActionButton(
+                  onPressed: () => showCompose(context),
+                  tooltip: '写邮件',
+                  child: const Icon(Icons.edit_outlined),
+                )
+              : null,
+        );
+      },
+    );
+  }
+
+  void _clearFilters(AppState state) {
+    setState(() {
+      _unreadOnly = false;
+      _starredOnly = false;
+      _search.clear();
+    });
+    state.setFilter('');
+  }
+
+  Widget _searchBar(AppState state) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _search,
+          onChanged: state.setFilter,
+          decoration: InputDecoration(
+            hintText: '筛选当前邮件',
+            prefixIcon: const Icon(Icons.search, size: 20),
+            suffixIcon: _search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '清空邮件筛选文字',
+                    onPressed: () {
+                      _search.clear();
+                      state.setFilter('');
+                    },
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilterChip(
+              label: const Text('仅未读'),
+              selected: _unreadOnly,
+              onSelected: (enabled) => setState(() => _unreadOnly = enabled),
+            ),
+            FilterChip(
+              label: const Text('仅收藏'),
+              selected: _starredOnly,
+              onSelected: (enabled) => setState(() => _starredOnly = enabled),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+}

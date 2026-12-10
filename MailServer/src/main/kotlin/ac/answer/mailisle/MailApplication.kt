@@ -1,0 +1,27 @@
+package ac.answer.mailisle
+
+import org.springframework.boot.autoconfigure.SpringBootApplication
+import org.springframework.boot.context.properties.ConfigurationProperties
+import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.runApplication
+
+@SpringBootApplication
+@EnableConfigurationProperties(MailProperties::class, OAuthProperties::class)
+class MailApplication
+
+fun main(args: Array<String>) { runApplication<MailApplication>(*args) }
+
+@ConfigurationProperties("mailisle")
+data class MailProperties(
+    val dataDirectory: String = "./data",
+    val sessionHours: Long = 168,
+    val corsOrigins: List<String> = listOf("http://localhost:7357"),
+    val connectionTimeoutMs: Int = 10_000,
+    val gmailMailProxy: String = "",
+    val gmailProxyInboxPollMs: Int = 5_000,
+    val maxAttachmentBytes: Int = 10 * 1024 * 1024,
+    val allowedMailHosts: List<String> = emptyList(),
+    val allowedJmapHosts: List<String> = emptyList(),
+    val allowPrivateMailHosts: Boolean = false,
+    val allowInsecureMail: Boolean = false,
+)
