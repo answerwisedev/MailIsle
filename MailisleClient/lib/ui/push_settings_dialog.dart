@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../app_state.dart';
 import '../models.dart';
+import '../platform/desktop_notifications.dart';
 import 'theme.dart';
 
 Future<void> showPushSettings(BuildContext context) => showDialog<void>(
@@ -264,13 +265,65 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                   ),
                                 ],
                                 const SizedBox(height: 10),
-                                OutlinedButton.icon(
-                                  onPressed: _busy ? null : _registerNative,
-                                  icon: const Icon(
-                                    Icons.notifications_active_outlined,
-                                    size: 17,
-                                  ),
-                                  label: const Text('注册 / 刷新本机推送'),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    if (DesktopNotifications.supported)
+                                      OutlinedButton.icon(
+                                        onPressed: _busy
+                                            ? null
+                                            : () async {
+                                                setState(() {
+                                                  _busy = true;
+                                                  _statusMessage = null;
+                                                });
+                                                try {
+                                                  final ok =
+                                                      await DesktopNotifications.requestPermission();
+                                                  if (!mounted) return;
+                                                  if (!ok) {
+                                                    setState(
+                                                      () => _statusMessage =
+                                                          '请在 macOS「系统设置 → 通知 → 信屿」中开启允许通知',
+                                                    );
+                                                    return;
+                                                  }
+                                                  await DesktopNotifications.show(
+                                                    id: 'mailisle-test-${DateTime.now().millisecondsSinceEpoch}',
+                                                    title: '信屿 MailIsle',
+                                                    body: _showPreview
+                                                        ? 'macOS 桌面横幅通知已开启，新邮件到达时将显示发件人与主题'
+                                                        : 'macOS 桌面横幅通知已开启（隐私模式）',
+                                                  );
+                                                  if (mounted) {
+                                                    setState(
+                                                      () => _statusMessage =
+                                                          '桌面测试通知已发送成功',
+                                                    );
+                                                  }
+                                                } finally {
+                                                  if (mounted) {
+                                                    setState(() => _busy = false);
+                                                  }
+                                                }
+                                              },
+                                        icon: const Icon(
+                                          Icons.notifications_active_outlined,
+                                          size: 17,
+                                        ),
+                                        label: const Text('发送 macOS 测试横幅'),
+                                      )
+                                    else
+                                      OutlinedButton.icon(
+                                        onPressed: _busy ? null : _registerNative,
+                                        icon: const Icon(
+                                          Icons.notifications_active_outlined,
+                                          size: 17,
+                                        ),
+                                        label: const Text('注册 / 刷新本机推送'),
+                                      ),
+                                  ],
                                 ),
                                 if (_statusMessage != null) ...[
                                   const SizedBox(height: 8),

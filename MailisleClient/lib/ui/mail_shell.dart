@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../app_state.dart';
 import '../models.dart';
+import '../platform/desktop_notifications.dart';
 import 'account_dialog.dart';
 import 'compose_dialog.dart';
 import 'message_reader.dart';
@@ -41,6 +42,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   final _pendingArchiveIds = <String>{};
   final _pendingArchiveTimers = <String, Timer>{};
   final _pendingArchiveItems = <String, MailSummary>{};
+  final _seenDesktopIds = <String>{};
+  bool _desktopSeeded = false;
+  bool _desktopShowPreview = true;
+  int _lastDesktopBadge = -1;
   Timer? _syncTimer;
   int _watchGeneration = 0;
   Completer<void>? _watchAbort;
@@ -56,12 +61,27 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         if (!mounted) return;
         final state = context.read<AppState>();
         if (state.authenticated) {
+          if (DesktopNotifications.supported) {
+            unawaited(DesktopNotifications.requestPermission());
+            unawaited(
+              state
+                  .loadPushSettings()
+                  .then((data) {
+                    if (mounted) {
+                      _desktopShowPreview = data['showPreview'] != false;
+                    }
+                  })
+                  .catchError((Object _) {}),
+            );
+          }
           if (state.accounts.isNotEmpty) {
             unawaited(
               state
                   .loadInbox(showCached: true, cached: true)
                   .then((_) {
-                    if (mounted) unawaited(state.prefetchTopMessages());
+                    if (!mounted) return;
+                    _handleDesktopNotifications(state);
+                    unawaited(state.prefetchTopMessages());
                   })
                   .catchError((Object _) {}),
             );
@@ -84,7 +104,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       if (!mounted) return;
       final state = context.read<AppState>();
       if (state.authenticated && state.accounts.isNotEmpty) {
-        unawaited(state.loadInbox(cached: true));
+        unawaited(
+          state
+              .loadInbox(cached: true)
+              .then((_) {
+                if (mounted) _handleDesktopNotifications(state);
+              })
+              .catchError((Object _) {}),
+        );
       }
     });
   }
@@ -115,10 +142,13 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final abort = _watchAbort = Completer<void>();
     bool current() {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final allowBackground = DesktopNotifications.supported;
       return mounted &&
           widget.autoSync &&
           generation == _watchGeneration &&
-          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+          (allowBackground ||
+              lifecycle == null ||
+              lifecycle == AppLifecycleState.resumed);
     }
 
     final state = context.read<AppState>();
@@ -143,7 +173,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             state
                 .loadInbox(cached: true)
                 .then((_) {
-                  if (mounted) unawaited(state.prefetchTopMessages());
+                  if (!mounted) return;
+                  _handleDesktopNotifications(state);
+                  unawaited(state.prefetchTopMessages());
                 })
                 .catchError((Object _) {}),
           );
@@ -170,8 +202,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       if (app.authenticated && app.accounts.isNotEmpty) {
         unawaited(app.loadInbox(cached: true));
       }
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
+    } else if (!DesktopNotifications.supported &&
+        (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive)) {
       _syncTimer?.cancel();
       _watchGeneration++;
       _stopWatching();
@@ -223,6 +256,54 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         .trim()
         .toLowerCase();
     return '${m.accountId}|${cleaned.isEmpty ? m.id : cleaned}';
+  }
+
+  void _handleDesktopNotifications(AppState state) {
+    if (!DesktopNotifications.supported || !widget.autoSync) return;
+    if (state.selectedAccountId != null || state.folder != 'INBOX') return;
+    final list = state.messages;
+    final unreadCount = list.where((m) => m.unread && !m.inTrash).length;
+    if (unreadCount != _lastDesktopBadge) {
+      _lastDesktopBadge = unreadCount;
+      unawaited(DesktopNotifications.setBadge(unreadCount));
+    }
+    if (!_desktopSeeded) {
+      if (list.isNotEmpty) {
+        for (final m in list) {
+          _seenDesktopIds.add(m.id);
+        }
+        _desktopSeeded = true;
+      }
+      return;
+    }
+    final cutoff = DateTime.now().millisecondsSinceEpoch - 15 * 60 * 1000;
+    var notified = 0;
+    for (final m in list) {
+      if (_seenDesktopIds.add(m.id) &&
+          m.unread &&
+          !m.inTrash &&
+          !m.outgoing &&
+          m.receivedAt >= cutoff &&
+          notified < 3) {
+        final sender = m.from.name.trim().isNotEmpty
+            ? m.from.name.trim()
+            : m.from.email.trim();
+        final subject = m.subject.trim().isNotEmpty ? m.subject.trim() : '（无主题）';
+        unawaited(
+          DesktopNotifications.show(
+            id: m.id,
+            title: _desktopShowPreview
+                ? (sender.isEmpty ? '新邮件' : sender)
+                : '信屿 MailIsle',
+            body: _desktopShowPreview ? subject : '收到一封新邮件',
+          ),
+        );
+        notified++;
+      }
+    }
+    while (_seenDesktopIds.length > 500) {
+      _seenDesktopIds.remove(_seenDesktopIds.first);
+    }
   }
 
   void _scheduleSwipeArchive(AppState state, MailSummary m) {
