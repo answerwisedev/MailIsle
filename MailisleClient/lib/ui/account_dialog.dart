@@ -633,7 +633,7 @@ class _AccountDialogState extends State<AccountDialog> {
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFF2F6F0),
+                                  color: subtleBg(context),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: Row(

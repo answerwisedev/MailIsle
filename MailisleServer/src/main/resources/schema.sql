@@ -177,3 +177,48 @@ CREATE TABLE IF NOT EXISTS conversation_preference (
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (owner_id, conversation_id)
 );
+
+CREATE TABLE IF NOT EXISTS mail_label (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(60) NOT NULL,
+    color VARCHAR(16) NOT NULL,
+    created_at BIGINT NOT NULL,
+    UNIQUE (owner_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS mail_message_label (
+    owner_id VARCHAR(36) NOT NULL,
+    message_key VARCHAR(255) NOT NULL,
+    label_id VARCHAR(36) NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (owner_id, message_key, label_id),
+    FOREIGN KEY (label_id) REFERENCES mail_label(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_rule (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    match_from VARCHAR(200) NOT NULL DEFAULT '',
+    match_subject VARCHAR(200) NOT NULL DEFAULT '',
+    match_has_attachment BOOLEAN NOT NULL DEFAULT FALSE,
+    action_mark_read BOOLEAN NOT NULL DEFAULT FALSE,
+    action_archive BOOLEAN NOT NULL DEFAULT FALSE,
+    action_spam BOOLEAN NOT NULL DEFAULT FALSE,
+    action_move_folder VARCHAR(256),
+    action_label_id VARCHAR(36),
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mail_template (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    shortcut VARCHAR(40) NOT NULL DEFAULT '',
+    subject VARCHAR(300) NOT NULL DEFAULT '',
+    body_text TEXT NOT NULL,
+    body_html TEXT,
+    updated_at BIGINT NOT NULL
+);

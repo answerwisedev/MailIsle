@@ -10,6 +10,54 @@ const line = Color(0xFFE3E9E3);
 const _mailFont = 'MailIsle Mail SC';
 bool _mailFontRequested = false;
 
+bool isDarkTheme(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark;
+
+Color surfaceBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF16221E) : Colors.white;
+
+Color subtleBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF111B18) : const Color(0xFFF8FAF6);
+
+Color chatCanvasBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF0E1714) : const Color(0xFFEEF1EA);
+
+Color selectedTileBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF1F362D) : const Color(0xFFEDF3E9);
+
+Color softAccentBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF1B342B) : const Color(0xFFE8F3EA);
+
+Color ownBubbleBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF1F4234) : const Color(0xFFD8EBCB);
+
+Color warningBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF2E2317) : const Color(0xFFFFF3E6);
+
+Color dangerBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF311B18) : const Color(0xFFFDF5F2);
+
+Color chipBg(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF20302A) : const Color(0xFFF1F4EE);
+
+Color borderLine(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF283A33) : line;
+
+Color accentColor(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF5FC69A) : accent;
+
+Color parseHexColor(String hex, [Color fallback = accent]) {
+  final cleaned = hex.trim().replaceFirst('#', '');
+  if (cleaned.length == 6) {
+    final value = int.tryParse('FF$cleaned', radix: 16);
+    if (value != null) return Color(value);
+  }
+  return fallback;
+}
+
+String trCode(String localeCode, String zh, String en) =>
+    localeCode == 'en' ? en : zh;
+
 void preloadMailFont() {
   if (!kIsWeb || _mailFontRequested) return;
   _mailFontRequested = true;

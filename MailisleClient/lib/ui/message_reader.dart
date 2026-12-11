@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +35,8 @@ class _MessageReaderState extends State<MessageReader> {
   bool _html = true;
   bool _deleting = false;
   bool _unsubscribing = false;
+  bool _rsvping = false;
+  bool _loadingRaw = false;
   String? _downloading;
   MailDetail? _displayedMail;
   final _downloadLifetime = Completer<void>();
@@ -104,19 +107,182 @@ class _MessageReaderState extends State<MessageReader> {
     }
   }
 
-  Future<void> _rsvp(MailDetail mail, String statusLabel) async {
-    final invite = mail.calendarInvite;
-    final replyTo = mail.summary.replyTo.isNotEmpty
-        ? mail.summary.replyTo.first.email
-        : mail.summary.from.email;
-    await showCompose(
-      context,
-      initialTo: replyTo,
-      initialSubject: '$statusLabel: ${invite?.summary ?? mail.summary.subject}',
-      initialBody:
-          '您好，我已$statusLabel会议邀请「${invite?.summary ?? mail.summary.subject}」'
-          '${invite?.start != null ? '（时间：${invite!.start}）' : ''}。',
+  Future<void> _rsvp(MailDetail mail, String status) async {
+    if (_rsvping) return;
+    setState(() => _rsvping = true);
+    final statusLabel = switch (status) {
+      'ACCEPTED' => '接受',
+      'TENTATIVE' => '待定',
+      _ => '拒绝',
+    };
+    try {
+      await context.read<AppState>().sendCalendarRsvp(mail.summary.id, status);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已$statusLabel并发送标准日历回执 (.ics)')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      final invite = mail.calendarInvite;
+      final replyTo = mail.summary.replyTo.isNotEmpty
+          ? mail.summary.replyTo.first.email
+          : mail.summary.from.email;
+      await showCompose(
+        context,
+        initialTo: replyTo,
+        initialSubject:
+            '$statusLabel: ${invite?.summary ?? mail.summary.subject}',
+        initialBody:
+            '您好，我已$statusLabel会议邀请「${invite?.summary ?? mail.summary.subject}」'
+            '${invite?.start != null ? '（时间：${invite!.start}）' : ''}。',
+      );
+    } finally {
+      if (mounted) setState(() => _rsvping = false);
+    }
+  }
+
+  Future<void> _exportRaw(MailSummary summary) async {
+    if (_loadingRaw) return;
+    setState(() => _loadingRaw = true);
+    try {
+      final bytes = await context.read<AppState>().downloadRawMessage(
+        summary.id,
+      );
+      if (!mounted) return;
+      final safeName = summary.subject
+          .replaceAll(RegExp(r'[^a-zA-Z0-9\u4e00-\u9fa5._-]+'), '_')
+          .trim();
+      final fileName =
+          '${safeName.isEmpty ? 'message' : safeName.substring(0, safeName.length > 48 ? 48 : safeName.length)}.eml';
+      await saveMailAttachment(context, bytes, fileName, 'message/rfc822');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _loadingRaw = false);
+    }
+  }
+
+  Future<void> _showRawSource(MailSummary summary) async {
+    if (_loadingRaw) return;
+    setState(() => _loadingRaw = true);
+    try {
+      final bytes = await context.read<AppState>().downloadRawMessage(
+        summary.id,
+        inline: true,
+      );
+      if (!mounted) return;
+      final text = utf8.decode(bytes, allowMalformed: true);
+      final preview = text.length > 120000
+          ? '${text.substring(0, 120000)}\n\n…（内容过长，请使用“导出 .eml”查看完整源码）'
+          : text;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('原始邮件源码 (RFC 822)'),
+          content: SizedBox(
+            width: 640,
+            height: 460,
+            child: SingleChildScrollView(
+              child: SelectableText(
+                preview,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                unawaited(Clipboard.setData(ClipboardData(text: preview)));
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('已复制原始源码')));
+              },
+              child: const Text('复制'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _loadingRaw = false);
+    }
+  }
+
+  Future<void> _manageLabels(MailSummary summary) async {
+    final state = context.read<AppState>();
+    if (state.labels.isEmpty) {
+      try {
+        await state.loadLabels();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (state.labels.isEmpty) {
+      showError(context, '请先在“设置 → 标签 / 规则 / 模板”中创建标签');
+      return;
+    }
+    final selected = Set<String>.from(
+      state.labelAssignments[summary.id] ?? const [],
     );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setLocal) => AlertDialog(
+          title: const Text('管理邮件标签'),
+          content: SizedBox(
+            width: 340,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final label in state.labels)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    secondary: CircleAvatar(
+                      radius: 6,
+                      backgroundColor: parseHexColor(label.color),
+                    ),
+                    title: Text(label.name),
+                    value: selected.contains(label.id),
+                    onChanged: (checked) => setLocal(() {
+                      if (checked == true) {
+                        selected.add(label.id);
+                      } else {
+                        selected.remove(label.id);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await state.setMessageLabels(summary.id, selected.toList());
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已更新邮件标签')));
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   Future<void> _runMutation(
@@ -245,7 +411,7 @@ class _MessageReaderState extends State<MessageReader> {
     padding: const EdgeInsets.only(bottom: 8),
     child: ListTile(
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: line),
+        side: BorderSide(color: borderLine(context)),
         borderRadius: BorderRadius.circular(12),
       ),
       leading: const Icon(Icons.insert_drive_file_outlined, color: accent),
@@ -320,13 +486,13 @@ class _MessageReaderState extends State<MessageReader> {
           .toString()
           .substring(0, 16);
       return ColoredBox(
-        color: Colors.white,
+        color: surfaceBg(context),
         child: Column(
           children: [
             if (cached != null)
               Container(
                 width: double.infinity,
-                color: const Color(0xFFFFF3E6),
+                color: warningBg(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 22,
                   vertical: 8,
@@ -452,6 +618,12 @@ class _MessageReaderState extends State<MessageReader> {
                               );
                             case 'move':
                               unawaited(_moveToFolder(m));
+                            case 'labels':
+                              unawaited(_manageLabels(m));
+                            case 'exportRaw':
+                              unawaited(_exportRaw(m));
+                            case 'showRaw':
+                              unawaited(_showRawSource(m));
                             case 'trash':
                               unawaited(
                                 _runMutation(
@@ -537,6 +709,51 @@ class _MessageReaderState extends State<MessageReader> {
                               ],
                             ),
                           ),
+                          PopupMenuItem(
+                            value: 'labels',
+                            enabled: ready,
+                            child: const Row(
+                              children: [
+                                Icon(
+                                  Icons.label_outline,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('设置标签…'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'exportRaw',
+                            enabled: ready && !_loadingRaw,
+                            child: const Row(
+                              children: [
+                                Icon(
+                                  Icons.download_outlined,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('导出 .eml'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'showRaw',
+                            enabled: ready && !_loadingRaw,
+                            child: const Row(
+                              children: [
+                                Icon(
+                                  Icons.code_outlined,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('查看原始源码'),
+                              ],
+                            ),
+                          ),
                           if (!m.inTrash)
                             PopupMenuItem(
                               value: 'trash',
@@ -564,22 +781,26 @@ class _MessageReaderState extends State<MessageReader> {
             if (otp != null)
               Container(
                 width: double.infinity,
-                color: const Color(0xFFEEF8F1),
+                color: softAccentBg(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 8,
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.key_outlined, size: 17, color: accent),
+                    Icon(
+                      Icons.key_outlined,
+                      size: 17,
+                      color: accentColor(context),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         '检测到验证码：$otp',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
-                          color: accent,
+                          color: accentColor(context),
                         ),
                       ),
                     ),
@@ -601,7 +822,7 @@ class _MessageReaderState extends State<MessageReader> {
             if (mail.unsubscribe != null)
               Container(
                 width: double.infinity,
-                color: const Color(0xFFF6F8F2),
+                color: subtleBg(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 6,
@@ -639,7 +860,7 @@ class _MessageReaderState extends State<MessageReader> {
             if (mail.calendarInvite case final invite?)
               Container(
                 width: double.infinity,
-                color: const Color(0xFFEEF8F1),
+                color: softAccentBg(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 10,
@@ -649,10 +870,10 @@ class _MessageReaderState extends State<MessageReader> {
                   children: [
                     Text(
                       '会议邀请：${invite.summary}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: accent,
+                        color: accentColor(context),
                       ),
                     ),
                     if (invite.start != null)
@@ -673,21 +894,27 @@ class _MessageReaderState extends State<MessageReader> {
                           style: FilledButton.styleFrom(
                             visualDensity: VisualDensity.compact,
                           ),
-                          onPressed: () => _rsvp(mail, '接受'),
-                          child: const Text('接受'),
+                          onPressed: _rsvping
+                              ? null
+                              : () => _rsvp(mail, 'ACCEPTED'),
+                          child: Text(_rsvping ? '发送中…' : '接受'),
                         ),
                         OutlinedButton(
                           style: OutlinedButton.styleFrom(
                             visualDensity: VisualDensity.compact,
                           ),
-                          onPressed: () => _rsvp(mail, '待定'),
+                          onPressed: _rsvping
+                              ? null
+                              : () => _rsvp(mail, 'TENTATIVE'),
                           child: const Text('待定'),
                         ),
                         OutlinedButton(
                           style: OutlinedButton.styleFrom(
                             visualDensity: VisualDensity.compact,
                           ),
-                          onPressed: () => _rsvp(mail, '拒绝'),
+                          onPressed: _rsvping
+                              ? null
+                              : () => _rsvp(mail, 'DECLINED'),
                           child: const Text('拒绝'),
                         ),
                       ],
@@ -700,8 +927,8 @@ class _MessageReaderState extends State<MessageReader> {
                 Container(
                   width: double.infinity,
                   color: [auth.spf, auth.dkim, auth.dmarc].contains('fail')
-                      ? const Color(0xFFFDF5F2)
-                      : const Color(0xFFF3F8F4),
+                      ? dangerBg(context)
+                      : subtleBg(context),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 20,
                     vertical: 4,
@@ -713,7 +940,7 @@ class _MessageReaderState extends State<MessageReader> {
                       fontSize: 11,
                       color: [auth.spf, auth.dkim, auth.dmarc].contains('fail')
                           ? const Color(0xFF8A3A26)
-                          : accent,
+                          : accentColor(context),
                     ),
                   ),
                 ),
@@ -738,16 +965,15 @@ class _MessageReaderState extends State<MessageReader> {
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
+                                  _MessageLabelsBar(messageId: m.id),
                                   const SizedBox(height: 24),
                                   Row(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
                                       CircleAvatar(
-                                        backgroundColor: const Color(
-                                          0xFFE8EEE4,
-                                        ),
-                                        foregroundColor: accent,
+                                        backgroundColor: chipBg(context),
+                                        foregroundColor: accentColor(context),
                                         child: Text(
                                           (m.from.name.isNotEmpty
                                                       ? m.from.name
@@ -858,4 +1084,65 @@ class _MessageReaderState extends State<MessageReader> {
       );
     },
   );
+}
+
+class _MessageLabelsBar extends StatelessWidget {
+  const _MessageLabelsBar({required this.messageId});
+  final String messageId;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<MailLabelView> assigned;
+    try {
+      assigned = context.select<AppState, List<MailLabelView>>((s) {
+        final ids = s.labelAssignments[messageId] ?? const [];
+        if (ids.isEmpty || s.labels.isEmpty) return const [];
+        return s.labels
+            .where((l) => ids.contains(l.id))
+            .toList(growable: false);
+      });
+    } on ProviderNotFoundException {
+      return const SizedBox.shrink();
+    }
+    if (assigned.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final label in assigned)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: parseHexColor(label.color).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: parseHexColor(label.color),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    label.name,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: parseHexColor(label.color),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

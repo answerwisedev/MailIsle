@@ -19,17 +19,23 @@
 | GET `/accounts/{id}/folders` | 邮件服务器文件夹 | 否 |
 | POST / DELETE `/accounts/{id}/folders` | 新建 / 删除自定义服务器文件夹（禁止删除系统文件夹） | 否 |
 | GET `/messages` | 统一或单账户最近邮件 | 否 |
-| GET `/messages/search` | 本地缓存全文搜索（支持 `from:` / `to:` / `has:attachment` / `is:unread`） | 否 |
+| GET `/messages/search` | 本地缓存全文搜索（支持 `from:` / `to:` / `subject:` / `has:attachment` / `is:unread` / `is:starred`，扫描最近 5000 封） | 否 |
 | GET `/messages/{id}` | 邮件正文、收件人、附件列表、退订/会议邀请/认证元数据 | 否 |
+| GET `/messages/{id}/raw` | 下载 RFC 822 原始 MIME `.eml` 源码（`?inline=true` 用于阅读器源码查看，最大 32 MiB） | 否 |
 | PATCH `/messages/{id}/seen` | 设置已读状态 | 否 |
 | POST `/messages/{id}/trash` | 移入原邮箱垃圾箱 | 否 |
 | POST `/messages/{id}/archive` | 归档到原邮箱归档文件夹 | 否 |
 | POST `/messages/{id}/spam` | 标记为垃圾邮件并移入垃圾邮件文件夹 | 否 |
 | POST `/messages/{id}/move` | 移动到同一邮箱的指定文件夹 | 否 |
 | POST `/messages/{id}/unsubscribe` | 执行 RFC 8058 一键退订或返回安全退订目标 | 否 |
+| POST `/messages/{id}/rsvp` | 向会议组织者发送标准 RFC 5546 `METHOD:REPLY` `.ics` 日历回执（`ACCEPTED`/`TENTATIVE`/`DECLINED`） | 否 |
+| PUT `/messages/{id}/labels` | 覆盖设置该邮件关联的自定义标签列表 | 否 |
 | POST `/messages/batch` | 批量执行已读/未读/归档/垃圾邮件/垃圾箱/移动文件夹（最多 50 封） | 否 |
 | DELETE `/messages/{id}` | 永久删除原邮箱垃圾箱中的一封邮件（IMAP 需 UIDPLUS） | 否 |
 | GET `/messages/{id}/attachments/{part}` | 下载附件，最多 10 MiB | 否 |
+| GET / POST / PUT / DELETE `/labels` | 管理跨邮箱彩色标签（含 `GET /labels/assignments` 与 `GET /labels/{id}/messages`） | 否 |
+| GET / POST / PUT / DELETE `/rules` | 管理自动过滤规则，`POST /rules/run` 对最近入站邮件批量执行规则 | 否 |
+| GET / POST / PUT / DELETE `/templates` | 管理常用回复模板 | 否 |
 | GET `/contacts` | 历史联系人自动补全（按交互频次与人际优先排序） | 否 |
 | PATCH `/conversations/{id}/snooze` | 设定或取消对话的稍后处理时间（Snooze） | 否 |
 | PATCH `/conversations/{id}/mute` | 静音或取消静音对话发件人 | 否 |
@@ -116,6 +122,9 @@
 - `GET /conversations`：联系人列表，`participants` 只有当前邮箱；`accountId/accountName/accountEmail` 为默认发件账户，`accountIds` 为所有来源账户，`legacyConversationIds` 为按账户分组的旧草稿引用；`category` 返回智能分流结果（`PEOPLE` 人际对话 / `NOTIFICATIONS` 系统通知，凡有主动发信往来一律归为 `PEOPLE`），并附带 `snoozedUntil` 与 `muted` 偏好状态。仍包括最后主题、时间、未读数；联系人级 `blindCopy` 固定 false。
 - `PATCH /conversations/{id}/snooze`（`{ "until": <Unix ms | null> }`）与 `PATCH /conversations/{id}/mute`（`{ "muted": true | false }`）：设置或取消对话稍后处理提醒与发件人静音。
 - `GET /messages/{id}` 同时解析并返回可选 `unsubscribe`（`List-Unsubscribe` / `List-Unsubscribe-Post`）、`calendarInvite`（`.ics` / `text/calendar` 会议卡片元数据）与 `authStatus`（`Authentication-Results` 的 `spf`/`dkim`/`dmarc` 状态）。`POST /messages/{id}/unsubscribe` 对公网 HTTPS 且支持 RFC 8058 的发件方执行服务端一键退订（内置内网/私网 SSRF 拦截），否则返回退订目标供客户端打开。
+- `POST /messages/{id}/rsvp` 接受 `{ "status": "ACCEPTED" | "TENTATIVE" | "DECLINED", "requestId": "<UUID>", "comment": "..." }`，自动解析原邀请的 `UID` 与组织者地址，构造标准 RFC 5546 `METHOD:REPLY` 的 `text/calendar; charset=UTF-8; method=REPLY` 附件，通过 `SendService` 幂等发回组织者。
+- `GET /messages/{id}/raw` 读取邮件服务器上的原始 RFC 822 字节流（最大 32 MiB），默认返回 `Content-Disposition: attachment` 下载 `.eml`，传 `?inline=true` 返回 `text/plain; charset=UTF-8` 供客户端“查看原始源码”。
+- `/labels`、`/rules`、`/templates` 均按当前登录 owner 隔离存储：跨邮箱标签支持按标签检索与邮件多标签绑定；自动化规则支持匹配发件人/主题/正文并执行 `ADD_LABEL` / `MARK_READ` / `ARCHIVE` / `TRASH`，且仅在命中且未处理时执行；模板支持主题与纯文本/HTML 复用。
 - `GET /contacts?q=...&limit=20`：从当前 owner 的邮件联系人索引中检索并补全历史收件人（`limit` 为 1–50），返回 `{ email, name, lastAt, messageCount, category }`，人际联系人与高频往来优先。
 - `GET /conversations/changes?after=<revision>`：长轮询。缓存邮件或邮箱配置在 `after` 之后变化时返回，否则约 25 秒后返回，结果为 `{ revision, live }`。不传 `after` 时立即返回当前 revision。`live=true` 表示该 owner 的全部邮箱都在通过 IMAP IDLE 推送新邮件。revision 只用于比较是否变化，服务重启后会换成新的值。
 - `POST /conversations/sync`：读取各账户 INBOX 和已发送最近各 100 封，返回 `{ failures, warnings }`。同步互斥，重复进行中的调用返回 409。

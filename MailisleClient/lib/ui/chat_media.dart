@@ -261,7 +261,7 @@ class _ChatMailMediaState extends State<ChatMailMedia> {
                           height: 160,
                           clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF1F4EF),
+                            color: chipBg(context),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: MailImageView(

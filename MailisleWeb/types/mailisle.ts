@@ -40,6 +40,11 @@ export interface SystemCapabilities {
   mute?: boolean
   unsubscribe?: boolean
   calendarInvite?: boolean
+  calendarRsvp?: boolean
+  rawExport?: boolean
+  labels?: boolean
+  rules?: boolean
+  templates?: boolean
   folderManagement?: boolean
   localSearch?: boolean
   pushNotifications: boolean
@@ -214,6 +219,70 @@ export interface ScheduledSendView {
   lastError?: string | null
   createdAt: number
   attachmentCount?: number
+}
+
+export interface MailLabelView {
+  id: string
+  name: string
+  color: string
+  createdAt: number
+}
+
+export interface MailLabelInput {
+  name: string
+  color: string
+}
+
+export interface MailRuleView {
+  id: string
+  name: string
+  enabled: boolean
+  matchFrom: string
+  matchSubject: string
+  matchHasAttachment: boolean
+  actionMarkRead: boolean
+  actionArchive: boolean
+  actionSpam: boolean
+  actionMoveFolder?: string | null
+  actionLabelId?: string | null
+  createdAt: number
+}
+
+export interface MailRuleInput {
+  name: string
+  enabled?: boolean
+  matchFrom?: string
+  matchSubject?: string
+  matchHasAttachment?: boolean
+  actionMarkRead?: boolean
+  actionArchive?: boolean
+  actionSpam?: boolean
+  actionMoveFolder?: string | null
+  actionLabelId?: string | null
+}
+
+export interface RuleRunResult {
+  matched: number
+  applied: number
+  errors: string[]
+}
+
+export interface MailTemplateView {
+  id: string
+  name: string
+  shortcut: string
+  subject: string
+  bodyText: string
+  bodyHtml?: string | null
+  updatedAt: number
+}
+
+export interface MailTemplateInput {
+  name: string
+  shortcut?: string
+  subject?: string
+  bodyText: string
+  bodyHtml?: string | null
 }
 
 export interface MessageDetail {

@@ -704,7 +704,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
     }
 
-    /** Fast local full-text search across cached summaries and cached bodies (supports from:, to:, has:attachment, is:unread). */
+    /** Fast local full-text search across cached summaries and cached bodies (supports from:, to:, subject:, has:attachment, is:unread, is:starred). */
     fun search(
         ownerId: String,
         rawQuery: String,
@@ -716,23 +716,27 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val capped = limit.coerceIn(1, 100)
         var fromFilter: String? = null
         var toFilter: String? = null
+        var subjectFilter: String? = null
         var requireAttachment = hasAttachment
         var requireUnread = unreadOnly
+        var requireStarred = false
         val terms = mutableListOf<String>()
         for (token in rawQuery.trim().split(Regex("\\s+")).filter { it.isNotBlank() }) {
             val lower = token.lowercase(java.util.Locale.ROOT)
             when {
                 lower.startsWith("from:") -> fromFilter = lower.removePrefix("from:").takeIf { it.isNotBlank() }
                 lower.startsWith("to:") -> toFilter = lower.removePrefix("to:").takeIf { it.isNotBlank() }
+                lower.startsWith("subject:") -> subjectFilter = lower.removePrefix("subject:").takeIf { it.isNotBlank() }
                 lower == "has:attachment" || lower == "has:attachments" -> requireAttachment = true
                 lower == "is:unread" -> requireUnread = true
+                lower == "is:starred" -> requireStarred = true
                 else -> terms += lower
             }
         }
         val sql = buildString {
             append("SELECT summary_json, detail_json FROM mail_cache WHERE owner_id=?")
             if (!accountId.isNullOrBlank()) append(" AND account_id=?")
-            append(" ORDER BY received_at DESC LIMIT 1500")
+            append(" ORDER BY received_at DESC LIMIT 5000")
         }
         val args = if (!accountId.isNullOrBlank()) arrayOf<Any>(ownerId, accountId) else arrayOf<Any>(ownerId)
         val matches = mutableListOf<MessageSummary>()
@@ -742,12 +746,14 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                 val summary = mapper.readValue(summaryJson, MessageSummary::class.java)
                 if (summary.inTrash) continue
                 if (requireUnread && !summary.unread) continue
+                if (requireStarred && !summary.starred) continue
                 if (requireAttachment && summary.attachmentNames.isNullOrEmpty()) continue
                 if (fromFilter != null &&
                     !summary.from.email.contains(fromFilter, true) &&
                     !summary.from.name.contains(fromFilter, true)) continue
                 if (toFilter != null &&
                     (summary.to + summary.cc).none { it.email.contains(toFilter, true) || it.name.contains(toFilter, true) }) continue
+                if (subjectFilter != null && !summary.subject.contains(subjectFilter, true)) continue
                 if (terms.isNotEmpty()) {
                     val detailJson = rs.getString(2).orEmpty()
                     val haystack = (summaryJson + "\n" + detailJson).lowercase(java.util.Locale.ROOT)

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
@@ -21,20 +22,58 @@ class _MailShellState extends State<MailShell> {
   MessageReader? _detail;
   VoidCallback? _cancelDetail;
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   final _rowIndices = Expando<Map<String, int>>();
   bool _unreadOnly = false;
   bool _starredOnly = false;
   bool _attachmentsOnly = false;
+  bool _threadMode = false;
   bool _selecting = false;
   bool _batchBusy = false;
   bool _fullTextSearching = false;
   List<MailSummary>? _fullTextResults;
+  String? _filterLabelId;
+  List<MailSummary>? _labelResults;
+  final _expandedThreads = <String>{};
   final _selectedIds = <String>{};
+
   @override
   void dispose() {
     _cancelDetail?.call();
     _search.dispose();
+    _searchFocus.dispose();
     super.dispose();
+  }
+
+  static String normalizeThreadKey(MailSummary m) {
+    final cleaned = m.subject
+        .trim()
+        .replaceAll(
+          RegExp(r'^((re|fwd?|fw|回复|转发)\s*[:：]\s*)+', caseSensitive: false),
+          '',
+        )
+        .trim()
+        .toLowerCase();
+    return '${m.accountId}|${cleaned.isEmpty ? m.id : cleaned}';
+  }
+
+  Future<void> _selectLabelFilter(AppState state, String? labelId) async {
+    setState(() {
+      _filterLabelId = labelId;
+      _selectedIds.clear();
+    });
+    if (labelId == null) {
+      setState(() => _labelResults = null);
+      return;
+    }
+    try {
+      final results = await state.getMessagesForLabel(labelId);
+      if (mounted && _filterLabelId == labelId) {
+        setState(() => _labelResults = results);
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   void _open(MailSummary summary, bool wide) {
@@ -139,8 +178,8 @@ class _MailShellState extends State<MailShell> {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: ListTile(
             selected: state.selectedAccountId == null,
-            selectedTileColor: const Color(0xFFE1EADF),
-            selectedColor: accent,
+            selectedTileColor: selectedTileBg(context),
+            selectedColor: accentColor(context),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
@@ -170,17 +209,20 @@ class _MailShellState extends State<MailShell> {
               ...state.accounts.map(
                 (a) => ListTile(
                   selected: state.selectedAccountId == a.id,
-                  selectedColor: accent,
-                  selectedTileColor: const Color(0xFFE9EFE6),
+                  selectedColor: accentColor(context),
+                  selectedTileColor: selectedTileBg(context),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
                   leading: CircleAvatar(
                     radius: 13,
-                    backgroundColor: const Color(0xFFE3E9DE),
+                    backgroundColor: chipBg(context),
                     child: Text(
                       a.name.characters.first,
-                      style: const TextStyle(fontSize: 11, color: accent),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: accentColor(context),
+                      ),
                     ),
                   ),
                   title: Text(a.name, style: const TextStyle(fontSize: 13)),
@@ -315,14 +357,14 @@ class _MailShellState extends State<MailShell> {
         children: [
           Container(
             padding: const EdgeInsets.all(24),
-            decoration: const BoxDecoration(
-              color: Color(0xFFEBF0E6),
+            decoration: BoxDecoration(
+              color: chipBg(context),
               shape: BoxShape.circle,
             ),
-            child: const Icon(
+            child: Icon(
               Icons.mark_email_read_outlined,
               size: 44,
-              color: accent,
+              color: accentColor(context),
             ),
           ),
           const SizedBox(height: 26),
@@ -500,7 +542,10 @@ class _MailShellState extends State<MailShell> {
   }
 
   Widget _list(AppState state, bool wide) {
-    final matchingText = _fullTextResults ?? state.visibleMessages;
+    final matchingText =
+        _filterLabelId != null
+            ? (_labelResults ?? const <MailSummary>[])
+            : (_fullTextResults ?? state.visibleMessages);
     final filteringStatus = _unreadOnly || _starredOnly || _attachmentsOnly;
     final messages = filteringStatus
         ? matchingText
@@ -513,14 +558,25 @@ class _MailShellState extends State<MailShell> {
         : matchingText;
     final filtering =
         filteringStatus ||
+        _filterLabelId != null ||
         _fullTextResults != null ||
         state.filter.trim().isNotEmpty;
+    final labelsById = {for (final l in state.labels) l.id: l};
+    final threadGroups = _threadMode
+        ? () {
+            final map = <String, List<MailSummary>>{};
+            for (final msg in messages) {
+              (map[normalizeThreadKey(msg)] ??= []).add(msg);
+            }
+            return map.entries.toList(growable: false);
+          }()
+        : null;
     return Column(
       children: [
         if (_selecting)
           Container(
             width: double.infinity,
-            color: const Color(0xFFE8F3EA),
+            color: softAccentBg(context),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Wrap(
               spacing: 6,
@@ -632,7 +688,7 @@ class _MailShellState extends State<MailShell> {
               if (status.error case final error?)
                 Container(
                   width: double.infinity,
-                  color: const Color(0xFFFFF3E6),
+                  color: warningBg(context),
                   padding: const EdgeInsets.all(12),
                   child: Text(
                     error,
@@ -645,7 +701,7 @@ class _MailShellState extends State<MailShell> {
               if (status.warnings.isNotEmpty)
                 Container(
                   width: double.infinity,
-                  color: const Color(0xFFFFF3E6),
+                  color: warningBg(context),
                   padding: const EdgeInsets.all(12),
                   child: Text(
                     status.warnings.join('\n'),
@@ -679,6 +735,152 @@ class _MailShellState extends State<MailShell> {
                           actionIcon: Icons.filter_alt_off_outlined,
                         ),
                 )
+              : _threadMode && threadGroups != null
+              ? RefreshIndicator(
+                  onRefresh: state.loadInbox,
+                  child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: threadGroups.length,
+                    separatorBuilder: (_, _) =>
+                        const Divider(indent: 22, endIndent: 22),
+                    itemBuilder: (context, index) {
+                      final entry = threadGroups[index];
+                      final items = entry.value;
+                      final latest = items.first;
+                      final expanded = _expandedThreads.contains(entry.key);
+                      final unreadCount = items.where((m) => m.unread).length;
+                      return Column(
+                        children: [
+                          Material(
+                            color: state.selectedMessageId == latest.id
+                                ? selectedTileBg(context)
+                                : surfaceBg(context),
+                            child: InkWell(
+                              onTap: () {
+                                if (items.length > 1) {
+                                  setState(() {
+                                    if (!_expandedThreads.add(entry.key)) {
+                                      _expandedThreads.remove(entry.key);
+                                    }
+                                  });
+                                } else {
+                                  _open(latest, wide);
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 22,
+                                  vertical: 16,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        if (unreadCount > 0) ...[
+                                          Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: BoxDecoration(
+                                              color: accentColor(context),
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        Expanded(
+                                          child: Text(
+                                            latest.from.name.isEmpty
+                                                ? latest.from.email
+                                                : latest.from.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: unreadCount > 0
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        if (items.length > 1)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: softAccentBg(context),
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              '${items.length} 封',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w700,
+                                                color: accentColor(context),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      latest.subject,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: unreadCount > 0
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (expanded && items.length > 1)
+                            for (final child in items)
+                              Material(
+                                color: state.selectedMessageId == child.id
+                                    ? selectedTileBg(context)
+                                    : subtleBg(context),
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.only(
+                                    left: 36,
+                                    right: 22,
+                                  ),
+                                  title: Text(
+                                    child.from.name.isEmpty
+                                        ? child.from.email
+                                        : child.from.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: child.unread
+                                          ? FontWeight.w700
+                                          : FontWeight.w400,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    child.subject,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  onTap: () => _open(child, wide),
+                                ),
+                              ),
+                        ],
+                      );
+                    },
+                  ),
+                )
               : RefreshIndicator(
                   onRefresh: state.loadInbox,
                   child: ListView.separated(
@@ -710,8 +912,8 @@ class _MailShellState extends State<MailShell> {
                       final rowWidget = Material(
                         key: _selecting ? ValueKey(m.id) : null,
                         color: selected || state.selectedMessageId == m.id
-                            ? const Color(0xFFEDF3E9)
-                            : Colors.white,
+                            ? selectedTileBg(context)
+                            : surfaceBg(context),
                         child: InkWell(
                           onTap: () => _selecting
                               ? _toggleSelection(m.id)
@@ -804,22 +1006,55 @@ class _MailShellState extends State<MailShell> {
                                   ),
                                 ),
                                 const SizedBox(height: 12),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF1F4EE),
-                                    borderRadius: BorderRadius.circular(5),
-                                  ),
-                                  child: Text(
-                                    m.accountName,
-                                    style: const TextStyle(
-                                      color: muted,
-                                      fontSize: 10,
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: chipBg(context),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        m.accountName,
+                                        style: const TextStyle(
+                                          color: muted,
+                                          fontSize: 10,
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                    for (final lid
+                                        in state.labelAssignments[m.id] ??
+                                            const <String>[])
+                                      if (labelsById[lid] case final lbl?)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: parseHexColor(
+                                              lbl.color,
+                                            ).withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(
+                                              999,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            lbl.name,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: parseHexColor(lbl.color),
+                                            ),
+                                          ),
+                                        ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -830,20 +1065,20 @@ class _MailShellState extends State<MailShell> {
                       return Dismissible(
                         key: ValueKey(m.id),
                         background: Container(
-                          color: const Color(0xFFE8F3EA),
+                          color: softAccentBg(context),
                           alignment: Alignment.centerLeft,
                           padding: const EdgeInsets.symmetric(horizontal: 20),
                           child: Row(
                             children: [
-                              const Icon(
+                              Icon(
                                 Icons.mark_email_read_outlined,
-                                color: accent,
+                                color: accentColor(context),
                               ),
                               const SizedBox(width: 8),
                               Text(
                                 m.unread ? '标为已读' : '标为未读',
-                                style: const TextStyle(
-                                  color: accent,
+                                style: TextStyle(
+                                  color: accentColor(context),
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -851,7 +1086,7 @@ class _MailShellState extends State<MailShell> {
                           ),
                         ),
                         secondaryBackground: Container(
-                          color: const Color(0xFFF6EFE6),
+                          color: warningBg(context),
                           alignment: Alignment.centerRight,
                           padding: const EdgeInsets.symmetric(horizontal: 20),
                           child: const Row(
@@ -922,6 +1157,8 @@ class _MailShellState extends State<MailShell> {
         filter: state.filter,
         username: state.username,
         offline: state.offline,
+        labels: state.labels,
+        labelAssignments: state.labelAssignments,
       ),
     );
     final state = context.read<AppState>();
@@ -978,12 +1215,15 @@ class _MailShellState extends State<MailShell> {
                       padding: const EdgeInsets.only(left: 10),
                       child: CircleAvatar(
                         radius: 17,
-                        backgroundColor: const Color(0xFFE4EBDD),
+                        backgroundColor: chipBg(context),
                         child: Text(
                           view.username.characters.firstOrNull
                                   ?.toUpperCase() ??
                               'M',
-                          style: const TextStyle(fontSize: 12, color: accent),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: accentColor(context),
+                          ),
                         ),
                       ),
                     ),
@@ -1009,8 +1249,8 @@ class _MailShellState extends State<MailShell> {
                   ),
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: line),
+                    color: surfaceBg(context),
+                    border: Border.all(color: borderLine(context)),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Row(
@@ -1055,31 +1295,45 @@ class _MailShellState extends State<MailShell> {
               ),
           ],
         );
-        return Scaffold(
-          drawer: sidebar
-              ? null
-              : Drawer(
-                  backgroundColor: canvas,
-                  child: _navigation(state, drawer: true),
-                ),
-          body: SafeArea(
-            child: Row(
-              children: [
-                if (sidebar) ...[
-                  SizedBox(width: 232, child: _navigation(state)),
-                  const VerticalDivider(width: 1),
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () {
+              if (view.accounts.isNotEmpty) unawaited(showCompose(context));
+            },
+            const SingleActivator(LogicalKeyboardKey.keyN, control: true): () {
+              if (view.accounts.isNotEmpty) unawaited(showCompose(context));
+            },
+            const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
+                _searchFocus.requestFocus(),
+            const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+                _searchFocus.requestFocus(),
+          },
+          child: Scaffold(
+            drawer: sidebar
+                ? null
+                : Drawer(
+                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    child: _navigation(state, drawer: true),
+                  ),
+            body: SafeArea(
+              child: Row(
+                children: [
+                  if (sidebar) ...[
+                    SizedBox(width: 232, child: _navigation(state)),
+                    const VerticalDivider(width: 1),
+                  ],
+                  Expanded(child: content),
                 ],
-                Expanded(child: content),
-              ],
+              ),
             ),
+            floatingActionButton: !sidebar && view.accounts.isNotEmpty
+                ? FloatingActionButton(
+                    onPressed: () => showCompose(context),
+                    tooltip: '写邮件',
+                    child: const Icon(Icons.edit_outlined),
+                  )
+                : null,
           ),
-          floatingActionButton: !sidebar && view.accounts.isNotEmpty
-              ? FloatingActionButton(
-                  onPressed: () => showCompose(context),
-                  tooltip: '写邮件',
-                  child: const Icon(Icons.edit_outlined),
-                )
-              : null,
         );
       },
     );
@@ -1090,6 +1344,8 @@ class _MailShellState extends State<MailShell> {
       _unreadOnly = false;
       _starredOnly = false;
       _attachmentsOnly = false;
+      _filterLabelId = null;
+      _labelResults = null;
       _fullTextResults = null;
       _search.clear();
     });
@@ -1103,6 +1359,7 @@ class _MailShellState extends State<MailShell> {
       children: [
         TextField(
           controller: _search,
+          focusNode: _searchFocus,
           onChanged: (value) {
             if (_fullTextResults != null && value.trim().isEmpty) {
               setState(() => _fullTextResults = null);
@@ -1167,6 +1424,47 @@ class _MailShellState extends State<MailShell> {
               onSelected: (enabled) =>
                   setState(() => _attachmentsOnly = enabled),
             ),
+            FilterChip(
+              label: const Text('按主题聚合'),
+              selected: _threadMode,
+              onSelected: (enabled) => setState(() => _threadMode = enabled),
+            ),
+            if (state.labels.isNotEmpty)
+              PopupMenuButton<String>(
+                tooltip: '按标签筛选',
+                onSelected: (value) => unawaited(
+                  _selectLabelFilter(state, value.isEmpty ? null : value),
+                ),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: '', child: Text('全部标签')),
+                  for (final l in state.labels)
+                    PopupMenuItem(
+                      value: l.id,
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 5,
+                            backgroundColor: parseHexColor(l.color),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(l.name),
+                        ],
+                      ),
+                    ),
+                ],
+                child: Chip(
+                  avatar: const Icon(Icons.label_outline, size: 15),
+                  label: Text(
+                    _filterLabelId == null
+                        ? '标签'
+                        : state.labels
+                              .where((l) => l.id == _filterLabelId)
+                              .map((l) => l.name)
+                              .firstOrNull ??
+                          '标签',
+                  ),
+                ),
+              ),
             ActionChip(
               avatar: Icon(
                 _selecting ? Icons.check_box : Icons.checklist_outlined,

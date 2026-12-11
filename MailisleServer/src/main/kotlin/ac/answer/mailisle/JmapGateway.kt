@@ -391,6 +391,15 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             messageId(email.path("messageId")),MAIL_CONTENT_VERSION,
             unsubscribe=unsub,calendarInvite=invite,authStatus=authStatus)
     }
+    override fun rawMessage(account: StoredAccount, locator: MessageLocator): AttachmentDownload {
+        val session = Session(account)
+        val email = session.email(remote(locator), listOf("blobId", "size", "subject"))
+        if (email.path("size").asLong() > 32 * 1024 * 1024) throw ApiException(413, "邮件超过 32 MB 导出限制")
+        val blobId = email.path("blobId").asText("")
+        if (blobId.isBlank()) throw ApiException(422, "JMAP 服务未返回原始邮件 blobId")
+        val subject = email.path("subject").asText("").replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").take(60).ifBlank { "message" }
+        return AttachmentDownload("$subject.eml", session.download(blobId, "$subject.eml", "message/rfc822"))
+    }
     override fun attachment(account: StoredAccount, locator: MessageLocator, part: String): AttachmentDownload {
         val session = Session(account); val email = session.email(remote(locator),listOf("bodyStructure"))
         val selected = parts(email).firstOrNull { it.path("partId").asText("") == part } ?: throw ApiException(404,"附件不存在")

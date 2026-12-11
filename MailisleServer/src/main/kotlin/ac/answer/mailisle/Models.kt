@@ -84,8 +84,8 @@ data class MessageDetail(
 @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
 data class MessageLocator(val accountId: String, val folder: String, val uidValidity: Long, val uid: Long, val remoteId: String? = null)
 data class AttachmentDownload(val name: String, val bytes: ByteArray)
-data class OutboundAttachment(val name: String, val bytes: ByteArray) {
-    val contentType: String = org.springframework.http.MediaTypeFactory.getMediaType(name)
+data class OutboundAttachment(val name: String, val bytes: ByteArray, val customContentType: String? = null) {
+    val contentType: String = customContentType ?: org.springframework.http.MediaTypeFactory.getMediaType(name)
         .orElse(org.springframework.http.MediaType.APPLICATION_OCTET_STREAM).toString()
 }
 internal const val MAX_SEND_ATTACHMENTS = 8

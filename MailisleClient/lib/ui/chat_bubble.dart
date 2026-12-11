@@ -149,7 +149,7 @@ class ChatBubbleState extends State<ChatBubble> {
                   Container(
                     padding: const EdgeInsets.fromLTRB(15, 12, 15, 8),
                     decoration: BoxDecoration(
-                      color: own ? const Color(0xFFD8EBCB) : Colors.white,
+                      color: own ? ownBubbleBg(context) : surfaceBg(context),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Column(

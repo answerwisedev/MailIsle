@@ -33,6 +33,7 @@ const showShortcutsHelp = ref(false)
 const showAccountsModal = ref(false)
 const showDraftsModal = ref(false)
 const showScheduledModal = ref(false)
+const showProductivityModal = ref(false)
 const showComposeModal = ref(false)
 const composeMode = ref<'new' | 'reply' | 'replyAll' | 'forward' | 'draft'>('new')
 const composeReplyDetail = ref<MessageDetail | null>(null)
@@ -486,6 +487,13 @@ async function runRemoteHistorySearch(append = false) {
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          @click="showProductivityModal = true"
+        >
+          {{ ui.t('标签/规则/模板', 'Tools') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showAccountsModal = true"
         >
           {{ ui.t('邮箱管理', 'Accounts') }} ({{ mail.accounts.length }})
@@ -897,6 +905,11 @@ async function runRemoteHistorySearch(append = false) {
     <AppScheduledSendsModal
       v-if="showScheduledModal"
       @close="showScheduledModal = false"
+    />
+
+    <AppProductivityModal
+      v-if="showProductivityModal"
+      @close="showProductivityModal = false"
     />
   </div>
 </template>

@@ -21,6 +21,9 @@ interface MailGateway {
     fun history(account: StoredAccount, query: HistoryQuery): HistoryBatch =
         throw ApiException(501,"此协议暂不支持历史邮件")
     fun detail(account: StoredAccount, locator: MessageLocator): MessageDetail
+    fun rawMessage(account: StoredAccount, locator: MessageLocator): AttachmentDownload {
+        throw ApiException(501,"此协议暂不支持导出原始邮件")
+    }
     fun attachment(account: StoredAccount, locator: MessageLocator, part: String): AttachmentDownload
     fun setSeen(account: StoredAccount, locator: MessageLocator, seen: Boolean)
     fun markRead(account: StoredAccount, locators: List<MessageLocator>, report: (SeenBatch) -> Unit) {

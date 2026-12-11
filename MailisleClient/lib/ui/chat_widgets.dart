@@ -53,15 +53,15 @@ class ChatAvatar extends StatelessWidget {
     height: 42,
     alignment: Alignment.center,
     decoration: BoxDecoration(
-      color: own ? accent : const Color(0xFFE2E9E0),
+      color: own ? accent : chipBg(context),
       borderRadius: BorderRadius.circular(13),
     ),
     child: group
-        ? const Icon(Icons.people_outline, color: accent, size: 22)
+        ? Icon(Icons.people_outline, color: accentColor(context), size: 22)
         : Text(
             _initial(label),
             style: TextStyle(
-              color: own ? Colors.white : accent,
+              color: own ? Colors.white : accentColor(context),
               fontSize: 18,
               fontWeight: FontWeight.w700,
             ),
@@ -91,7 +91,7 @@ class UnreadBadge extends StatelessWidget {
           decoration: BoxDecoration(
             color: const Color(0xFFD46B54),
             borderRadius: BorderRadius.circular(height / 2),
-            border: Border.all(color: Colors.white, width: 1.5),
+            border: Border.all(color: surfaceBg(context), width: 1.5),
           ),
           child: Text(
             label,

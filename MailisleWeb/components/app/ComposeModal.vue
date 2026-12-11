@@ -59,9 +59,69 @@ const richMode = ref(false)
 const bodyHtml = ref('')
 const richEditorRef = ref<HTMLElement | null>(null)
 const showScheduleMenu = ref(false)
+const showTemplateMenu = ref(false)
 const customScheduleAt = ref('')
 const scheduling = ref(false)
+const dragOver = ref(false)
 const inReplyTo = ref<string | null>(null)
+
+function appendFiles(picked: File[]) {
+  if (!picked.length) return
+  const next = [...files.value, ...picked]
+  if (next.length > MAX_SEND_ATTACHMENTS) {
+    errorMsg.value = `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`
+    return
+  }
+  const bytes = next.reduce((s, f) => s + f.size, 0)
+  if (bytes > MAX_SEND_ATTACHMENT_BYTES) {
+    errorMsg.value = '附件合计不能超过 10 MB'
+    return
+  }
+  errorMsg.value = null
+  files.value = next
+}
+
+function handlePaste(event: ClipboardEvent) {
+  const items = Array.from(event.clipboardData?.items || [])
+  const pastedImages: File[] = []
+  for (const item of items) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file) {
+        const ext = file.type.split('/')[1] || 'png'
+        const named = new File([file], `screenshot-${Date.now()}.${ext}`, { type: file.type })
+        pastedImages.push(named)
+      }
+    }
+  }
+  if (pastedImages.length > 0) {
+    appendFiles(pastedImages)
+    mail.showToast(`已从剪贴板粘贴 ${pastedImages.length} 张截图作为附件`, 'success')
+  }
+}
+
+function handleDrop(event: DragEvent) {
+  dragOver.value = false
+  const dropped = Array.from(event.dataTransfer?.files || [])
+  if (dropped.length > 0) {
+    appendFiles(dropped)
+    mail.showToast(`已拖入 ${dropped.length} 个附件`, 'success')
+  }
+}
+
+function applyTemplate(tpl: { subject: string; bodyText: string; bodyHtml?: string | null }) {
+  showTemplateMenu.value = false
+  if (!subject.value.trim() && tpl.subject) {
+    subject.value = tpl.subject
+  }
+  if (richMode.value && richEditorRef.value) {
+    const insertHtml = tpl.bodyHtml || `<p>${escapeHtml(tpl.bodyText)}</p>`
+    richEditorRef.value.innerHTML = `${insertHtml}${richEditorRef.value.innerHTML}`
+    syncRichContent()
+  } else {
+    bodyText.value = bodyText.value ? `${tpl.bodyText}\n\n${bodyText.value}` : tpl.bodyText
+  }
+}
 const files = ref<File[]>([])
 const draftId = ref<string | null>(null)
 const draftRevision = ref<string | null>(null)
@@ -478,7 +538,14 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 sm:p-6" @click.self="emit('close')">
-    <div class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#d4ded5] bg-white shadow-2xl">
+    <div
+      class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border bg-white shadow-2xl transition"
+      :class="dragOver ? 'border-2 border-[#145a46] ring-2 ring-[#145a46]/25' : 'border-[#d4ded5]'"
+      @paste="handlePaste"
+      @dragover.prevent="dragOver = true"
+      @dragleave.prevent="dragOver = false"
+      @drop.prevent="handleDrop"
+    >
       <div class="flex items-center justify-between border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-3.5">
         <div>
           <h2 class="text-base font-bold text-[#142e2a]">
@@ -647,14 +714,40 @@ onBeforeUnmount(() => {
 
         <div>
           <div class="flex items-center justify-between gap-2">
-            <label class="block text-xs font-semibold text-[#142e2a]">正文</label>
-            <button
-              type="button"
-              class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] font-medium text-[#145a46] hover:bg-[#e8f3ea]"
-              @click="toggleRichMode"
-            >
-              {{ richMode ? '切换纯文本' : '富文本排版' }}
-            </button>
+            <label class="block text-xs font-semibold text-[#142e2a]">正文（支持直接粘贴截图或拖入附件）</label>
+            <div class="flex items-center gap-1.5">
+              <div v-if="mail.templates.length > 0" class="relative">
+                <button
+                  type="button"
+                  class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] font-medium text-[#142e2a] hover:bg-[#e8f3ea]"
+                  @click="showTemplateMenu = !showTemplateMenu"
+                >
+                  插入模板 ▾
+                </button>
+                <div
+                  v-if="showTemplateMenu"
+                  class="absolute right-0 z-30 mt-1 max-h-56 w-56 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 text-xs shadow-lg"
+                >
+                  <button
+                    v-for="tpl in mail.templates"
+                    :key="tpl.id"
+                    type="button"
+                    class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                    @click="applyTemplate(tpl)"
+                  >
+                    <span class="truncate font-medium text-[#142e2a]">{{ tpl.name }}</span>
+                    <kbd v-if="tpl.shortcut" class="shrink-0 font-mono text-[10px] text-[#52635c]">/{{ tpl.shortcut }}</kbd>
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] font-medium text-[#145a46] hover:bg-[#e8f3ea]"
+                @click="toggleRichMode"
+              >
+                {{ richMode ? '切换纯文本' : '富文本排版' }}
+              </button>
+            </div>
           </div>
           <div v-if="richMode" class="mt-1.5 overflow-hidden rounded-xl border border-[#b9cabd]">
             <div class="flex flex-wrap items-center gap-1 border-b border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-xs">

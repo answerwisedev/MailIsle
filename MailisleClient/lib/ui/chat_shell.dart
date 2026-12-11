@@ -486,7 +486,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
         keyword.isEmpty &&
         visible.any((item) => item.unreadCount > 0);
     final list = ColoredBox(
-      color: Colors.white,
+      color: surfaceBg(context),
       child: Column(
         children: [
           Padding(
@@ -570,8 +570,9 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                       value: accountFilter ?? '',
                       isExpanded: true,
                       isDense: true,
-                      style: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(color: ink),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
                       borderRadius: BorderRadius.circular(12),
                       items: [
                         const DropdownMenuItem(value: '', child: Text('全部邮箱')),
@@ -625,9 +626,11 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                     style: TextButton.styleFrom(
                       minimumSize: const Size(48, 34),
                       padding: const EdgeInsets.symmetric(horizontal: 10),
-                      foregroundColor: _unreadOnly == unread ? accent : muted,
+                      foregroundColor: _unreadOnly == unread
+                          ? accentColor(context)
+                          : muted,
                       backgroundColor: _unreadOnly == unread
-                          ? const Color(0xFFEDF3E9)
+                          ? selectedTileBg(context)
                           : null,
                     ),
                     child: Text(
@@ -705,7 +708,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
           if (view.error != null || view.warnings.isNotEmpty)
             Container(
               width: double.infinity,
-              color: const Color(0xFFFFF5E4),
+              color: warningBg(context),
               padding: const EdgeInsets.all(12),
               child: Text(
                 view.error ?? view.warnings.join('\n'),
@@ -772,7 +775,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                         },
                         child: Container(
                           color: selected?.id == c.id && wide
-                              ? const Color(0xFFEDF3E9)
+                              ? selectedTileBg(context)
                               : null,
                           padding: const EdgeInsets.fromLTRB(18, 13, 18, 13),
                           child: Row(
@@ -958,7 +961,7 @@ class _ChatEmpty extends StatelessWidget {
   const _ChatEmpty();
   @override
   Widget build(BuildContext context) => ColoredBox(
-    color: const Color(0xFFEEF1EA),
+    color: chatCanvasBg(context),
     child: Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -966,13 +969,13 @@ class _ChatEmpty extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(28),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: .65),
+              color: surfaceBg(context).withValues(alpha: .75),
               borderRadius: BorderRadius.circular(28),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.chat_bubble_outline_rounded,
               size: 56,
-              color: accent,
+              color: accentColor(context),
             ),
           ),
           const SizedBox(height: 26),

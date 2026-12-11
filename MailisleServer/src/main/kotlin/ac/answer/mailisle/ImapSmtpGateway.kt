@@ -849,6 +849,14 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             message.getHeader("Message-ID")?.firstOrNull(),contentVersion=MAIL_CONTENT_VERSION,
             unsubscribe=unsub,calendarInvite=invite,authStatus=authStatus)
     }
+    override fun rawMessage(account: StoredAccount, locator: MessageLocator): AttachmentDownload = withFolder(account,locator.folder,retryRead=true) { folder,_ ->
+        val message = find(folder,locator)
+        if (message.size > 32 * 1024 * 1024) throw ApiException(413, "邮件超过 32 MB 导出限制")
+        val subject = runCatching { message.subject }.getOrNull().orEmpty().replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").take(60).ifBlank { "message" }
+        val baos = java.io.ByteArrayOutputStream()
+        message.writeTo(baos)
+        AttachmentDownload("$subject.eml", baos.toByteArray())
+    }
     override fun attachment(account: StoredAccount, locator: MessageLocator, part: String): AttachmentDownload = withFolder(account,locator.folder) { folder,_ ->
         var selected: Part = find(folder,locator)
         if (part != "root") {

@@ -101,6 +101,10 @@ class AppState extends ChangeNotifier {
       Expando<({int version, List<Json> folders, Stopwatch age})>();
   List<String> mailboxWarnings = [];
   List<ChatConversation> conversations = [];
+  List<MailLabelView> labels = const [];
+  Map<String, List<String>> labelAssignments = const {};
+  List<MailRuleView> rules = const [];
+  List<MailTemplateView> templates = const [];
   final _openingConversationReads =
       <String, ({Object operation, ChatConversation snapshot})>{};
   List<ChatConversation>? _visibleConversationSource, _visibleConversations;
@@ -1464,6 +1468,170 @@ class AppState extends ChangeNotifier {
       '/messages/${Uri.encodeComponent(messageId)}/unsubscribe',
     );
     return UnsubscribeResult.fromJson(data as Json);
+  }
+
+  Future<Json> sendCalendarRsvp(
+    String messageId,
+    String status, {
+    String? comment,
+  }) async {
+    final data = await api.request(
+      'POST',
+      '/messages/${Uri.encodeComponent(messageId)}/rsvp',
+      body: {
+        'status': status,
+        'requestId': const Uuid().v4(),
+        if (comment != null && comment.trim().isNotEmpty)
+          'comment': comment.trim(),
+      },
+    );
+    return (data as Json?) ?? const {};
+  }
+
+  Future<Uint8List> downloadRawMessage(
+    String messageId, {
+    bool inline = false,
+  }) => api.downloadFile(
+    '/messages/${Uri.encodeComponent(messageId)}/raw',
+    query: inline ? const {'inline': 'true'} : null,
+  );
+
+  Future<void> loadLabels() async {
+    if (!authenticated) return;
+    final results = await Future.wait([
+      api.request('GET', '/labels'),
+      api.request('GET', '/labels/assignments'),
+    ]);
+    labels = (results[0] as List)
+        .map((item) => MailLabelView.fromJson(item as Json))
+        .toList();
+    final rawMap = (results[1] as Map?) ?? const {};
+    labelAssignments = {
+      for (final entry in rawMap.entries)
+        entry.key.toString(): (entry.value as List)
+            .map((e) => e.toString())
+            .toList(),
+    };
+    notifyListeners();
+  }
+
+  Future<MailLabelView> createLabel(String name, String color) async {
+    final data = await api.request(
+      'POST',
+      '/labels',
+      body: {'name': name, 'color': color},
+    );
+    final created = MailLabelView.fromJson(data as Json);
+    labels = [...labels, created];
+    notifyListeners();
+    return created;
+  }
+
+  Future<void> deleteLabel(String id) async {
+    await api.request('DELETE', '/labels/${Uri.encodeComponent(id)}');
+    labels = labels.where((l) => l.id != id).toList();
+    labelAssignments = {
+      for (final entry in labelAssignments.entries)
+        if (entry.value.any((x) => x != id))
+          entry.key: entry.value.where((x) => x != id).toList(),
+    };
+    notifyListeners();
+  }
+
+  Future<void> setMessageLabels(String messageId, List<String> labelIds) async {
+    await api.request(
+      'PUT',
+      '/messages/${Uri.encodeComponent(messageId)}/labels',
+      body: {'labelIds': labelIds},
+    );
+    labelAssignments = {
+      ...labelAssignments,
+      messageId: List<String>.from(labelIds),
+    };
+    notifyListeners();
+  }
+
+  Future<List<MailSummary>> getMessagesForLabel(String labelId) async {
+    final data = await api.request(
+      'GET',
+      '/labels/${Uri.encodeComponent(labelId)}/messages',
+    );
+    return (data as List)
+        .map((item) => MailSummary.fromJson(item as Json))
+        .toList();
+  }
+
+  Future<void> loadRules() async {
+    if (!authenticated) return;
+    final data = await api.request('GET', '/rules');
+    rules = (data as List)
+        .map((item) => MailRuleView.fromJson(item as Json))
+        .toList();
+    notifyListeners();
+  }
+
+  Future<MailRuleView> createRule(Json input) async {
+    final data = await api.request('POST', '/rules', body: input);
+    final created = MailRuleView.fromJson(data as Json);
+    rules = [...rules, created];
+    notifyListeners();
+    return created;
+  }
+
+  Future<MailRuleView> toggleRule(MailRuleView rule) async {
+    final data = await api.request(
+      'PUT',
+      '/rules/${Uri.encodeComponent(rule.id)}',
+      body: rule.toInputJson(enabledOverride: !rule.enabled),
+    );
+    final updated = MailRuleView.fromJson(data as Json);
+    rules = rules.map((r) => r.id == updated.id ? updated : r).toList();
+    notifyListeners();
+    return updated;
+  }
+
+  Future<void> deleteRule(String id) async {
+    await api.request('DELETE', '/rules/${Uri.encodeComponent(id)}');
+    rules = rules.where((r) => r.id != id).toList();
+    notifyListeners();
+  }
+
+  Future<RuleRunResult> runRulesNow() async {
+    final data = await api.request('POST', '/rules/run');
+    final result = RuleRunResult.fromJson(data as Json);
+    unawaited(loadLabels().catchError((_) {}));
+    return result;
+  }
+
+  Future<void> loadTemplates() async {
+    if (!authenticated) return;
+    final data = await api.request('GET', '/templates');
+    templates = (data as List)
+        .map((item) => MailTemplateView.fromJson(item as Json))
+        .toList();
+    notifyListeners();
+  }
+
+  Future<MailTemplateView> createTemplate({
+    required String name,
+    String subject = '',
+    required String bodyText,
+  }) async {
+    final data = await api.request(
+      'POST',
+      '/templates',
+      body: {'name': name, 'subject': subject, 'bodyText': bodyText},
+    );
+    final created = MailTemplateView.fromJson(data as Json);
+    templates = [...templates, created];
+    notifyListeners();
+    return created;
+  }
+
+  Future<void> deleteTemplate(String id) async {
+    await api.request('DELETE', '/templates/${Uri.encodeComponent(id)}');
+    templates = templates.where((t) => t.id != id).toList();
+    notifyListeners();
   }
 
   Future<List<ContactSuggestion>> searchContacts({
@@ -3113,6 +3281,10 @@ class AppState extends ChangeNotifier {
     conversations = [];
     providers = [];
     folders = [];
+    labels = const [];
+    labelAssignments = const {};
+    rules = const [];
+    templates = const [];
     selectedAccountId = null;
     selectedMessageId = null;
     folder = 'INBOX';

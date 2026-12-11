@@ -1187,7 +1187,7 @@ class _ChatPaneState extends State<ChatPane> {
     bool locked,
     ChatConversation c,
   ) => Container(
-    color: const Color(0xFFF8FAF6),
+    color: subtleBg(context),
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1407,11 +1407,11 @@ class _ChatPaneState extends State<ChatPane> {
     final retryTimeline = emptyTimelineError != null;
     final bannerError = _error ?? (timeline.isEmpty ? null : _timelineError);
     return ColoredBox(
-      color: const Color(0xFFEEF1EA),
+      color: chatCanvasBg(context),
       child: Column(
         children: [
           Container(
-            color: const Color(0xFFF8FAF6),
+            color: subtleBg(context),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             child: Row(
               children: [
@@ -1643,7 +1643,7 @@ class _ChatPaneState extends State<ChatPane> {
           if (bannerError case final error?)
             Container(
               width: double.infinity,
-              color: const Color(0xFFFFF2DF),
+              color: warningBg(context),
               padding: const EdgeInsets.all(10),
               child: Text(
                 error,
@@ -1654,8 +1654,8 @@ class _ChatPaneState extends State<ChatPane> {
             Container(
               width: double.infinity,
               color: _busy && _status == 'SENDING'
-                  ? const Color(0xFFF8FAF6)
-                  : const Color(0xFFFFF2DF),
+                  ? subtleBg(context)
+                  : warningBg(context),
               padding: const EdgeInsets.all(12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

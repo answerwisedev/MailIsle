@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: MailisleServer (Kotlin / Spring Boot)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Run server tests & bootJar
+        working-directory: MailisleServer
+        run: ./gradlew test bootJar --no-daemon
+
+  web:
+    name: MailisleWeb (Nuxt 3 SSR)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: MailisleWeb/package-lock.json
+      - name: Install dependencies
+        working-directory: MailisleWeb
+        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+      - name: Build and test web
+        working-directory: MailisleWeb
+        env:
+          NUXT_TELEMETRY_DISABLED: '1'
+        run: |
+          npm run build
+          npm test
+
+  client:
+    name: MailisleClient (Flutter)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Pub get, analyze, and test
+        working-directory: MailisleClient
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test

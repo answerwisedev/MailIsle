@@ -19,6 +19,12 @@ import type {
   HistoryResult,
   InboxView,
   MailboxConfiguration,
+  MailLabelInput,
+  MailLabelView,
+  MailRuleInput,
+  MailRuleView,
+  MailTemplateInput,
+  MailTemplateView,
   MarkReadResult,
   MessageDetail,
   MessageSummary,
@@ -28,6 +34,7 @@ import type {
   OAuthStartView,
   Owner,
   ProviderPreset,
+  RuleRunResult,
   ScheduledSendView,
   SendInput,
   SendResult,
@@ -351,6 +358,49 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         method: 'POST',
         timeoutMs: 30_000
       }),
+    sendCalendarRsvp: (id: string, status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED', requestId: string, comment?: string) =>
+      request<SendResult>(`/api/v1/messages/${encodeURIComponent(id)}/rsvp`, {
+        method: 'POST',
+        body: { status, requestId, comment: comment || null },
+        timeoutMs: 60_000
+      }),
+    downloadRawMessageBlob: (id: string, inline = false, signal?: AbortSignal) =>
+      fetchBlob(`/api/v1/messages/${encodeURIComponent(id)}/raw?inline=${inline ? 'true' : 'false'}`, signal),
+    setMessageLabels: (id: string, labelIds: string[]) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/labels`, {
+        method: 'PUT',
+        body: { labelIds }
+      }),
+
+    // Labels, Rules & Templates
+    listLabels: () => request<MailLabelView[]>('/api/v1/labels'),
+    createLabel: (input: MailLabelInput) => request<MailLabelView>('/api/v1/labels', { method: 'POST', body: input }),
+    updateLabel: (id: string, input: MailLabelInput) =>
+      request<MailLabelView>(`/api/v1/labels/${encodeURIComponent(id)}`, { method: 'PUT', body: input }),
+    deleteLabel: (id: string) =>
+      request<boolean>(`/api/v1/labels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    getLabelAssignments: () => request<Record<string, string[]>>('/api/v1/labels/assignments'),
+    getMessagesForLabel: (id: string) => request<MessageSummary[]>(`/api/v1/labels/${encodeURIComponent(id)}/messages`),
+
+    listRules: () => request<MailRuleView[]>('/api/v1/rules'),
+    createRule: (input: MailRuleInput) => request<MailRuleView>('/api/v1/rules', { method: 'POST', body: input }),
+    updateRule: (id: string, input: MailRuleInput) =>
+      request<MailRuleView>(`/api/v1/rules/${encodeURIComponent(id)}`, { method: 'PUT', body: input }),
+    deleteRule: (id: string) =>
+      request<boolean>(`/api/v1/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    runRules: (dryRun = false) =>
+      request<RuleRunResult>(`/api/v1/rules/run?dryRun=${dryRun ? 'true' : 'false'}`, {
+        method: 'POST',
+        timeoutMs: 60_000
+      }),
+
+    listTemplates: () => request<MailTemplateView[]>('/api/v1/templates'),
+    createTemplate: (input: MailTemplateInput) =>
+      request<MailTemplateView>('/api/v1/templates', { method: 'POST', body: input }),
+    updateTemplate: (id: string, input: MailTemplateInput) =>
+      request<MailTemplateView>(`/api/v1/templates/${encodeURIComponent(id)}`, { method: 'PUT', body: input }),
+    deleteTemplate: (id: string) =>
+      request<boolean>(`/api/v1/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     getMessageDetail: (id: string) =>
       request<MessageDetail>(`/api/v1/messages/${encodeURIComponent(id)}`, { timeoutMs: 45_000 }),
     setMessageSeen: (id: string, seen: boolean) =>

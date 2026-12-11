@@ -15,11 +15,18 @@ import type {
   DraftWrite,
   FolderView,
   MailboxFailure,
+  MailLabelInput,
+  MailLabelView,
+  MailRuleInput,
+  MailRuleView,
+  MailTemplateInput,
+  MailTemplateView,
   MessageDetail,
   MessageSummary,
   OAuthProviderView,
   PendingSendRecord,
   ProviderPreset,
+  RuleRunResult,
   ScheduledSendView,
   SendInput,
   SendResult,
@@ -64,10 +71,14 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   const mailFailures = ref<MailboxFailure[]>([])
   const loadingMail = ref(false)
 
-  // Synced drafts & scheduled sends
+  // Synced drafts, scheduled sends, labels, rules & templates
   const drafts = ref<DraftSummary[]>([])
   const loadingDrafts = ref(false)
   const scheduledSends = ref<ScheduledSendView[]>([])
+  const labels = ref<MailLabelView[]>([])
+  const labelAssignments = ref<Record<string, string[]>>({})
+  const rules = ref<MailRuleView[]>([])
+  const templates = ref<MailTemplateView[]>([])
 
   // Pending sends (strictly preserves requestId across network ambiguity)
   const pendingSends = ref<PendingSendRecord[]>([])
@@ -143,13 +154,17 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   async function bootstrap(): Promise<void> {
     if (!auth.isAuthenticated) return
     loadPendingSends()
-    const [accList, convList, provList, oauthList, draftList, schedList] = await Promise.all([
+    const [accList, convList, provList, oauthList, draftList, schedList, labelList, assignMap, ruleList, tplList] = await Promise.all([
       auth.api.listAccounts().catch(() => [] as AccountView[]),
       auth.api.listConversations().catch(() => [] as ConversationView[]),
       auth.api.listProviders().catch(() => [] as ProviderPreset[]),
       auth.api.listOAuthProviders().catch(() => [] as OAuthProviderView[]),
       auth.api.listDrafts().then(r => r.drafts || []).catch(() => [] as DraftSummary[]),
-      auth.api.listScheduledSends().catch(() => [] as ScheduledSendView[])
+      auth.api.listScheduledSends().catch(() => [] as ScheduledSendView[]),
+      auth.api.listLabels().catch(() => [] as MailLabelView[]),
+      auth.api.getLabelAssignments().catch(() => ({} as Record<string, string[]>)),
+      auth.api.listRules().catch(() => [] as MailRuleView[]),
+      auth.api.listTemplates().catch(() => [] as MailTemplateView[])
     ])
     accounts.value = accList
     conversations.value = convList
@@ -157,6 +172,10 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     oauthProviders.value = oauthList
     drafts.value = draftList
     scheduledSends.value = schedList
+    labels.value = labelList
+    labelAssignments.value = assignMap
+    rules.value = ruleList
+    templates.value = tplList
 
     if (accounts.value.length > 0) {
       triggerBackgroundSync()
@@ -180,6 +199,10 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     foldersByAccount.value = {}
     drafts.value = []
     scheduledSends.value = []
+    labels.value = []
+    labelAssignments.value = {}
+    rules.value = []
+    templates.value = []
     historyResults.value = []
     historyWarnings.value = []
     liveMode.value = false
@@ -973,6 +996,100 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     return res
   }
 
+  async function sendCalendarRsvp(
+    messageId: string,
+    status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED',
+    comment?: string
+  ): Promise<SendResult> {
+    const res = await auth.api.sendCalendarRsvp(messageId, status, generateUuid(), comment)
+    const label = status === 'ACCEPTED' ? '已接受' : status === 'TENTATIVE' ? '已回复待定' : '已谢绝'
+    showToast(`${label}，已向组织者发送标准日历回执 (.ics)`, 'success')
+    return res
+  }
+
+  async function refreshLabels() {
+    const [list, map] = await Promise.all([
+      auth.api.listLabels(),
+      auth.api.getLabelAssignments()
+    ])
+    labels.value = list
+    labelAssignments.value = map
+  }
+
+  async function createLabel(input: MailLabelInput) {
+    const created = await auth.api.createLabel(input)
+    labels.value = [...labels.value, created]
+    showToast(`已创建标签「${created.name}」`, 'success')
+    return created
+  }
+
+  async function deleteLabel(id: string) {
+    await auth.api.deleteLabel(id)
+    labels.value = labels.value.filter(l => l.id !== id)
+    const nextMap: Record<string, string[]> = {}
+    for (const [k, ids] of Object.entries(labelAssignments.value)) {
+      const filtered = ids.filter(x => x !== id)
+      if (filtered.length > 0) nextMap[k] = filtered
+    }
+    labelAssignments.value = nextMap
+    showToast('已删除标签', 'info')
+  }
+
+  async function setMessageLabels(messageId: string, labelIds: string[]) {
+    await auth.api.setMessageLabels(messageId, labelIds)
+    labelAssignments.value = { ...labelAssignments.value, [messageId]: [...labelIds] }
+  }
+
+  async function getMessagesForLabel(labelId: string): Promise<MessageSummary[]> {
+    return await auth.api.getMessagesForLabel(labelId)
+  }
+
+  async function refreshRules() {
+    rules.value = await auth.api.listRules()
+  }
+
+  async function createRule(input: MailRuleInput) {
+    const created = await auth.api.createRule(input)
+    rules.value = [...rules.value, created]
+    showToast(`已添加规则「${created.name}」`, 'success')
+    return created
+  }
+
+  async function toggleRule(rule: MailRuleView) {
+    const updated = await auth.api.updateRule(rule.id, { ...rule, enabled: !rule.enabled })
+    rules.value = rules.value.map(r => (r.id === rule.id ? updated : r))
+  }
+
+  async function deleteRule(id: string) {
+    await auth.api.deleteRule(id)
+    rules.value = rules.value.filter(r => r.id !== id)
+    showToast('已删除规则', 'info')
+  }
+
+  async function runRulesNow(): Promise<RuleRunResult> {
+    const res = await auth.api.runRules(false)
+    await Promise.all([refreshLabels().catch(() => {}), refreshConversations().catch(() => {})])
+    showToast(`规则执行完成：匹配 ${res.matched} 封，执行 ${res.applied} 项动作`, 'success')
+    return res
+  }
+
+  async function refreshTemplates() {
+    templates.value = await auth.api.listTemplates()
+  }
+
+  async function createTemplate(input: MailTemplateInput) {
+    const created = await auth.api.createTemplate(input)
+    templates.value = [created, ...templates.value]
+    showToast(`已保存模板「${created.name}」`, 'success')
+    return created
+  }
+
+  async function deleteTemplate(id: string) {
+    await auth.api.deleteTemplate(id)
+    templates.value = templates.value.filter(t => t.id !== id)
+    showToast('已删除模板', 'info')
+  }
+
   // Accounts management + real round-trip self-test
   async function saveAccount(input: AccountInput, existingId?: string): Promise<AccountView> {
     const saved = existingId
@@ -1050,6 +1167,10 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     drafts,
     loadingDrafts,
     scheduledSends,
+    labels,
+    labelAssignments,
+    rules,
+    templates,
     pendingSends,
     contacts,
     queuedSend,
@@ -1101,6 +1222,20 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     deleteAccountFolder,
     searchLocalMessages,
     unsubscribeMessage,
+    sendCalendarRsvp,
+    refreshLabels,
+    createLabel,
+    deleteLabel,
+    setMessageLabels,
+    getMessagesForLabel,
+    refreshRules,
+    createRule,
+    toggleRule,
+    deleteRule,
+    runRulesNow,
+    refreshTemplates,
+    createTemplate,
+    deleteTemplate,
     queryPendingSend,
     dismissPendingSend,
     refreshDrafts,

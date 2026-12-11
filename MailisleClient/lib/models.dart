@@ -639,3 +639,87 @@ class MailDetail {
         : null,
   );
 }
+
+class MailLabelView {
+  const MailLabelView({
+    required this.id,
+    required this.name,
+    required this.color,
+  });
+  final String id, name, color;
+  factory MailLabelView.fromJson(Json j) => MailLabelView(
+    id: j['id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    color: j['color'] as String? ?? '#145a46',
+  );
+}
+
+class MailRuleView {
+  const MailRuleView({
+    required this.id,
+    required this.name,
+    required this.enabled,
+    this.matchFrom,
+    this.matchSubject,
+    this.matchBody,
+    required this.actionType,
+    this.actionValue,
+  });
+  final String id, name, actionType;
+  final bool enabled;
+  final String? matchFrom, matchSubject, matchBody, actionValue;
+  factory MailRuleView.fromJson(Json j) => MailRuleView(
+    id: j['id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    enabled: j['enabled'] != false,
+    matchFrom: j['matchFrom'] as String?,
+    matchSubject: j['matchSubject'] as String?,
+    matchBody: j['matchBody'] as String?,
+    actionType: j['actionType'] as String? ?? 'ADD_LABEL',
+    actionValue: j['actionValue'] as String?,
+  );
+  Json toInputJson({bool? enabledOverride}) => {
+    'name': name,
+    'enabled': enabledOverride ?? enabled,
+    if (matchFrom != null && matchFrom!.isNotEmpty) 'matchFrom': matchFrom,
+    if (matchSubject != null && matchSubject!.isNotEmpty)
+      'matchSubject': matchSubject,
+    if (matchBody != null && matchBody!.isNotEmpty) 'matchBody': matchBody,
+    'actionType': actionType,
+    if (actionValue != null && actionValue!.isNotEmpty)
+      'actionValue': actionValue,
+  };
+}
+
+class RuleRunResult {
+  const RuleRunResult({
+    required this.evaluated,
+    required this.matched,
+    required this.applied,
+  });
+  final int evaluated, matched, applied;
+  factory RuleRunResult.fromJson(Json j) => RuleRunResult(
+    evaluated: (j['evaluated'] as num?)?.toInt() ?? 0,
+    matched: (j['matched'] as num?)?.toInt() ?? 0,
+    applied: (j['applied'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class MailTemplateView {
+  const MailTemplateView({
+    required this.id,
+    required this.name,
+    required this.subject,
+    required this.bodyText,
+    this.bodyHtml,
+  });
+  final String id, name, subject, bodyText;
+  final String? bodyHtml;
+  factory MailTemplateView.fromJson(Json j) => MailTemplateView(
+    id: j['id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    subject: j['subject'] as String? ?? '',
+    bodyText: j['bodyText'] as String? ?? '',
+    bodyHtml: j['bodyHtml'] as String?,
+  );
+}

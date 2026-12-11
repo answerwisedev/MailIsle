@@ -194,6 +194,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final source = reply ?? forward;
     _state = state;
     _scope = state.scope;
+    if (state.templates.isEmpty) {
+      unawaited(state.loadTemplates().catchError((_) {}));
+    }
     final slot =
         widget.draft?.slot ??
         (reply != null
@@ -480,9 +483,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Material(
-        color: const Color(0xFFF6F9F4),
+        color: subtleBg(context),
         shape: RoundedRectangleBorder(
-          side: const BorderSide(color: line),
+          side: BorderSide(color: borderLine(context)),
           borderRadius: BorderRadius.circular(10),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1138,7 +1141,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
                             child: Container(
                               padding: const EdgeInsets.all(16),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFFFF6DE),
+                                color: warningBg(context),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(
@@ -1166,7 +1169,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
               if (_undoSecondsLeft > 0)
                 Container(
                   width: double.infinity,
-                  color: const Color(0xFFE8F3EA),
+                  color: softAccentBg(context),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 20,
                     vertical: 10,
@@ -1210,6 +1213,47 @@ class _ComposeDialogState extends State<ComposeDialog> {
                   runSpacing: 10,
                   alignment: WrapAlignment.end,
                   children: [
+                    Selector<AppState, List<MailTemplateView>>(
+                      selector: (_, s) => s.templates,
+                      builder: (_, templates, _) => templates.isEmpty
+                          ? const SizedBox.shrink()
+                          : PopupMenuButton<MailTemplateView>(
+                              tooltip: '插入常用模板',
+                              enabled: !waiting,
+                              onSelected: (tpl) {
+                                if (_subject.text.trim().isEmpty &&
+                                    tpl.subject.isNotEmpty) {
+                                  _subject.text = tpl.subject;
+                                }
+                                final cur = _body.text;
+                                _body.text = cur.trim().isEmpty
+                                    ? tpl.bodyText
+                                    : '$cur\n\n${tpl.bodyText}';
+                                _scheduleSave();
+                              },
+                              itemBuilder: (_) => [
+                                for (final tpl in templates)
+                                  PopupMenuItem(
+                                    value: tpl,
+                                    child: Text(tpl.name),
+                                  ),
+                              ],
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.description_outlined, size: 18),
+                                    SizedBox(width: 4),
+                                    Text('模板'),
+                                  ],
+                                ),
+                              ),
+                            ),
+                    ),
                     TextButton.icon(
                       onPressed: waiting ? null : _discard,
                       icon: const Icon(Icons.delete_outline),

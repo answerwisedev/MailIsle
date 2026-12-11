@@ -255,7 +255,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           Container(
                             padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFFFF2ED),
+                              color: dangerBg(context),
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
@@ -297,7 +297,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     padding: const EdgeInsets.all(24),
                     child: Container(
                       decoration: BoxDecoration(
-                        color: const Color(0xFFDFEADF),
+                        color: softAccentBg(context),
                         borderRadius: BorderRadius.circular(32),
                       ),
                       padding: const EdgeInsets.all(56),

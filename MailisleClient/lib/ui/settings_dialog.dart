@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../app_state.dart';
 import '../models.dart';
 import 'account_dialog.dart';
+import 'productivity_dialog.dart';
 import 'theme.dart';
 import 'mail_check_dialog.dart';
 
@@ -193,7 +194,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Container(
                     decoration: BoxDecoration(
-                      border: Border.all(color: line),
+                      border: Border.all(color: borderLine(context)),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: ListTile(
@@ -286,6 +287,11 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     icon: const Icon(Icons.schedule_send_outlined, size: 17),
                     label: const Text('定时发送队列'),
                   ),
+                  OutlinedButton.icon(
+                    onPressed: () => showProductivityTools(context),
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                    label: const Text('标签 / 规则 / 模板'),
+                  ),
                 ],
               ),
               const SizedBox(height: 24),
@@ -359,46 +365,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     ],
                   );
                 },
-              ),
-              const SizedBox(height: 24),
-              const Text(
-                '外观与语言',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SegmentedButton<ThemeMode>(
-                    segments: const [
-                      ButtonSegment(
-                        value: ThemeMode.system,
-                        label: Text('跟随系统'),
-                      ),
-                      ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
-                      ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
-                    ],
-                    selected: {themeMode},
-                    onSelectionChanged: (values) =>
-                        state.setThemeMode(values.first),
-                  ),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'zh', label: Text('中文')),
-                      ButtonSegment(value: 'en', label: Text('EN')),
-                    ],
-                    selected: {localeCode},
-                    onSelectionChanged: (values) =>
-                        state.setLocaleCode(values.first),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _showScheduledSends,
-                    icon: const Icon(Icons.schedule_send_outlined, size: 17),
-                    label: const Text('定时发送队列'),
-                  ),
-                ],
               ),
               const SizedBox(height: 24),
               const Divider(),

@@ -4,7 +4,7 @@
 
 > **English Summary**: MailIsle is a self-hostable multi-mailbox email client and authenticated mail gateway (`MailisleServer` in Kotlin / Spring Boot, `MailisleWeb` in Nuxt 3 SSR, and `MailisleClient` in Flutter for mobile & desktop). It groups threads by contact, syncs drafts and attachments across devices, supports IMAP/SMTP, JMAP, and Gmail/Outlook OAuth with PKCE, and encrypts stored mailbox credentials with AES-GCM.
 
-源码仓库 [CNB / answer/MailIsle](https://cnb.cool/answer/MailIsle) · [自托管部署](docs/cnb-deployment.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [Apache-2.0](LICENSE) · [第三方许可](third-party/README.md)
+源码仓库 [GitHub / answerwisedev/MailIsle](https://github.com/answerwisedev/MailIsle) · [CNB / answer/MailIsle](https://cnb.cool/answer/MailIsle) · [自托管部署](docs/cnb-deployment.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [Apache-2.0](LICENSE) · [第三方许可](third-party/README.md)
 
 ## 项目结构
 
@@ -27,14 +27,15 @@ scripts/         本地启动、构建与三端一键检查脚本
 - 写信和聊天草稿会自动保存并同步正文和附件。看到「草稿已同步」后，可以在另一台设备的「同步草稿」继续编辑。断网时保留本机副本，两台设备分别修改时保留两版。
 - 验证 IMAP/SMTP 连接，聚合统一收件箱，浏览实际服务器文件夹。
 - 查看最近邮件、HTML 样式与嵌套表格 / 纯文本正文、CID 内嵌图片及附件；外部图片按需显示，显式同步已读/未读。
-- 新建、回复、回复全部与转发邮件（支持纯文本与**富文本 HTML 排版**、抄送 Cc / 密送 Bcc、自动携带原非内联附件与按账户/身份配置的发件签名），聊天和邮件视图均可添加附件；每封最多 8 个文件，合计不超过 10 MB。
+- 新建、回复、回复全部与转发邮件（支持纯文本与**富文本 HTML 排版**、**常用回复模板一键插入**、Web 端**剪贴板截图粘贴与拖拽附件**、抄送 Cc / 密送 Bcc、自动携带原非内联附件与按账户/身份配置的发件签名），聊天和邮件视图均可添加附件；每封最多 8 个文件，合计不超过 10 MB。
 - 发信支持 **5 秒发送撤回（Undo Send）**、**定时发送队列（Schedule Send）** 与收件人历史联系人自动补全。
 - 默认聊天视图：每个联系人邮箱只显示一条对话，跨本机账户汇总往来邮件，支持 **人际对话 / 系统通知 / 稍后处理（Snooze）/ 静音（Mute）** 智能分流管理；收到验证码邮件时提供一键复制验证码。
-- 阅读器内置 **RFC 8058 一键退订**、**`.ics` 会议邀请卡片与一键 RSVP 回复**、以及 **SPF / DKIM / DMARC 发件认证标识**。
+- 阅读器内置 **RFC 8058 一键退订**、**标准 RFC 5546 `.ics` 会议邀请卡片与一键 RSVP 日历回执**、**SPF / DKIM / DMARC 发件认证标识**，以及 **导出 `.eml` / 查看原始源码（Show Original）/ 邮件打印**。
+- 内置 **效率工具套件**：跨邮箱**自定义彩色标签（Labels）**、**自动化过滤规则（Rules，支持按发件人/主题/正文自动打标签、已读、归档或移入垃圾箱）** 与 **常用回复模板（Templates）**。
 - 聊天直接显示内嵌与附件图片，点击可缩放；PDF、UTF-8 / 带 BOM 的 UTF-16 文本附件在应用内预览，其他文件可保存，常见 Office 文件可交给系统应用打开。外部图片需点击加载。
 - 支持星标收藏、一键归档（Archive）、标记垃圾邮件（Spam/Junk）、移动到任意服务器文件夹、**新建/删除自定义文件夹**、移入垃圾箱与垃圾箱二次确认永久删除。
-- 邮件视图支持组合未读、收藏、含附件、**按主题线索聚合（Thread View）** 与**本地全文搜索（`from:` / `has:attachment` / `is:unread`）**，支持多选批量操作；移动端支持右滑标已读/左滑归档手势；Web 端提供桌面键盘快捷键与浏览器新邮件桌面通知。
-- 全端支持 **深色模式（跟随系统 / 浅色 / 深色）** 与 **中文 / English** 界面切换。
+- 邮件视图支持组合未读、收藏、含附件、自定义标签筛选、**按主题线索聚合（Thread View）** 与**本地全文搜索（`from:` / `to:` / `subject:` / `has:attachment` / `is:unread` / `is:starred`）**，支持多选批量操作；移动端支持右滑标已读/左滑归档手势；Web 与 Flutter 桌面端均支持键盘快捷键，Web 端支持浏览器新邮件桌面通知。
+- 全端（Web + Flutter 移动端/桌面端）支持 **真·全页面深色模式（跟随系统 / 浅色 / 深色）** 与 **中文 / English** 界面切换，并配备 GitHub Actions 自动 CI 与多平台 Release 构建流水线。
 - 聊天回复只发给当前联系人，不自动继承抄送 / 群体回复；邮件选项可切换发件邮箱，每个账户单独保留草稿和待确认请求。
 - 聊天保留 HTML 链接的文字与目标地址，也能识别正文网址；链接可点击，正文仍可选择、复制。
 - 添加邮箱默认只需地址和授权码，自动填写账户名、登录名和收发设置；自定义域名通过 MX 辅助识别，支持飞书和 Purelymail 的固定预设。连接验证成功并保存后，邮箱立即列出，邮件随后同步。

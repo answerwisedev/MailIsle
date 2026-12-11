@@ -45,9 +45,89 @@ const downloadingPart = ref<string | null>(null)
 const previewAttachment = ref<{ name: string; url: string; kind: 'image' | 'pdf' } | null>(null)
 const confirmDelete = ref(false)
 const showMoveMenu = ref(false)
+const showLabelMenu = ref(false)
 const accountFolders = ref<FolderView[]>([])
 const loadingFolders = ref(false)
 const unsubscribing = ref(false)
+const rsvpSending = ref(false)
+const rawSourceText = ref<string | null>(null)
+const loadingRaw = ref(false)
+
+const currentLabelIds = computed(() => {
+  const id = props.detail?.summary.id
+  if (!id) return []
+  return mail.labelAssignments[id] || []
+})
+
+const assignedLabels = computed(() => {
+  const set = new Set(currentLabelIds.value)
+  return mail.labels.filter(l => set.has(l.id))
+})
+
+async function toggleLabelOnMessage(labelId: string) {
+  if (!props.detail) return
+  const id = props.detail.summary.id
+  const current = new Set(currentLabelIds.value)
+  if (current.has(labelId)) current.delete(labelId)
+  else current.add(labelId)
+  try {
+    await mail.setMessageLabels(id, Array.from(current))
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '更新标签失败', 'error')
+  }
+}
+
+async function handleDirectRsvp(status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED') {
+  if (!props.detail || rsvpSending.value) return
+  rsvpSending.value = true
+  try {
+    await mail.sendCalendarRsvp(props.detail.summary.id, status)
+  } catch (err) {
+    // Fall back to editable RSVP compose if provider rejects direct submission
+    mail.showToast(err instanceof Error ? err.message : '自动回执失败，已改为编辑回复', 'info')
+    emit('rsvp', props.detail, status)
+  } finally {
+    rsvpSending.value = false
+  }
+}
+
+async function handleDownloadRawEml() {
+  if (!props.detail || loadingRaw.value) return
+  loadingRaw.value = true
+  try {
+    const blob = await auth.api.downloadRawMessageBlob(props.detail.summary.id, false)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(props.detail.summary.subject || 'message').slice(0, 40)}.eml`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '导出 .eml 失败', 'error')
+  } finally {
+    loadingRaw.value = false
+  }
+}
+
+async function handleViewRawSource() {
+  if (!props.detail || loadingRaw.value) return
+  loadingRaw.value = true
+  try {
+    const blob = await auth.api.downloadRawMessageBlob(props.detail.summary.id, true)
+    const text = await blob.text()
+    rawSourceText.value = text.slice(0, 60_000)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '读取原始邮件头失败', 'error')
+  } finally {
+    loadingRaw.value = false
+  }
+}
+
+function handlePrint() {
+  window.print()
+}
 
 async function handleUnsubscribe() {
   if (!props.detail || unsubscribing.value) return
@@ -248,6 +328,16 @@ async function handlePreview(att: AttachmentView) {
             <div v-if="detail.cc?.length">
               <strong>抄送：</strong>{{ detail.cc.map(formatAddress).join('、') }}
             </div>
+            <div class="flex flex-wrap items-center gap-1.5 pt-1" v-if="assignedLabels.length > 0">
+              <span
+                v-for="l in assignedLabels"
+                :key="l.id"
+                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white"
+                :style="{ backgroundColor: l.color }"
+              >
+                {{ l.name }}
+              </span>
+            </div>
             <div class="flex flex-wrap items-center gap-3 pt-0.5">
               <span><strong>时间：</strong>{{ formatMailTime(detail.summary.receivedAt) }}</span>
               <span><strong>邮箱：</strong>{{ detail.summary.accountName }}（{{ detail.summary.accountEmail }}）</span>
@@ -315,6 +405,56 @@ async function handlePreview(att: AttachmentView) {
           @click="preferPlainText = !preferPlainText"
         >
           {{ preferPlainText ? 'HTML' : '纯文本' }}
+        </button>
+        <div v-if="mail.labels.length > 0" class="relative">
+          <button
+            type="button"
+            class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+            @click="showLabelMenu = !showLabelMenu"
+          >
+            标签 ▾
+          </button>
+          <div
+            v-if="showLabelMenu"
+            class="absolute left-0 z-20 mt-1 w-44 rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+          >
+            <button
+              v-for="label in mail.labels"
+              :key="label.id"
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-[#e8f3ea]"
+              @click="toggleLabelOnMessage(label.id)"
+            >
+              <span class="inline-flex items-center gap-1.5">
+                <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: label.color }" />
+                <span>{{ label.name }}</span>
+              </span>
+              <span v-if="currentLabelIds.includes(label.id)" class="font-bold text-[#145a46]">✓</span>
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+          :disabled="loadingRaw"
+          @click="handleDownloadRawEml"
+        >
+          导出 .eml
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+          :disabled="loadingRaw"
+          @click="handleViewRawSource"
+        >
+          原始源码
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+          @click="handlePrint"
+        >
+          打印
         </button>
         <div class="ml-auto flex flex-wrap items-center gap-1.5">
           <button
@@ -447,22 +587,25 @@ async function handlePreview(att: AttachmentView) {
           <div class="flex items-center gap-1.5">
             <button
               type="button"
-              class="rounded-lg bg-[#145a46] px-2.5 py-1 font-semibold text-white hover:bg-[#104b3b]"
-              @click="emit('rsvp', detail, 'ACCEPTED')"
+              class="rounded-lg bg-[#145a46] px-2.5 py-1 font-semibold text-white hover:bg-[#104b3b] disabled:opacity-60"
+              :disabled="rsvpSending"
+              @click="handleDirectRsvp('ACCEPTED')"
             >
-              接受
+              {{ rsvpSending ? '回执中…' : '接受' }}
             </button>
             <button
               type="button"
-              class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-              @click="emit('rsvp', detail, 'TENTATIVE')"
+              class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium text-[#142e2a] hover:bg-[#e9f1e9] disabled:opacity-60"
+              :disabled="rsvpSending"
+              @click="handleDirectRsvp('TENTATIVE')"
             >
               待定
             </button>
             <button
               type="button"
-              class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-              @click="emit('rsvp', detail, 'DECLINED')"
+              class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1 font-medium text-[#8a3a26] hover:bg-[#fdf5f2] disabled:opacity-60"
+              :disabled="rsvpSending"
+              @click="handleDirectRsvp('DECLINED')"
             >
               拒绝
             </button>
@@ -566,6 +709,23 @@ async function handlePreview(att: AttachmentView) {
             />
           </div>
         </template>
+      </div>
+      <!-- Raw MIME Source overlay -->
+      <div
+        v-if="rawSourceText !== null"
+        class="border-t border-[#d4ded5] bg-[#101916] p-4 text-xs text-[#d6e6de]"
+      >
+        <div class="mb-2 flex items-center justify-between">
+          <span class="font-semibold">原始邮件头与 MIME 源码（前 60 KB）</span>
+          <button
+            type="button"
+            class="rounded border border-white/25 px-2 py-0.5 text-[11px] hover:bg-white/10"
+            @click="rawSourceText = null"
+          >
+            收起源码
+          </button>
+        </div>
+        <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">{{ rawSourceText }}</pre>
       </div>
     </div>
   </div>

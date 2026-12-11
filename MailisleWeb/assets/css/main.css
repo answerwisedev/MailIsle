@@ -165,3 +165,13 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
   color: #e4efe9 !important;
   border-color: #2f453d !important;
 }
+
+@media print {
+  header, aside, nav, button, .no-print {
+    display: none !important;
+  }
+  body, .mailisle-dark {
+    background: #fff !important;
+    color: #000 !important;
+  }
+}

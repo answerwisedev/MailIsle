@@ -87,6 +87,11 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "mute" to true,
         "unsubscribe" to true,
         "calendarInvite" to true,
+        "calendarRsvp" to true,
+        "rawExport" to true,
+        "labels" to true,
+        "rules" to true,
+        "templates" to true,
         "folderManagement" to true,
         "localSearch" to true,
         "pushNotifications" to false,
@@ -262,7 +267,8 @@ class AccountController(private val accounts: AccountRepository, private val ser
 @RestController
 @RequestMapping("/api/v1")
 class MailController(private val service: MailService, private val send: SendService, mapper: ObjectMapper,
-    private val unsubscribeService: UnsubscribeService? = null, private val scheduledSends: ScheduledSendService? = null) {
+    private val unsubscribeService: UnsubscribeService? = null, private val scheduledSends: ScheduledSendService? = null,
+    private val rsvpService: CalendarRsvpService? = null, private val labelService: LabelService? = null) {
     private val inboxResponses = ResponseCache<InboxView>(mapper,"inbox")
     private val messageResponses = ResponseCache<MessageDetail>(mapper,"message",RECENT_RESPONSES)
 
@@ -304,6 +310,23 @@ class MailController(private val service: MailService, private val send: SendSer
         ApiResponse(data = service.batch(owner(request).id,input))
     @PostMapping("/messages/{id}/unsubscribe") fun unsubscribe(@PathVariable id: String, request: HttpServletRequest): ApiResponse<UnsubscribeResult> =
         ApiResponse(data = (unsubscribeService ?: throw ApiException(501,"退订服务尚未启用")).unsubscribe(owner(request).id,id))
+    @PostMapping("/messages/{id}/rsvp") fun rsvp(@PathVariable id: String, @Valid @RequestBody input: RsvpInput, request: HttpServletRequest): ResponseEntity<ApiResponse<SendResult>> =
+        sendResponse((rsvpService ?: throw ApiException(501,"会议回执服务尚未启用")).rsvp(owner(request).id,id,input))
+    @PutMapping("/messages/{id}/labels") fun setLabels(@PathVariable id: String, @RequestBody input: MessageLabelsInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        (labelService ?: throw ApiException(501,"标签服务尚未启用")).setMessageLabels(owner(request).id,id,input.labelIds)
+        return ApiResponse(data = true)
+    }
+    @GetMapping("/messages/{id}/raw") fun raw(@PathVariable id: String, @RequestParam(defaultValue="false") inline: Boolean,
+        request: HttpServletRequest): ResponseEntity<ByteArray> {
+        val download = service.rawMessage(owner(request).id,id)
+        val disp = if (inline) ContentDisposition.inline().filename(download.name,StandardCharsets.UTF_8).build()
+            else ContentDisposition.attachment().filename(download.name,StandardCharsets.UTF_8).build()
+        return ResponseEntity.ok()
+            .contentType(if (inline) MediaType("text","plain",StandardCharsets.UTF_8) else MediaType("message","rfc822"))
+            .header(HttpHeaders.CONTENT_DISPOSITION,disp.toString())
+            .header("X-Content-Type-Options","nosniff")
+            .body(download.bytes)
+    }
     @DeleteMapping("/messages/{id}") fun permanentlyDelete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.permanentlyDelete(owner(request).id,id)
         return ApiResponse(data = true)

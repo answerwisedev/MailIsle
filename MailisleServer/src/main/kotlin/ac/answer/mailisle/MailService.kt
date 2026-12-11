@@ -42,6 +42,12 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val account = accounts.get(ownerId,locator.accountId)
         return gateways.forAccount(account).detail(account,locator)
     }
+    fun rawMessage(ownerId: String, id: String): AttachmentDownload {
+        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后导出原始邮件")
+        val locator = ids.decode(id)
+        val account = accounts.get(ownerId,locator.accountId)
+        return gateways.forAccount(account).rawMessage(account,locator)
+    }
     fun attachment(ownerId: String, id: String, part: String): AttachmentDownload {
         if (id.startsWith("local:")) return cache.sentAttachment(ownerId,id.removePrefix("local:"),part)
         val locator = ids.decode(id)

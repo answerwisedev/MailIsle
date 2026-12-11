@@ -18,7 +18,34 @@ const quickSearch = ref('')
 const fullTextMode = ref(false)
 const fullTextSearching = ref(false)
 const fullTextResults = ref<MessageSummary[]>([])
+const filterLabelId = ref<string>('')
+const labelResults = ref<MessageSummary[]>([])
 const selectedIds = ref<string[]>([])
+
+const labelsById = computed(() => {
+  const m = new Map<string, { name: string; color: string }>()
+  for (const l of mail.labels) m.set(l.id, l)
+  return m
+})
+
+function messageLabels(msgId: string) {
+  const ids = mail.labelAssignments[msgId] || []
+  return ids.map(id => labelsById.value.get(id)).filter((v): v is { name: string; color: string } => Boolean(v))
+}
+
+async function onLabelFilterChange(id: string) {
+  filterLabelId.value = id
+  selectedIds.value = []
+  if (!id) {
+    labelResults.value = []
+    return
+  }
+  try {
+    labelResults.value = await mail.getMessagesForLabel(id)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '加载标签邮件失败', 'error')
+  }
+}
 const batchBusy = ref(false)
 const showBatchMoveMenu = ref(false)
 
@@ -81,7 +108,7 @@ async function runLocalFullTextSearch() {
 }
 
 const sourceMessages = computed(() =>
-  fullTextMode.value ? fullTextResults.value : mail.mailMessages
+  filterLabelId.value ? labelResults.value : fullTextMode.value ? fullTextResults.value : mail.mailMessages
 )
 
 const filteredMessages = computed(() => {
@@ -239,6 +266,16 @@ onMounted(() => {
       >
         删文件夹
       </button>
+
+      <select
+        v-if="mail.labels.length > 0"
+        :value="filterLabelId"
+        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
+        @change="onLabelFilterChange(($event.target as HTMLSelectElement).value)"
+      >
+        <option value="">全部标签</option>
+        <option v-for="l in mail.labels" :key="l.id" :value="l.id">🏷 {{ l.name }}</option>
+      </select>
 
       <button
         type="button"
@@ -495,6 +532,14 @@ onMounted(() => {
               </span>
               <span v-if="msg.starred" class="text-xs text-[#b57c16]">★</span>
               <span v-if="msg.attachmentNames?.length" class="text-[11px] text-[#52635c]">📎</span>
+              <span
+                v-for="lbl in messageLabels(msg.id)"
+                :key="lbl.name"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                :style="{ backgroundColor: lbl.color }"
+              >
+                {{ lbl.name }}
+              </span>
               <span v-if="msg.inTrash" class="rounded bg-[#f3dfd3] px-1.5 py-0.5 text-[10px] text-[#8a3a26]">垃圾箱</span>
             </div>
             <div class="mt-0.5 truncate text-xs text-[#52635c]">
