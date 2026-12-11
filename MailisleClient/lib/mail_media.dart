@@ -711,7 +711,7 @@ class MailMediaSession {
         asset.source,
         () => MailAttachmentRequest((abort) {
           final uri = Uri.parse(asset.source);
-          return _loadExternal?.call(uri) ?? _publicImage(uri, abort);
+          return _loadExternal?.call(uri) ?? fetchPublicMailImage(uri, abort);
         }),
         until,
       ).preview;
@@ -733,18 +733,21 @@ class MailMediaSession {
   }
 }
 
-Future<Uint8List> _publicImage(Uri uri, Future<void> cancelled) async {
+Future<Uint8List> fetchPublicMailImage(Uri uri, Future<void> cancelled) async {
   final client = http.Client();
   final abort = Completer<void>();
   Future<Uint8List> load() async {
     // A separate client intentionally carries no mailbox/API authorization.
-    final response = await client.send(
-      http.AbortableRequest(
-        'GET',
-        uri,
-        abortTrigger: Future.any([abort.future, cancelled]),
-      ),
-    );
+    final req = http.AbortableRequest(
+      'GET',
+      uri,
+      abortTrigger: Future.any([abort.future, cancelled]),
+    )
+      ..headers['User-Agent'] =
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      ..headers['Accept'] =
+          'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8';
+    final response = await client.send(req);
     if (response.statusCode != 200) throw const ApiFailure('图片加载失败');
     if ((response.contentLength ?? 0) > maxMailMediaBytes) {
       throw const ApiFailure('图片超过预览限制（10 MB）');

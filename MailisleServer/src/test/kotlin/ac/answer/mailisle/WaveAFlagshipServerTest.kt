@@ -330,6 +330,22 @@ class WaveAFlagshipServerTest {
             assertThat(historyRes["email"].asText()).isEqualTo("alice@studio.test")
             assertThat(historyRes["entries"].size()).isGreaterThanOrEqualTo(1)
             assertThat(historyRes["entries"].any { it["sameSubject"].asBoolean() }).isTrue()
+
+            // 7. Media proxy blocks SSRF loopback & metadata targets, and unknown routes return 404
+            mvc.perform(
+                get("/api/v1/media/proxy")
+                    .param("url", "http://127.0.0.1:$port/secret")
+                    .header("Authorization", "Bearer $token"),
+            ).andExpect(status().isForbidden)
+            mvc.perform(
+                get("/api/v1/media/proxy")
+                    .param("url", "http://169.254.169.254/latest/meta-data/")
+                    .header("Authorization", "Bearer $token"),
+            ).andExpect(status().isForbidden)
+            mvc.perform(
+                get("/api/v1/nonexistent-endpoint")
+                    .header("Authorization", "Bearer $token"),
+            ).andExpect(status().isNotFound)
         } finally {
             server.stop(0)
         }

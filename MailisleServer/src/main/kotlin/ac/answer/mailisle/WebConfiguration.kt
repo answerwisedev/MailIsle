@@ -42,6 +42,9 @@ class ErrorHandler {
     @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException::class)
     fun tooLarge() = ResponseEntity.status(413).body(ApiResponse<Nothing>(413,msg="邮件附件超过上传大小限制"))
 
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException::class)
+    fun notFound() = ResponseEntity.status(404).body(ApiResponse<Nothing>(404, msg = "请求的接口不存在"))
+
     @ExceptionHandler(Exception::class)
     fun unexpected(error: Exception): ResponseEntity<ApiResponse<Nothing>> {
         // Mail server errors can embed credentials or recipient data; never log raw exceptions here.

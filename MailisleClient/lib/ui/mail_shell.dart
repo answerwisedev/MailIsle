@@ -1067,7 +1067,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                       final selected = _selectedIds.contains(m.id);
                       final rowWidget = Material(
                         key: _selecting ? ValueKey(m.id) : null,
-                        color: selected || state.selectedMessageId == m.id
+                        color: selected || (wide && state.selectedMessageId == m.id)
                             ? selectedTileBg(context)
                             : surfaceBg(context),
                         child: InkWell(

@@ -174,7 +174,11 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
       ),
     );
     final state = context.read<AppState>();
+    final compact = MediaQuery.sizeOf(context).width < 600;
     return Dialog(
+      insetPadding: compact
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 20)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 680, maxHeight: 680),
         child: Column(

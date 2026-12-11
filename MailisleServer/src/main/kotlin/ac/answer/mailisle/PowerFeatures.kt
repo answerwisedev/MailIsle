@@ -7,6 +7,7 @@ import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Size
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.dao.DuplicateKeyException
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
@@ -535,5 +536,151 @@ class TemplateController(private val service: TemplateService) {
         ApiResponse(data = service.update(owner(request).id, id, input))
     @DeleteMapping("/{id}") fun delete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.delete(owner(request).id, id); return ApiResponse(data = true)
+    }
+}
+
+// --- Safe SSRF-Protected External Image Proxy ---
+
+@RestController
+@RequestMapping("/api/v1/media")
+class MediaProxyController {
+    private val client = java.net.http.HttpClient.newBuilder()
+        .connectTimeout(java.time.Duration.ofSeconds(10))
+        .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+        .build()
+
+    @GetMapping("/proxy")
+    fun proxyImage(@RequestParam url: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
+        owner(request) // require authenticated session
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.length > 2048) {
+            throw ApiException(400, "图片地址无效")
+        }
+        var current = parseAndValidatePublicUri(trimmed)
+        var response: java.net.http.HttpResponse<java.io.InputStream>? = null
+        for (hop in 0..4) {
+            val req = java.net.http.HttpRequest.newBuilder(current)
+                .GET()
+                .timeout(java.time.Duration.ofSeconds(18))
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                )
+                .header("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8")
+                .build()
+            val res = try {
+                client.send(req, java.net.http.HttpResponse.BodyHandlers.ofInputStream())
+            } catch (_: Exception) {
+                throw ApiException(502, "外部图片获取失败")
+            }
+            val code = res.statusCode()
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = res.headers().firstValue("location").orElse("").trim()
+                res.body().close()
+                if (loc.isEmpty() || hop == 4) throw ApiException(502, "外部图片重定向过多")
+                current = parseAndValidatePublicUri(current.resolve(loc).toString())
+                continue
+            }
+            response = res
+            break
+        }
+        val res = response ?: throw ApiException(502, "外部图片获取失败")
+        res.body().use { stream ->
+            if (res.statusCode() != 200) throw ApiException(502, "外部图片返回 HTTP ${res.statusCode()}")
+            val maxBytes = 10 * 1024 * 1024
+            val declaredLen = res.headers().firstValueAsLong("content-length").orElse(-1L)
+            if (declaredLen > maxBytes) throw ApiException(413, "外部图片超过 10 MB 限制")
+            val baos = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) throw ApiException(413, "外部图片超过 10 MB 限制")
+                baos.write(buf, 0, n)
+            }
+            val bytes = baos.toByteArray()
+            val rawType = res.headers().firstValue("content-type").orElse("").substringBefore(';').trim().lowercase()
+            val mediaType = resolveImageMediaType(rawType, bytes)
+                ?: throw ApiException(415, "目标资源不是有效的图片")
+            return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "private, max-age=3600")
+                .body(bytes)
+        }
+    }
+
+    private fun parseAndValidatePublicUri(raw: String): java.net.URI {
+        val uri = try {
+            java.net.URI(raw)
+        } catch (_: Exception) {
+            throw ApiException(400, "图片地址格式无效")
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") throw ApiException(400, "仅支持 HTTP/HTTPS 图片地址")
+        if (!uri.userInfo.isNullOrEmpty()) throw ApiException(400, "不允许携带凭据的图片地址")
+        val host = uri.host?.trim()?.lowercase()
+        if (host.isNullOrEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+            throw ApiException(403, "禁止访问内网图片地址")
+        }
+        val addresses = try {
+            java.net.InetAddress.getAllByName(host)
+        } catch (_: Exception) {
+            throw ApiException(502, "无法解析图片主机")
+        }
+        if (addresses.isEmpty() || addresses.any(::isBlockedAddress)) {
+            throw ApiException(403, "禁止访问私网或保留地址")
+        }
+        return uri
+    }
+
+    private fun isBlockedAddress(addr: java.net.InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) return true
+        val raw = addr.address
+        if (raw.size == 4) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 10 || b0 == 127) return true
+            if (b0 == 100 && b1 in 64..127) return true // CGNAT 100.64.0.0/10
+            if (b0 == 169 && b1 == 254) return true
+            if (b0 == 172 && b1 in 16..31) return true
+            if (b0 == 192 && b1 == 168) return true
+            if (b0 >= 224) return true
+        } else if (raw.size == 16) {
+            val b0 = raw[0].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 ULA
+        }
+        return false
+    }
+
+    private fun resolveImageMediaType(contentType: String, bytes: ByteArray): MediaType? {
+        if (contentType.startsWith("image/")) {
+            return try {
+                MediaType.parseMediaType(contentType)
+            } catch (_: Exception) {
+                MediaType.IMAGE_PNG
+            }
+        }
+        if (bytes.size >= 4) {
+            if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) {
+                return MediaType.IMAGE_PNG
+            }
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
+                return MediaType.IMAGE_JPEG
+            }
+            if (bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) {
+                return MediaType.IMAGE_GIF
+            }
+            if (bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+                bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            ) {
+                return MediaType("image", "webp")
+            }
+        }
+        return null
     }
 }

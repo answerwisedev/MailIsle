@@ -254,15 +254,26 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     return null;
   }
 
+  static final _styledHtml = RegExp(
+    r'(<table\b|\bbgcolor\s*=|\bbackground(?:-color)?\s*:|\bcolor\s*:)',
+    caseSensitive: false,
+  );
+
   @override
   Widget build(BuildContext context) {
     final dark = isDarkTheme(context);
+    final rawHtml = widget.mail.bodyHtml ?? '';
+    final useLightPaper = dark && _styledHtml.hasMatch(rawHtml);
     final body = HtmlWidget(
-      widget.mail.bodyHtml ?? '',
-      rebuildTriggers: [_imageSources, dark],
+      rawHtml,
+      rebuildTriggers: [_imageSources, dark, useLightPaper],
       factoryBuilder: _MailWidgetFactory.new,
-      textStyle: TextStyle(fontSize: 15, height: 1.5, color: inkColor(context)),
-      customStylesBuilder: dark ? _darkModeStyles : null,
+      textStyle: TextStyle(
+        fontSize: 15,
+        height: 1.5,
+        color: useLightPaper ? ink : inkColor(context),
+      ),
+      customStylesBuilder: dark && !useLightPaper ? _darkModeStyles : null,
       customWidgetBuilder: (element) {
         if (element.localName != 'img') return null;
         if (isHiddenMailImage(element)) return const SizedBox.shrink();
@@ -273,6 +284,12 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
         if (uri != null) await openMailLink(context, uri);
         return true;
       },
+    );
+    final content = ClipRect(
+      child: LayoutBuilder(
+        builder: (context, constraints) =>
+            _MailReadingWidth(width: constraints.maxWidth, child: body),
+      ),
     );
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
@@ -290,12 +307,18 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
                 label: const Text('显示外部图片', style: TextStyle(fontSize: 12)),
               ),
             ),
-          ClipRect(
-            child: LayoutBuilder(
-              builder: (context, constraints) =>
-                  _MailReadingWidth(width: constraints.maxWidth, child: body),
-            ),
-          ),
+          if (useLightPaper)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF6F7F5),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: borderLine(context)),
+              ),
+              child: content,
+            )
+          else
+            content,
         ],
       ),
     );

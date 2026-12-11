@@ -316,6 +316,26 @@ class AppState extends ChangeNotifier {
       );
       _attachmentRequests[key] = request;
       return request;
+    }, (uri) async {
+      final host = uri.host.toLowerCase();
+      final skipProxy =
+          !authenticated ||
+          client.token == null ||
+          host.isEmpty ||
+          host.endsWith('.invalid') ||
+          host.endsWith('.test') ||
+          host == 'localhost';
+      if (!skipProxy) {
+        try {
+          return await client.downloadFile(
+            '/media/proxy',
+            query: {'url': uri.toString()},
+          );
+        } catch (_) {
+          // Fall back to direct public fetch if server proxy is unavailable.
+        }
+      }
+      return fetchPublicMailImage(uri, Completer<void>().future);
     });
     if (previousSession != null) {
       session.reusePreviewsFrom(previousSession);

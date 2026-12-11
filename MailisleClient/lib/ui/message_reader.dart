@@ -590,29 +590,42 @@ class _MessageReaderState extends State<MessageReader> {
         color: surfaceBg(context),
         child: Column(
           children: [
+            if (snapshot.connectionState == ConnectionState.waiting &&
+                _overrideFuture != null)
+              const LinearProgressIndicator(minHeight: 2),
             if (_historyBackStack.isNotEmpty)
-              Container(
-                width: double.infinity,
+              Material(
                 color: softAccentBg(context),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 6,
-                ),
-                child: Row(
-                  children: [
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      onPressed: _popHistoryEmail,
-                      icon: const Icon(Icons.arrow_back_rounded, size: 17),
-                      label: Text(
-                        '返回上一封：${_historyBackStack.last.summary.subject}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                child: InkWell(
+                  onTap: _popHistoryEmail,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
                     ),
-                  ],
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.arrow_back_rounded,
+                          size: 17,
+                          color: accentColor(context),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '返回上一封：${_historyBackStack.last.summary.subject}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: accentColor(context),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             if (cached != null)

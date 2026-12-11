@@ -161,11 +161,15 @@ class _SettingsDialogState extends State<SettingsDialog> {
       ),
     );
     final state = context.read<AppState>();
+    final compact = MediaQuery.sizeOf(context).width < 600;
     return Dialog(
+      insetPadding: compact
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 20)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 680),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(28),
+          padding: EdgeInsets.all(compact ? 18 : 28),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -205,15 +209,42 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: ListTile(
-                      leading: const Icon(
+                      contentPadding: EdgeInsets.only(
+                        left: compact ? 12 : 16,
+                        right: compact ? 4 : 12,
+                      ),
+                      leading: Icon(
                         Icons.alternate_email_rounded,
-                        color: accent,
+                        color: accentColor(context),
+                        size: compact ? 20 : 24,
                       ),
-                      title: Text(account.name),
-                      subtitle: Text(
-                        '${account.email}\n${account.identities.length} 个发信身份',
+                      title: Text(
+                        account.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      isThreeLine: true,
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            account.email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: mutedColor(context),
+                            ),
+                          ),
+                          Text(
+                            '${account.identities.length} 个发信身份',
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: mutedColor(context),
+                            ),
+                          ),
+                        ],
+                      ),
                       trailing: PopupMenuButton<String>(
                         tooltip: '管理邮箱',
                         onSelected: (value) async {
@@ -268,10 +299,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SegmentedButton<ThemeMode>(
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     segments: const [
                       ButtonSegment(
                         value: ThemeMode.system,
-                        label: Text('跟随系统'),
+                        label: Text('自动'),
                       ),
                       ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
                       ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
@@ -281,6 +315,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         state.setThemeMode(values.first),
                   ),
                   SegmentedButton<String>(
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     segments: const [
                       ButtonSegment(value: 'zh', label: Text('中文')),
                       ButtonSegment(value: 'en', label: Text('EN')),
@@ -290,9 +327,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         state.setLocaleCode(values.first),
                   ),
                   SegmentedButton<String>(
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     segments: const [
-                      ButtonSegment(value: 'mail', label: Text('收件箱视图')),
-                      ButtonSegment(value: 'chat', label: Text('旧对话视图')),
+                      ButtonSegment(value: 'mail', label: Text('收件箱')),
+                      ButtonSegment(value: 'chat', label: Text('旧对话')),
                     ],
                     selected: {homeMode},
                     onSelectionChanged: (values) =>
