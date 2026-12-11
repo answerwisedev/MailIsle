@@ -143,7 +143,40 @@ CREATE TABLE IF NOT EXISTS mobile_push_event (
     next_attempt BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
     completed BOOLEAN NOT NULL DEFAULT FALSE,
+    preview_title VARCHAR(200),
+    preview_body VARCHAR(300),
     FOREIGN KEY (device_id) REFERENCES mobile_push_device(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS push_preference (
+    owner_id VARCHAR(36) PRIMARY KEY,
+    show_preview BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_webhook (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    kind VARCHAR(20) NOT NULL,
+    url_cipher TEXT NOT NULL,
+    token_cipher TEXT,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_webhook_event (
+    id CHAR(64) PRIMARY KEY,
+    webhook_id VARCHAR(36) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    body VARCHAR(300) NOT NULL,
+    account_name VARCHAR(120) NOT NULL DEFAULT '',
+    received_at BIGINT NOT NULL,
+    next_attempt BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    completed BOOLEAN NOT NULL DEFAULT FALSE,
+    FOREIGN KEY (webhook_id) REFERENCES push_webhook(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_send (

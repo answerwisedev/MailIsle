@@ -7,6 +7,7 @@ import '../app_state.dart';
 import '../models.dart';
 import 'account_dialog.dart';
 import 'productivity_dialog.dart';
+import 'push_settings_dialog.dart';
 import 'theme.dart';
 import 'mail_check_dialog.dart';
 
@@ -347,6 +348,14 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     onPressed: () => showProductivityTools(context),
                     icon: const Icon(Icons.auto_awesome_outlined, size: 17),
                     label: const Text('标签 / 规则 / 模板'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => showPushSettings(context),
+                    icon: const Icon(
+                      Icons.notifications_active_outlined,
+                      size: 17,
+                    ),
+                    label: const Text('后台推送与通知'),
                   ),
                 ],
               ),

@@ -26,3 +26,19 @@ private fun indexNames(jdbc: JdbcTemplate, table: String): Set<String> = jdbc.ex
         }
     }
 }).orEmpty()
+
+internal fun ensureColumn(jdbc: JdbcTemplate, table: String, column: String, definition: String) {
+    val exists = jdbc.execute(ConnectionCallback { connection ->
+        val metadata = connection.metaData
+        val tableName = if (metadata.storesUpperCaseIdentifiers()) table.uppercase() else table
+        val colName = if (metadata.storesUpperCaseIdentifiers()) column.uppercase() else column
+        metadata.getColumns(connection.catalog, connection.schema, tableName, colName).use { it.next() }
+    }) == true
+    if (!exists) {
+        try {
+            jdbc.execute("ALTER TABLE $table ADD COLUMN $column $definition")
+        } catch (_: DataAccessException) {
+            // Concurrent startup migration on another replica.
+        }
+    }
+}

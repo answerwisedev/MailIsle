@@ -74,6 +74,27 @@ class MobilePushTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mobile_push_event",Long::class.java)).isZero()
     }
 
+    @Test
+    fun `ES256 APNs JWT, RS256 HarmonyOS JWT, and Webhook SSRF validation work correctly`() {
+        val ecGen = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        val esJwt = signEs256Jwt("KEY1234567", "TEAM123456", ecGen.private, 1_700_000_000L)
+        val esParts = esJwt.split('.')
+        assertThat(esParts).hasSize(3)
+        assertThat(java.util.Base64.getUrlDecoder().decode(esParts[2])).hasSize(64)
+
+        val rsaGen = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val rsJwt = signRs256Jwt("KID1", "sub-account", "https://oauth-login.cloud.huawei.com/oauth2/v3/token", rsaGen.private, 1_700_000_000L)
+        assertThat(rsJwt.split('.')).hasSize(3)
+
+        assertThatThrownBy { validatePublicPushUri("http://api.day.app/secret") }
+            .isInstanceOf(ApiException::class.java)
+        assertThatThrownBy { validatePublicPushUri("https://127.0.0.1/hook") }
+            .isInstanceOf(ApiException::class.java)
+        assertThatThrownBy { validatePublicPushUri("https://169.254.169.254/latest/meta-data/") }
+            .isInstanceOf(ApiException::class.java)
+        assertThat(maskPushUrl("https://api.day.app/MySuperSecretKey123")).isEqualTo("https://api.day.app/MySu••••")
+    }
+
     companion object {
         @JvmStatic @TempDir lateinit var temp: Path
 

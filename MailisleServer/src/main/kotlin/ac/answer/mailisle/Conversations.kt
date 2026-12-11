@@ -168,7 +168,7 @@ object ConversationKeys {
 @Repository
 @DependsOnDatabaseInitialization
 class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper, private val changes: ChangeFeed? = null,
-    private val mobilePush: MobilePush? = null) {
+    private val mobilePush: MobilePush? = null, private val webhookPush: WebhookPushService? = null) {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class StoredLocator(val id: String)
     private data class ParsedDetail(val json: String, val detail: MessageDetail)
@@ -604,6 +604,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                     if (notifyNewMail && sourceId !in previous &&
                         (account.view.protocol == MailProtocol.JMAP || summary.folder.equals("INBOX", true))) {
                         mobilePush?.enqueue(account.ownerId,row)
+                        webhookPush?.enqueue(account.ownerId,row)
                     }
                 } catch (conflict: DuplicateKeyException) {
                     // Another server can insert this row after the batch lookup.

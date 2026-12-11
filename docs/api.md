@@ -39,6 +39,8 @@
 | GET `/contacts` | 历史联系人自动补全（按交互频次与人际优先排序） | 否 |
 | GET `/contacts/history` | 按联系人邮箱查询跨邮箱收发往来历史（含同主题标注 `sameSubject`） | 否 |
 | GET `/media/proxy` | 受鉴权且带 SSRF 防护的邮件外链图片代理（最多 10 MiB，屏蔽私网/回环并伪装常规浏览器头） | 否 |
+| GET / PUT `/push/settings` | 读取 / 更新通知预览策略（默认显示发件人与主题），返回已启用原生推送平台、已注册设备与 Webhook 列表 | 否 |
+| POST / PUT / DELETE `/push/webhooks` | 管理通用后台推送通道（Bark / ntfy / HTTPS Webhook，内置私网 SSRF 拦截），`POST /push/webhooks/{id}/test` 一键测试 | 否 |
 | PATCH `/conversations/{id}/snooze` | 设定或取消对话的稍后处理时间（Snooze） | 否 |
 | PATCH `/conversations/{id}/mute` | 静音或取消静音对话发件人 | 否 |
 | POST `/conversations/history` | 分批搜索所选邮箱的历史邮件 | 否 |

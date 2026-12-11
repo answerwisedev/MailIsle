@@ -1,35 +1,35 @@
 # 移动后台推送
 
-公开版默认关闭后台新邮件通知。无需推送账号、私有 SDK、构建凭据或中继服务即可构建、部署和使用收发信及前台同步。
+信屿支持 **3 种后台推送方式**，均内置于 `MailisleServer`，无需部署额外中继服务：
 
-## 启用自托管推送
+1. **iOS 原生推送（直连 Apple APNs HTTP/2）**
+2. **鸿蒙原生推送（直连华为 HarmonyOS Push Kit REST v3）**
+3. **通用即时推送（Bark / ntfy / 飞书·企微·自定义 HTTPS Webhook）** —— 零厂商证书门槛，登录客户端在「设置 → 后台推送与通知」中添加即可立即生效，内置私网/回环 SSRF 拦截，并支持一键测试推送。
 
-在实例配置文件中设置以下选项，把实际密钥保存在部署环境中。
+通知栏默认显示**发件人与邮件主题**，可在客户端「设置 → 后台推送与通知」中随时切换为隐私模式（仅提示“信屿 MailIsle：收到一封新邮件”）。
+
+---
+
+## 一、iOS 直连 APNs 配置
+
+### 1. Apple Developer 后台准备
+1. 登录 [Apple Developer](https://developer.apple.com/account/) → **Certificates, Identifiers & Profiles** → **Identifiers**，确保 App ID（如 `ac.answer.mailisle`）勾选 **Push Notifications**。
+2. 在 **Keys** 中点击 **+**，勾选 **Apple Push Notifications service (APNs)**，下载 `.p8` 私钥文件，记录 **Key ID** 与右上角 **Team ID**。
+
+### 2. 服务端配置（环境变量或 `application-local.properties`）
 
 ```properties
 mailisle.push.enabled=true
-mailisle.push.url=https://push.example.com/push
-mailisle.push.key=<中继的服务端访问密钥>
-mailisle.push.platforms=android,ios
-mailisle.push.poll-ms=60000
+mailisle.push.apns.key-id=<10位 Key ID>
+mailisle.push.apns.team-id=<10位 Team ID>
+mailisle.push.apns.bundle-id=ac.answer.mailisle
+mailisle.push.apns.private-key=<.p8 私钥全文，环境变量中可用 \n 转义换行>
+# Debug/开发签名连接 sandbox 设为 true；TestFlight / App Store 正式包设为 false
+mailisle.push.apns.sandbox=false
 ```
 
-`platforms` 可只填已开通的平台。服务器定期同步登记过设备的账号，为首次同步到的新未读收件创建通知。现有历史邮件和手动历史搜索不会产生提醒。设备登记绑定登录会话，服务器收到退出请求或清理过期会话后会移除登记。已交给厂商的通知可能仍在排队。
-
-### Android
-
-在 Firebase 里登记与构建相同的 Android application ID。官方包名是 `ac.answer.mailisle`，独立发行时修改 `MailisleClient/android/app/build.gradle.kts` 内的 `mailisleApplicationId` 并登记对应应用。把该项目的 Android 客户端配置保存到仓库外，再构建。
-
-```sh
-ORG_GRADLE_PROJECT_mailisleFirebaseConfig=/absolute/path/google-services.json \
-  ./scripts/flutter.sh build apk --dart-define=MAILISLE_MOBILE_PUSH=true
-```
-
-这个配置是客户端文件。FCM HTTP v1 服务账号凭据由中继保管。默认 Android 构建不解析 Firebase Messaging 依赖。
-
-### iOS
-
-Apple Developer 的 App ID 需启用 Push Notifications，签名和描述文件需匹配。自行发行时使用自己的 Bundle ID。生产签名的本地配置示例写在 `MailisleClient/ios/Flutter/MobilePush.local.xcconfig`，此文件不会进入 Git。
+### 3. 客户端构建开启 APNs
+在仓库外的 `MailisleClient/ios/Flutter/MobilePush.local.xcconfig` 中写入（不会进入 Git）：
 
 ```xcconfig
 MAILISLE_MOBILE_PUSH = YES
@@ -37,22 +37,63 @@ MAILISLE_APNS_ENVIRONMENT = production
 CODE_SIGN_ENTITLEMENTS = Runner/MobilePush.entitlements
 ```
 
-执行 `./scripts/flutter.sh build ipa --dart-define=MAILISLE_MOBILE_PUSH=true`。用开发签名时将环境改成 `development`，并使用连接 APNs sandbox 的独立中继配置。Apple 的 APNs 私钥只在中继的服务端环境使用。
+构建时附带 `--dart-define=MAILISLE_MOBILE_PUSH=true`（开发真机调试时把 `MAILISLE_APNS_ENVIRONMENT` 改为 `development` 并设服务端 `mailisle.push.apns.sandbox=true`）。
 
-两端都在已登录且实例已开启对应平台时申请系统权限。部署自编译版时用与安装包相匹配的厂商项目和签名。官方签名 App 若要连接第三方自托管实例并接收通知，需要官方为该实例提供经授权的推送中继。
+---
 
-## 中继接口
+## 二、鸿蒙直连 HarmonyOS Push Kit 配置
 
-MailisleServer 向配置的 HTTPS URL 发送 JSON POST，请求携带 `Authorization: Bearer <mailisle.push.key>`。请求体示例如下。
+### 1. 华为 AppGallery Connect（AGC）准备
+1. 登录 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html)，创建/打开应用（包名 `hm.answer.mailisle`），在 **增长 → 推送服务** 中开通 **Push Kit**。
+2. 在 **项目设置 → 常规** 记录 **项目 ID（Project ID）** 与 **Client ID**。
+3. 在 **用户与访问 → 密钥管理 → API 密钥（项目级）** 生成**服务账号密钥 JSON**（包含 `sub_account`、`key_id`、`private_key`）；或使用应用的 `client_id` + `client_secret`。
+4. 在本地 `MailisleClient/ohos/entry/src/main/module.json5` 的 `module` 下加入 `metadata`（切勿把生产签名文件提交到 Git）：
 
-```json
-{
-  "id": "本次通知的稳定标识",
-  "installationId": "客户端安装 UUID",
-  "platform": "android",
-  "token": "FCM 或 APNs 设备 token",
-  "expiresAt": 1796896800000
-}
+```json5
+"metadata": [
+  {
+    "name": "client_id",
+    "value": "<AGC 应用的 client_id>"
+  }
+]
 ```
 
-中继按 `id` 去重，忽略已过期的通知，接受请求后返回 2xx。其他响应会在通知过期前重试。中继自行提供通用通知文案，例如「你有新邮件」。请求体只携带投递所需的字段，邮件主题、地址和正文留在 MailisleServer。
+并使用已在 AGC 登记 SHA256 指纹的鸿蒙调试/发布签名构建（附带 `--dart-define=MAILISLE_MOBILE_PUSH=true`）。
+
+### 2. 服务端配置（推荐服务账号 JWT 方式）
+
+```properties
+mailisle.push.enabled=true
+mailisle.push.ohos.project-id=<AGC Project ID>
+mailisle.push.ohos.sub-account=<服务账号 JSON 中的 sub_account>
+mailisle.push.ohos.key-id=<服务账号 JSON 中的 key_id>
+mailisle.push.ohos.private-key=<服务账号 JSON 中的 private_key，可用 \n 转义换行>
+# 或改用 OAuth2 模式：
+# mailisle.push.ohos.client-id=<Client ID>
+# mailisle.push.ohos.client-secret=<Client Secret>
+```
+
+---
+
+## 三、通用推送（Bark / ntfy / Webhook）
+
+无需配置任何服务端环境变量，直接打开客户端 **「设置 → 后台推送与通知」** 添加：
+- **Bark（iOS）**：填写 `https://api.day.app/<你的Key>` 或自建 Bark HTTPS 地址；
+- **ntfy（iOS / Android / 鸿蒙 / 桌面）**：填写 `https://ntfy.sh/<你的专属主题>` 或自建 ntfy HTTPS 地址；
+- **Webhook**：支持飞书/企业微信群机器人及任意自定义 HTTPS 接收端。
+
+---
+
+## 四、外部中继模式（可选，兼容 Android FCM / 多租户官方中继）
+
+如需继续使用独立 HTTPS 中继服务（例如 Android FCM），配置：
+
+```properties
+mailisle.push.enabled=true
+mailisle.push.url=https://push.example.com/push
+mailisle.push.key=<中继的服务端访问密钥>
+mailisle.push.platforms=android,ios,ohos
+mailisle.push.poll-ms=60000
+```
+
+MailisleServer 向中继发送仅含路由信息的 JSON POST（`id` / `installationId` / `platform` / `token` / `expiresAt`），中继按 `id` 去重并返回 2xx。

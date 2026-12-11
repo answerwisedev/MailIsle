@@ -3517,17 +3517,30 @@ class AppState extends ChangeNotifier {
   static const _pushChannel = MethodChannel('ac.answer.mailisle/mobile_push');
   Future<void>? _pushRegistration;
 
-  Future<void> registerMobilePush() async {
-    if (!_mobilePushEnabled || kIsWeb || !authenticated) return;
-    final platform = switch (defaultTargetPlatform) {
+  String? get _mobilePushPlatform {
+    if (kIsWeb) return null;
+    if (defaultTargetPlatform.name == 'ohos') return 'ohos';
+    return switch (defaultTargetPlatform) {
       TargetPlatform.android => 'android',
       TargetPlatform.iOS => 'ios',
       _ => null,
     };
-    if (platform == null || _pushRegistration != null) return;
+  }
+
+  Future<String?> registerMobilePush({bool force = false}) async {
+    if ((!_mobilePushEnabled && !force) || kIsWeb || !authenticated) {
+      return null;
+    }
+    final platform = _mobilePushPlatform;
+    if (platform == null) return '当前平台不支持系统原生推送';
+    if (_pushRegistration != null) {
+      await _pushRegistration;
+      return null;
+    }
     final client = api;
     final version = _sessionVersion;
     bool current() => authenticated && version == _sessionVersion;
+    String? outcome;
     final registration = () async {
       try {
         final supported = await client.request(
@@ -3536,6 +3549,7 @@ class AppState extends ChangeNotifier {
           timeout: const Duration(seconds: 5),
         );
         if (!current() || supported is! List || !supported.contains(platform)) {
+          outcome = '服务端尚未启用 $platform 原生推送通道';
           return;
         }
         final token = await _pushChannel
@@ -3544,7 +3558,10 @@ class AppState extends ChangeNotifier {
         if (!current()) return;
         const key = 'mobilePushInstallation';
         var installation = await storage.preference(key);
-        if (token == null && installation == null) return;
+        if (token == null && installation == null) {
+          outcome = '未获取到系统推送令牌（请检查通知权限与厂商推送证书配置）';
+          return;
+        }
         if (installation == null) {
           installation = const Uuid().v4();
           await storage.setPreference(key, installation);
@@ -3555,14 +3572,15 @@ class AppState extends ChangeNotifier {
           '/mobile-push/$installation',
           body: token == null ? null : {'platform': platform, 'token': token},
         );
-      } on ApiFailure {
-        // Older and independent servers can run without mobile push.
-      } on PlatformException {
-        // Retry the OS registration when the app comes back to the foreground.
+        outcome = token == null ? '已取消本机推送注册' : '本机推送已成功注册（$platform）';
+      } on ApiFailure catch (e) {
+        outcome = e.message;
+      } on PlatformException catch (e) {
+        outcome = e.message ?? '系统推送注册暂不可用';
       } on MissingPluginException {
-        // This build has no mobile push integration.
+        outcome = '当前构建未启用原生推送通道';
       } on TimeoutException {
-        // Provider availability must not affect mail sync.
+        outcome = '获取系统推送令牌超时';
       }
     }();
     _pushRegistration = registration;
@@ -3571,6 +3589,67 @@ class AppState extends ChangeNotifier {
     } finally {
       if (identical(_pushRegistration, registration)) _pushRegistration = null;
     }
+    return outcome;
+  }
+
+  Future<Json> loadPushSettings() async {
+    final data = await api.request('GET', '/push/settings');
+    return (data as Json);
+  }
+
+  Future<Json> updatePushShowPreview(bool showPreview) async {
+    final data = await api.request(
+      'PUT',
+      '/push/settings',
+      body: {'showPreview': showPreview},
+    );
+    return (data as Json);
+  }
+
+  Future<Json> createPushWebhook({
+    required String name,
+    required String kind,
+    required String url,
+    String? token,
+  }) async {
+    final data = await api.request(
+      'POST',
+      '/push/webhooks',
+      body: {
+        'name': name.trim(),
+        'kind': kind,
+        'url': url.trim(),
+        if (token != null && token.trim().isNotEmpty) 'token': token.trim(),
+        'enabled': true,
+      },
+    );
+    return (data as Json);
+  }
+
+  Future<Json> togglePushWebhook(String id, bool enabled) async {
+    final data = await api.request(
+      'PUT',
+      '/push/webhooks/${Uri.encodeComponent(id)}',
+      body: {'enabled': enabled},
+    );
+    return (data as Json);
+  }
+
+  Future<void> deletePushWebhook(String id) async {
+    await api.request('DELETE', '/push/webhooks/${Uri.encodeComponent(id)}');
+  }
+
+  Future<({bool ok, String message})> testPushWebhook(String id) async {
+    final data =
+        await api.request(
+              'POST',
+              '/push/webhooks/${Uri.encodeComponent(id)}/test',
+            )
+            as Json;
+    return (
+      ok: data['ok'] == true,
+      message: (data['message'] as String?) ?? '',
+    );
   }
 
   Future<void> reportFailure(Object e) async {

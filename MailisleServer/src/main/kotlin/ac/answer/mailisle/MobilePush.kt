@@ -3,11 +3,11 @@ package ac.answer.mailisle
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.http.MediaType
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.JdbcTemplate
@@ -26,20 +26,36 @@ data class PushRegistration(val platform: String, val token: String)
 
 @Service
 @DependsOnDatabaseInitialization
-@ConditionalOnProperty(prefix = "mailisle.push", name = ["enabled"], havingValue = "true")
+@ConditionalOnExpression(
+    "'\${mailisle.push.enabled:false}' == 'true' || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.apns.private-key:}') || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.ohos.project-id:}')"
+)
 class MobilePush(
     private val jdbc: JdbcTemplate,
     private val vault: SecretVault,
     private val conversations: ObjectProvider<ConversationService>,
-    private val relay: MobilePushRelay,
-    @Value("\${mailisle.push.platforms:android,ios}") platforms: String,
+    private val relay: ObjectProvider<MobilePushRelay>,
+    private val apns: ObjectProvider<ApnsPushSender>,
+    private val ohos: ObjectProvider<OhosPushSender>,
+    private val webhooks: ObjectProvider<WebhookPushService>,
+    @Value("\${mailisle.push.platforms:}") configuredPlatforms: String,
 ) {
-    val platforms = platforms.split(',').map(String::trim).filter(String::isNotEmpty).toSet()
+    val platforms: Set<String> = run {
+        val explicit = configuredPlatforms.split(',').map(String::trim).filter(String::isNotEmpty).toSet()
+        val auto = buildSet {
+            if (apns.ifAvailable?.configured == true) add("ios")
+            if (ohos.ifAvailable?.configured == true) add("ohos")
+        }
+        if (explicit.isNotEmpty()) explicit + auto else if (auto.isNotEmpty()) auto else setOf("android", "ios", "ohos")
+    }
     private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
 
     init {
-        require(this.platforms.isNotEmpty() && this.platforms.all { it in setOf("android", "ios") }) {
-            "mailisle.push.platforms must contain android or ios"
+        ensureColumn(jdbc, "mobile_push_event", "preview_title", "VARCHAR(200)")
+        ensureColumn(jdbc, "mobile_push_event", "preview_body", "VARCHAR(300)")
+        require(this.platforms.isNotEmpty() && this.platforms.all { it in setOf("android", "ios", "ohos") }) {
+            "mailisle.push.platforms must contain android, ios, or ohos"
         }
     }
 
@@ -83,7 +99,7 @@ class MobilePush(
     private fun validToken(input: PushRegistration): Boolean = when (input.platform) {
         "ios" -> input.token.length in 2..512 && input.token.length % 2 == 0 &&
             input.token.all { it in '0'..'9' || it in 'a'..'f' }
-        "android" -> input.token.length in 16..2048 && input.token.all { it in '!'..'~' }
+        "android", "ohos" -> input.token.length in 16..2048 && input.token.all { it in '!'..'~' }
         else -> false
     }
 
@@ -92,6 +108,8 @@ class MobilePush(
         if (!summary.unread || summary.outgoing || summary.inTrash) return
         val now = System.currentTimeMillis()
         if (summary.receivedAt < now - TTL_MS) return
+        val (title, body) = webhooks.ifAvailable?.formatNotification(ownerId, summary)
+            ?: ("信屿 MailIsle" to "收到一封新邮件")
         jdbc.query(
             """SELECT d.id,d.session_hash FROM mobile_push_device d JOIN app_session s ON s.token_hash=d.session_hash
                WHERE s.owner_id=? AND s.expires_at>? AND d.enabled_at<=?""",
@@ -100,8 +118,8 @@ class MobilePush(
             val eventId = sha256("${message.id}|$device|$session")
             try {
                 jdbc.update(
-                    "INSERT INTO mobile_push_event(id,device_id,session_hash,next_attempt,expires_at) VALUES(?,?,?,?,?)",
-                    eventId, device, session, now, now + TTL_MS
+                    "INSERT INTO mobile_push_event(id,device_id,session_hash,next_attempt,expires_at,preview_title,preview_body) VALUES(?,?,?,?,?,?,?)",
+                    eventId, device, session, now, now + TTL_MS, title, body
                 )
             } catch (_: DuplicateKeyException) {
                 // A cached message can be rediscovered after cache reconciliation.
@@ -135,16 +153,37 @@ class MobilePush(
                 "UPDATE mobile_push_event SET next_attempt=? WHERE id=? AND next_attempt<=? AND completed=FALSE",
                 now + RETRY_MS, id, now
             ) == 0) return
-        val delivery = jdbc.query(
-            """SELECT d.id,d.platform,d.token_cipher,e.expires_at
+        val row = jdbc.query(
+            """SELECT d.id,d.platform,d.token_cipher,e.expires_at,e.preview_title,e.preview_body
                FROM mobile_push_event e JOIN mobile_push_device d ON d.id=e.device_id AND d.session_hash=e.session_hash
                JOIN app_session s ON s.token_hash=d.session_hash WHERE e.id=? AND s.expires_at>? AND e.expires_at>?""",
-            { rs, _ -> MobilePushDelivery(id, rs.getString(1), rs.getString(2), vault.decrypt(rs.getString(3)), rs.getLong(4)) }, id, now, now
+            { rs, _ ->
+                Triple(
+                    MobilePushDelivery(id, rs.getString(1), rs.getString(2), vault.decrypt(rs.getString(3)), rs.getLong(4)),
+                    rs.getString(5)?.takeIf { it.isNotBlank() } ?: "信屿 MailIsle",
+                    rs.getString(6)?.takeIf { it.isNotBlank() } ?: "收到一封新邮件",
+                )
+            }, id, now, now
         ).firstOrNull()
-        if (delivery != null && delivery.platform in platforms) {
+        if (row != null && row.first.platform in platforms) {
+            val (delivery, title, body) = row
             try {
-                relay.send(delivery)
-            } catch (error: RuntimeException) {
+                val apnsSender = apns.ifAvailable
+                val ohosSender = ohos.ifAvailable
+                val result = when {
+                    delivery.platform == "ios" && apnsSender?.configured == true ->
+                        apnsSender.send(delivery.token, title, body, delivery.expiresAt)
+                    delivery.platform == "ohos" && ohosSender?.configured == true ->
+                        ohosSender.send(delivery.token, title, body, delivery.expiresAt)
+                    else -> {
+                        relay.ifAvailable?.send(delivery)
+                        PushDispatchResult.SENT
+                    }
+                }
+                if (result == PushDispatchResult.UNREGISTERED) {
+                    jdbc.update("DELETE FROM mobile_push_device WHERE id=?", delivery.installationId)
+                }
+            } catch (error: Exception) {
                 log.warn("Mobile notification dispatch failed: {}", error.javaClass.simpleName)
                 return
             }
@@ -158,14 +197,16 @@ class MobilePush(
     }
 }
 
-// Only routing information leaves the mail server. The relay supplies generic notification text.
+// Only routing information leaves the mail server to an external relay.
 data class MobilePushDelivery(
     val id: String, val installationId: String, val platform: String,
     val token: String, val expiresAt: Long,
 )
 
 @Service
-@ConditionalOnProperty(prefix = "mailisle.push", name = ["enabled"], havingValue = "true")
+@ConditionalOnExpression(
+    "'\${mailisle.push.enabled:false}' == 'true' && T(org.springframework.util.StringUtils).hasText('\${mailisle.push.url:}')"
+)
 class MobilePushRelay(
     @Value("\${mailisle.push.url:}") url: String,
     @param:Value("\${mailisle.push.key:}") private val key: String,
@@ -188,7 +229,11 @@ class MobilePushRelay(
 }
 
 @Configuration
-@ConditionalOnProperty(prefix = "mailisle.push", name = ["enabled"], havingValue = "true")
+@ConditionalOnExpression(
+    "'\${mailisle.push.enabled:false}' == 'true' || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.apns.private-key:}') || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.ohos.project-id:}')"
+)
 class MobilePushScheduling {
     @Bean
     fun mobilePushScheduler() = ThreadPoolTaskScheduler()
