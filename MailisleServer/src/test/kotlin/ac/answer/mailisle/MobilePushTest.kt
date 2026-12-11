@@ -83,8 +83,8 @@ class MobilePushTest {
         assertThat(java.util.Base64.getUrlDecoder().decode(esParts[2])).hasSize(64)
 
         val rsaGen = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        val rsJwt = signRs256Jwt("KID1", "sub-account", "https://oauth-login.cloud.huawei.com/oauth2/v3/token", rsaGen.private, 1_700_000_000L)
-        assertThat(rsJwt.split('.')).hasSize(3)
+        val psJwt = signPs256Jwt("KID1", "sub-account", "https://oauth-login.cloud.huawei.com/oauth2/v3/token", rsaGen.private, 1_700_000_000L)
+        assertThat(psJwt.split('.')).hasSize(3)
 
         assertThatThrownBy { validatePublicPushUri("http://api.day.app/secret") }
             .isInstanceOf(ApiException::class.java)

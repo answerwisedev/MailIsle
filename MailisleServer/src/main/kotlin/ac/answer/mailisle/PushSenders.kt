@@ -20,7 +20,9 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.spec.MGF1ParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.PSSParameterSpec
 import java.time.Duration
 import java.util.Base64
 import java.util.UUID
@@ -80,13 +82,14 @@ internal fun signEs256Jwt(keyId: String, issuer: String, key: PrivateKey, issued
     return "$signingInput.${base64Url(derEcdsaToP1363(sig, 32))}"
 }
 
-internal fun signRs256Jwt(keyId: String, issuer: String, audience: String, key: PrivateKey, nowSec: Long): String {
-    val header = base64Url("""{"alg":"RS256","kid":"$keyId","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
+internal fun signPs256Jwt(keyId: String, issuer: String, audience: String, key: PrivateKey, nowSec: Long): String {
+    val header = base64Url("""{"alg":"PS256","kid":"$keyId","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
     val payload = base64Url(
         """{"aud":"$audience","iss":"$issuer","iat":$nowSec,"exp":${nowSec + 3600}}""".toByteArray(StandardCharsets.UTF_8)
     )
     val signingInput = "$header.$payload"
-    val sig = Signature.getInstance("SHA256withRSA").apply {
+    val sig = Signature.getInstance("RSASSA-PSS").apply {
+        setParameter(PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1))
         initSign(key)
         update(signingInput.toByteArray(StandardCharsets.US_ASCII))
     }.sign()
@@ -100,7 +103,7 @@ class ApnsPushSender(
     @param:Value("\${mailisle.push.apns.key-id:}") private val keyId: String = "",
     @param:Value("\${mailisle.push.apns.team-id:}") private val teamId: String = "",
     @param:Value("\${mailisle.push.apns.bundle-id:ac.answer.mailisle}") private val bundleId: String = "ac.answer.mailisle",
-    @param:Value("\${mailisle.push.apns.private-key:}") privateKeyPem: String = "",
+    @Value("\${mailisle.push.apns.private-key:}") privateKeyPem: String = "",
     @param:Value("\${mailisle.push.apns.sandbox:false}") private val sandbox: Boolean = false,
 ) {
     private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
@@ -168,7 +171,7 @@ class OhosPushSender(
     @param:Value("\${mailisle.push.ohos.project-id:}") private val projectId: String = "",
     @param:Value("\${mailisle.push.ohos.sub-account:}") private val subAccount: String = "",
     @param:Value("\${mailisle.push.ohos.key-id:}") private val keyId: String = "",
-    @param:Value("\${mailisle.push.ohos.private-key:}") privateKeyPem: String = "",
+    @Value("\${mailisle.push.ohos.private-key:}") privateKeyPem: String = "",
     @param:Value("\${mailisle.push.ohos.client-id:}") private val clientId: String = "",
     @param:Value("\${mailisle.push.ohos.client-secret:}") private val clientSecret: String = "",
     @param:Value("\${mailisle.push.ohos.category:IM}") private val category: String = "IM",
@@ -194,7 +197,7 @@ class OhosPushSender(
         cachedToken?.let { (expSec, token) -> if (nowSec < expSec - 300) return token }
         val key = rsaKey
         if (key != null) {
-            val jwt = signRs256Jwt(
+            val jwt = signPs256Jwt(
                 keyId.trim(),
                 subAccount.trim(),
                 "https://oauth-login.cloud.huawei.com/oauth2/v3/token",
