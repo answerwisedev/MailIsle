@@ -34,6 +34,14 @@ export interface SystemCapabilities {
   smartTriage?: boolean
   batchActions?: boolean
   undoSend?: boolean
+  htmlCompose?: boolean
+  scheduledSend?: boolean
+  snooze?: boolean
+  mute?: boolean
+  unsubscribe?: boolean
+  calendarInvite?: boolean
+  folderManagement?: boolean
+  localSearch?: boolean
   pushNotifications: boolean
   maxAttachmentBytes: number
   maxSendAttachmentBytes: number
@@ -162,6 +170,52 @@ export interface AttachmentView {
   downloadMessageId?: string | null
 }
 
+export interface UnsubscribeInfo {
+  url?: string | null
+  mailto?: string | null
+  oneClick?: boolean
+}
+
+export interface CalendarInviteView {
+  summary: string
+  start?: string | null
+  end?: string | null
+  location?: string | null
+  organizer?: string | null
+  uid?: string | null
+  method?: string | null
+  description?: string | null
+}
+
+export interface MailAuthStatus {
+  spf?: string | null
+  dkim?: string | null
+  dmarc?: string | null
+}
+
+export interface UnsubscribeResult {
+  performed: boolean
+  method: 'ONE_CLICK_POST' | 'URL' | 'MAILTO' | string
+  target?: string | null
+  message: string
+}
+
+export interface ScheduledSendView {
+  id: string
+  accountId: string
+  from: string
+  to: string[]
+  cc: string[]
+  bcc: string[]
+  subject: string
+  bodyPreview: string
+  sendAt: number
+  status: 'SCHEDULED' | 'SENDING' | 'SENT' | 'FAILED' | 'UNKNOWN' | 'CANCELLED' | string
+  lastError?: string | null
+  createdAt: number
+  attachmentCount?: number
+}
+
 export interface MessageDetail {
   summary: MessageSummary
   to: MailAddress[]
@@ -171,6 +225,9 @@ export interface MessageDetail {
   attachments: AttachmentView[]
   messageId?: string | null
   contentVersion: number
+  unsubscribe?: UnsubscribeInfo | null
+  calendarInvite?: CalendarInviteView | null
+  authStatus?: MailAuthStatus | null
 }
 
 export interface MailboxFailure {
@@ -210,6 +267,8 @@ export interface ConversationView {
   accountIds: string[]
   legacyConversationIds?: Record<string, string[]>
   category?: 'PEOPLE' | 'NOTIFICATIONS' | string
+  snoozedUntil?: number | null
+  muted?: boolean
 }
 
 export interface ContactSuggestion {
@@ -294,6 +353,7 @@ export interface SendInput {
   bcc?: string[]
   subject: string
   bodyText: string
+  bodyHtml?: string | null
   inReplyTo?: string | null
   references?: string[]
   draftId?: string | null
@@ -347,6 +407,7 @@ export interface DraftContent {
   bccText?: string
   subject: string
   bodyText: string
+  bodyHtml?: string | null
   inReplyTo?: string | null
   contactEmail?: string | null
 }

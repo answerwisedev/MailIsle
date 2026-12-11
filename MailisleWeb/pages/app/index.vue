@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { RestoredComposeData } from '~/components/app/ComposeModal.vue'
+import { useUiPrefs } from '~/composables/useUiPrefs'
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { CachedMail, DraftSummary, MessageDetail, MessageSummary } from '~/types/mailisle'
@@ -16,10 +17,11 @@ useSeoMeta({
 
 const auth = useAuthStore()
 const mail = useMailStore()
+const ui = useUiPrefs()
 
 const workspaceMode = ref<'chat' | 'mail'>('chat')
 const accountFilter = ref<string>('')
-const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS'>('ALL')
+const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS' | 'SNOOZED' | 'MUTED'>('ALL')
 const unreadOnly = ref(false)
 const searchText = ref('')
 const searchInputRef = ref<HTMLInputElement | null>(null)
@@ -30,6 +32,7 @@ const showShortcutsHelp = ref(false)
 // Modals
 const showAccountsModal = ref(false)
 const showDraftsModal = ref(false)
+const showScheduledModal = ref(false)
 const showComposeModal = ref(false)
 const composeMode = ref<'new' | 'reply' | 'replyAll' | 'forward' | 'draft'>('new')
 const composeReplyDetail = ref<MessageDetail | null>(null)
@@ -61,12 +64,22 @@ const triageCounts = computed(() => {
 
 const filteredConversations = computed(() => {
   const q = searchText.value.trim().toLowerCase()
+  const now = Date.now()
   return mail.conversations.filter((conv) => {
     if (accountFilter.value && !(conv.accountIds || [conv.accountId]).includes(accountFilter.value)) {
       return false
     }
-    if (triageFilter.value !== 'ALL' && (conv.category || 'PEOPLE') !== triageFilter.value) {
-      return false
+    const isSnoozed = Boolean(conv.snoozedUntil && conv.snoozedUntil > now)
+    const isMuted = Boolean(conv.muted)
+    if (triageFilter.value === 'SNOOZED') {
+      if (!isSnoozed) return false
+    } else if (triageFilter.value === 'MUTED') {
+      if (!isMuted) return false
+    } else {
+      if (isSnoozed || isMuted) return false
+      if (triageFilter.value !== 'ALL' && (conv.category || 'PEOPLE') !== triageFilter.value) {
+        return false
+      }
     }
     if (unreadOnly.value && conv.unreadCount <= 0) {
       return false
@@ -229,6 +242,27 @@ function handleComposeUndoRestore(data: RestoredComposeData) {
   showComposeModal.value = true
 }
 
+function handleCalendarRsvp(detail: MessageDetail, status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED') {
+  const statusText = status === 'ACCEPTED' ? '接受' : status === 'TENTATIVE' ? '待定' : '拒绝'
+  const invite = detail.calendarInvite
+  const replyTo = detail.summary.replyTo?.[0]?.email || detail.summary.from.email
+  readerOpen.value = false
+  composeMode.value = 'new'
+  composeReplyDetail.value = null
+  composeInitialDraft.value = null
+  composeRestored.value = {
+    accountId: detail.summary.accountId || mail.accounts[0]?.id || '',
+    fromEmail: detail.summary.accountEmail || mail.accounts[0]?.email || '',
+    toText: replyTo,
+    ccText: '',
+    bccText: '',
+    subject: `${statusText}: ${invite?.summary || detail.summary.subject}`,
+    bodyText: `您好，我已${statusText}会议邀请「${invite?.summary || detail.summary.subject}」${invite?.start ? `（时间：${invite.start}）` : ''}。`,
+    inReplyTo: detail.messageId || detail.summary.messageId || null
+  }
+  showComposeModal.value = true
+}
+
 async function openConversationEntry(entry: CachedMail) {
   readerOpen.value = true
   readerLoading.value = true
@@ -373,7 +407,11 @@ async function runRemoteHistorySearch(append = false) {
 <template>
   <AppAuthGate v-if="!auth.isAuthenticated" />
 
-  <div v-else class="flex h-screen flex-col overflow-hidden bg-[#f6f8f2] text-[#142e2a]">
+  <div
+    v-else
+    class="flex h-screen flex-col overflow-hidden bg-[#f6f8f2] text-[#142e2a]"
+    :class="ui.isDark.value ? 'mailisle-dark' : ''"
+  >
     <!-- App top navigation bar -->
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d4ded5] bg-white px-3.5 py-2.5">
       <div class="flex items-center gap-3">
@@ -419,7 +457,7 @@ async function runRemoteHistorySearch(append = false) {
           class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b]"
           @click="openNewCompose"
         >
-          + 写邮件
+          {{ ui.t('+ 写邮件', '+ Compose') }}
         </button>
         <button
           type="button"
@@ -427,14 +465,22 @@ async function runRemoteHistorySearch(append = false) {
           :disabled="mail.syncing"
           @click="mail.triggerBackgroundSync(true)"
         >
-          {{ mail.syncing ? '同步中…' : '同步' }}
+          {{ mail.syncing ? ui.t('同步中…', 'Syncing…') : ui.t('同步', 'Sync') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          @click="showScheduledModal = true"
+        >
+          {{ ui.t('定时', 'Scheduled') }}
+          <span v-if="mail.scheduledSends.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.scheduledSends.length }})</span>
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showDraftsModal = true"
         >
-          同步草稿
+          {{ ui.t('同步草稿', 'Drafts') }}
           <span v-if="mail.drafts.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.drafts.length }})</span>
         </button>
         <button
@@ -442,7 +488,31 @@ async function runRemoteHistorySearch(append = false) {
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showAccountsModal = true"
         >
-          邮箱管理 ({{ mail.accounts.length }})
+          {{ ui.t('邮箱管理', 'Accounts') }} ({{ mail.accounts.length }})
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-[#52635c] hover:text-[#142e2a]"
+          :title="ui.t('切换主题（跟随系统/浅色/深色）', 'Cycle theme (System/Light/Dark)')"
+          @click="ui.cycleTheme()"
+        >
+          {{ ui.theme.value === 'dark' ? '🌙' : ui.theme.value === 'light' ? '☀️' : '🌓' }}
+        </button>
+        <button
+          type="button"
+          class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-[#52635c] hover:text-[#142e2a] sm:inline-block"
+          :title="ui.t('浏览器新邮件桌面通知', 'Browser desktop notifications')"
+          @click="ui.toggleDesktopNotifications()"
+        >
+          {{ ui.desktopNotifications.value ? '🔔' : '🔕' }}
+        </button>
+        <button
+          type="button"
+          class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a] sm:inline-block"
+          :title="ui.t('切换语言', 'Switch language')"
+          @click="ui.toggleLocale()"
+        >
+          {{ ui.locale.value === 'zh' ? 'EN' : '中' }}
         </button>
         <button
           type="button"
@@ -512,36 +582,46 @@ async function runRemoteHistorySearch(append = false) {
               </button>
             </div>
 
-            <div class="grid grid-cols-3 gap-1 rounded-lg border border-[#d4ded5] bg-white p-0.5 text-[11px]">
+            <div class="grid grid-cols-5 gap-0.5 rounded-lg border border-[#d4ded5] bg-white p-0.5 text-[11px]">
               <button
                 type="button"
-                class="rounded-md px-2 py-1 font-semibold transition"
+                class="rounded-md px-1 py-1 font-semibold transition"
                 :class="triageFilter === 'ALL' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'ALL'"
               >
-                全部
+                {{ ui.t('全部', 'All') }}
               </button>
               <button
                 type="button"
-                class="rounded-md px-2 py-1 font-semibold transition"
+                class="rounded-md px-1 py-1 font-semibold transition"
                 :class="triageFilter === 'PEOPLE' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'PEOPLE'"
               >
-                人际
-                <span v-if="triageCounts.peopleUnread > 0" class="ml-0.5 text-[10px] opacity-85">
-                  ({{ triageCounts.peopleUnread }})
-                </span>
+                {{ ui.t('人际', 'People') }}
               </button>
               <button
                 type="button"
-                class="rounded-md px-2 py-1 font-semibold transition"
+                class="rounded-md px-1 py-1 font-semibold transition"
                 :class="triageFilter === 'NOTIFICATIONS' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'NOTIFICATIONS'"
               >
-                通知
-                <span v-if="triageCounts.notificationsUnread > 0" class="ml-0.5 text-[10px] opacity-85">
-                  ({{ triageCounts.notificationsUnread }})
-                </span>
+                {{ ui.t('通知', 'Notify') }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-1 py-1 font-semibold transition"
+                :class="triageFilter === 'SNOOZED' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+                @click="triageFilter = 'SNOOZED'"
+              >
+                {{ ui.t('稍后', 'Snoozed') }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-1 py-1 font-semibold transition"
+                :class="triageFilter === 'MUTED' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+                @click="triageFilter = 'MUTED'"
+              >
+                {{ ui.t('静音', 'Muted') }}
               </button>
             </div>
 
@@ -757,6 +837,7 @@ async function runRemoteHistorySearch(append = false) {
       @reply="openReplyCompose"
       @reply-all="openReplyAllCompose"
       @forward="openForwardCompose"
+      @rsvp="handleCalendarRsvp"
       @toggle-star="handleReaderToggleStar"
       @toggle-seen="handleReaderToggleSeen"
       @archive="handleReaderArchive"
@@ -811,6 +892,11 @@ async function runRemoteHistorySearch(append = false) {
       v-if="showDraftsModal"
       @close="showDraftsModal = false"
       @open-draft="openDraftInCompose"
+    />
+
+    <AppScheduledSendsModal
+      v-if="showScheduledModal"
+      @close="showScheduledModal = false"
     />
   </div>
 </template>

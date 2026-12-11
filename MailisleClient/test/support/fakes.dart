@@ -191,7 +191,12 @@ AppState testState({
           path.endsWith('/archive') ||
           path.endsWith('/spam') ||
           path.endsWith('/move') ||
-          path.endsWith('/messages/batch')) {
+          path.endsWith('/messages/batch') ||
+          path.endsWith('/snooze') ||
+          path.endsWith('/mute') ||
+          path.endsWith('/unsubscribe') ||
+          path.endsWith('/messages/search') ||
+          path.contains('/scheduled-sends')) {
         if (onMailAction != null) return onMailAction(request);
         if (path.endsWith('/messages/batch')) {
           final body = jsonDecode(request.body) as Json;
@@ -199,6 +204,35 @@ AppState testState({
             'succeeded': (body['ids'] as List? ?? []),
             'failed': [],
           });
+        }
+        if (path.endsWith('/messages/search')) {
+          return jsonResponse([messageJson]);
+        }
+        if (path.endsWith('/unsubscribe')) {
+          return jsonResponse({
+            'performed': true,
+            'method': 'ONE_CLICK_POST',
+            'target': 'https://news.example.test/unsub',
+            'message': '已按 RFC 8058 向发件方提交一键退订请求',
+          });
+        }
+        if (path.endsWith('/scheduled-sends') && request.method == 'GET') {
+          return jsonResponse([]);
+        }
+        if (path.endsWith('/scheduled-sends') && request.method == 'POST') {
+          final body = jsonDecode(request.body) as Json;
+          final msg = body['message'] as Json;
+          return jsonResponse({
+            'id': 'sched-1',
+            'accountId': msg['accountId'],
+            'from': msg['from'],
+            'to': msg['to'],
+            'subject': msg['subject'],
+            'bodyPreview': msg['bodyText'],
+            'sendAt': body['sendAt'],
+            'status': 'SCHEDULED',
+            'createdAt': 1700000000000,
+          }, 201);
         }
         if (path.endsWith('/starred')) {
           return jsonResponse({
@@ -361,6 +395,17 @@ AppState testState({
         });
       }
       if (path.contains('/folders')) {
+        if (request.method == 'POST') {
+          final name = (jsonDecode(request.body) as Json)['name'] as String;
+          return jsonResponse({
+            'path': name,
+            'name': name,
+            'inTrash': false,
+          }, 201);
+        }
+        if (request.method == 'DELETE') {
+          return jsonResponse(true);
+        }
         if (onFolderList != null) return onFolderList(request);
         return jsonResponse([
           {'path': 'INBOX', 'name': '收件箱'},

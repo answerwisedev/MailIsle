@@ -1441,6 +1441,66 @@ class _ChatPaneState extends State<ChatPane> {
                     ],
                   ),
                 ),
+                PopupMenuButton<String>(
+                  tooltip: '对话管理',
+                  icon: Icon(
+                    c.muted
+                        ? Icons.notifications_off_outlined
+                        : c.snoozedUntil != null
+                        ? Icons.snooze_outlined
+                        : Icons.more_vert,
+                    size: 20,
+                  ),
+                  onSelected: (value) async {
+                    final now = DateTime.now();
+                    try {
+                      if (value == 'snooze_1h') {
+                        await _state.snoozeConversation(
+                          c.id,
+                          now
+                              .add(const Duration(hours: 1))
+                              .millisecondsSinceEpoch,
+                        );
+                      } else if (value == 'snooze_tomorrow') {
+                        final tomorrow = DateTime(
+                          now.year,
+                          now.month,
+                          now.day + 1,
+                          9,
+                        );
+                        await _state.snoozeConversation(
+                          c.id,
+                          tomorrow.millisecondsSinceEpoch,
+                        );
+                      } else if (value == 'snooze_clear') {
+                        await _state.snoozeConversation(c.id, null);
+                      } else if (value == 'mute_toggle') {
+                        await _state.muteConversation(c.id, !c.muted);
+                      }
+                    } catch (e) {
+                      if (context.mounted) showError(context, e);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: 'snooze_1h',
+                      child: Text('稍后处理：1 小时后'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'snooze_tomorrow',
+                      child: Text('稍后处理：明早 09:00'),
+                    ),
+                    if (c.snoozedUntil != null)
+                      const PopupMenuItem(
+                        value: 'snooze_clear',
+                        child: Text('取消稍后处理'),
+                      ),
+                    PopupMenuItem(
+                      value: 'mute_toggle',
+                      child: Text(c.muted ? '取消静音此联系人' : '静音此联系人'),
+                    ),
+                  ],
+                ),
                 Selector<AppState, bool>(
                   selector: (_, state) => state.showsSyncProgress,
                   builder: (_, syncing, _) => IconButton(

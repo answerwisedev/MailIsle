@@ -234,9 +234,13 @@ class ChatConversation {
     this.draftTo = const [],
     this.draftCc = const [],
     this.category = 'PEOPLE',
+    this.snoozedUntil,
+    this.muted = false,
   });
   final String id, accountId, accountName, accountEmail, title, lastSubject;
   final String category;
+  final int? snoozedUntil;
+  final bool muted;
   final List<SenderIdentity> participants;
   final int lastAt, unreadCount, messageCount;
   final bool blindCopy, lastOutgoing;
@@ -272,6 +276,8 @@ class ChatConversation {
       draftTo: draftTo,
       draftCc: draftCc,
       category: category,
+      snoozedUntil: snoozedUntil,
+      muted: muted,
     );
   }
 
@@ -295,6 +301,8 @@ class ChatConversation {
       (key, value) => MapEntry(key as String, (value as List).cast<String>()),
     ),
     category: j['category'] as String? ?? 'PEOPLE',
+    snoozedUntil: (j['snoozedUntil'] as num?)?.toInt(),
+    muted: j['muted'] as bool? ?? false,
   );
   Json toJson() => {
     'id': id,
@@ -312,7 +320,159 @@ class ChatConversation {
     'accountIds': accountIds,
     'legacyConversationIds': legacyConversationIds,
     if (category != 'PEOPLE') 'category': category,
+    if (snoozedUntil != null) 'snoozedUntil': snoozedUntil,
+    if (muted) 'muted': muted,
   };
+}
+
+class UnsubscribeInfo {
+  const UnsubscribeInfo({this.url, this.mailto, this.oneClick = false});
+  final String? url, mailto;
+  final bool oneClick;
+  factory UnsubscribeInfo.fromJson(Json j) => UnsubscribeInfo(
+    url: j['url'] as String?,
+    mailto: j['mailto'] as String?,
+    oneClick: j['oneClick'] as bool? ?? false,
+  );
+}
+
+class CalendarInviteView {
+  const CalendarInviteView({
+    required this.summary,
+    this.start,
+    this.end,
+    this.location,
+    this.organizer,
+    this.uid,
+    this.method,
+    this.description,
+  });
+  final String summary;
+  final String? start, end, location, organizer, uid, method, description;
+  factory CalendarInviteView.fromJson(Json j) => CalendarInviteView(
+    summary: j['summary'] as String? ?? '',
+    start: j['start'] as String?,
+    end: j['end'] as String?,
+    location: j['location'] as String?,
+    organizer: j['organizer'] as String?,
+    uid: j['uid'] as String?,
+    method: j['method'] as String?,
+    description: j['description'] as String?,
+  );
+}
+
+class MailAuthStatus {
+  const MailAuthStatus({this.spf, this.dkim, this.dmarc});
+  final String? spf, dkim, dmarc;
+  factory MailAuthStatus.fromJson(Json j) => MailAuthStatus(
+    spf: j['spf'] as String?,
+    dkim: j['dkim'] as String?,
+    dmarc: j['dmarc'] as String?,
+  );
+}
+
+class UnsubscribeResult {
+  const UnsubscribeResult({
+    required this.performed,
+    required this.method,
+    this.target,
+    required this.message,
+  });
+  final bool performed;
+  final String method, message;
+  final String? target;
+  factory UnsubscribeResult.fromJson(Json j) => UnsubscribeResult(
+    performed: j['performed'] as bool? ?? false,
+    method: j['method'] as String? ?? 'URL',
+    target: j['target'] as String?,
+    message: j['message'] as String? ?? '',
+  );
+}
+
+class ScheduledSendView {
+  const ScheduledSendView({
+    required this.id,
+    required this.accountId,
+    required this.from,
+    required this.to,
+    required this.subject,
+    required this.bodyPreview,
+    required this.sendAt,
+    required this.status,
+    this.lastError,
+    this.attachmentCount = 0,
+  });
+  final String id, accountId, from, subject, bodyPreview, status;
+  final String? lastError;
+  final List<String> to;
+  final int sendAt, attachmentCount;
+  factory ScheduledSendView.fromJson(Json j) => ScheduledSendView(
+    id: j['id'] as String,
+    accountId: j['accountId'] as String? ?? '',
+    from: j['from'] as String? ?? '',
+    to: (j['to'] as List? ?? []).cast<String>(),
+    subject: j['subject'] as String? ?? '',
+    bodyPreview: j['bodyPreview'] as String? ?? '',
+    sendAt: (j['sendAt'] as num?)?.toInt() ?? 0,
+    status: j['status'] as String? ?? 'SCHEDULED',
+    lastError: j['lastError'] as String?,
+    attachmentCount: (j['attachmentCount'] as num?)?.toInt() ?? 0,
+  );
+}
+
+String simpleMarkdownToHtml(String source) {
+  String escape(String s) => s
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+  String inline(String raw) {
+    var out = escape(raw);
+    out = out.replaceAllMapped(
+      RegExp(r'\[([^\]]+)\]\((https?://[^\s)]+)\)'),
+      (m) => '<a href="${m[2]}">${m[1]}</a>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'\*\*([^*]+)\*\*'),
+      (m) => '<strong>${m[1]}</strong>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'(?<!\*)\*([^*]+)\*(?!\*)'),
+      (m) => '<em>${m[1]}</em>',
+    );
+    out = out.replaceAllMapped(
+      RegExp(r'`([^`]+)`'),
+      (m) => '<code>${m[1]}</code>',
+    );
+    return out;
+  }
+
+  final buf = StringBuffer();
+  var inList = false;
+  for (final rawLine in source.split(RegExp(r'\r?\n'))) {
+    final trimmed = rawLine.trim();
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      if (!inList) {
+        buf.write('<ul>');
+        inList = true;
+      }
+      buf.write('<li>${inline(trimmed.substring(2))}</li>');
+      continue;
+    }
+    if (inList) {
+      buf.write('</ul>');
+      inList = false;
+    }
+    if (trimmed.isEmpty) {
+      buf.write('<br>');
+    } else if (trimmed.startsWith('> ')) {
+      buf.write('<blockquote>${inline(trimmed.substring(2))}</blockquote>');
+    } else {
+      buf.write('<p>${inline(rawLine)}</p>');
+    }
+  }
+  if (inList) buf.write('</ul>');
+  return buf.toString();
 }
 
 class ContactSuggestion {
@@ -446,6 +606,9 @@ class MailDetail {
     this.attachments,
     this.messageId, {
     this.contentVersion = 0,
+    this.unsubscribe,
+    this.calendarInvite,
+    this.authStatus,
   });
   final int contentVersion;
   final MailSummary summary;
@@ -453,6 +616,9 @@ class MailDetail {
   final String bodyText;
   final String? bodyHtml, messageId;
   final List<MailAttachment> attachments;
+  final UnsubscribeInfo? unsubscribe;
+  final CalendarInviteView? calendarInvite;
+  final MailAuthStatus? authStatus;
   factory MailDetail.fromJson(Json j) => MailDetail(
     MailSummary.fromJson(j['summary']),
     (j['to'] as List).map((e) => SenderIdentity.fromJson(e)).toList(),
@@ -462,5 +628,14 @@ class MailDetail {
     (j['attachments'] as List).map((e) => MailAttachment.fromJson(e)).toList(),
     j['messageId'],
     contentVersion: j['contentVersion'] ?? 0,
+    unsubscribe: j['unsubscribe'] is Json
+        ? UnsubscribeInfo.fromJson(j['unsubscribe'] as Json)
+        : null,
+    calendarInvite: j['calendarInvite'] is Json
+        ? CalendarInviteView.fromJson(j['calendarInvite'] as Json)
+        : null,
+    authStatus: j['authStatus'] is Json
+        ? MailAuthStatus.fromJson(j['authStatus'] as Json)
+        : null,
   );
 }

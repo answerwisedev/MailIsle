@@ -97,6 +97,17 @@ class MailService(private val accounts: AccountRepository, private val gateways:
             if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
         }
     }
+    fun search(
+        ownerId: String,
+        query: String,
+        accountId: String? = null,
+        hasAttachment: Boolean = false,
+        unreadOnly: Boolean = false,
+        limit: Int = 50,
+    ): List<MessageSummary> {
+        if (!accountId.isNullOrBlank()) accounts.get(ownerId, accountId)
+        return cache.search(ownerId, query, accountId, hasAttachment, unreadOnly, limit)
+    }
     fun permanentlyDelete(ownerId: String, id: String) {
         val locator = ids.decode(id)
         mailboxLocks.withAccount(locator.accountId) {
@@ -158,29 +169,31 @@ class SendService(private val accounts: AccountRepository, private val gateways:
             throw ApiException(413,"每封邮件最多 8 个附件，合计不超过 10 MB")
         if (attachments.any { !validAttachmentName(it.name) })
             throw ApiException(400,"附件文件名无效")
-        val json = mapper.writeValueAsString(input)
+        val normalizedInput = if (input.bodyHtml.isNullOrBlank()) input.copy(bodyHtml = null)
+        else input.copy(bodyHtml = mailHtml(input.bodyHtml))
+        val json = mapper.writeValueAsString(normalizedInput)
         // Keep the existing hash for text-only requests recorded by older servers.
         val manifest = if (attachments.isEmpty()) "" else mapper.writeValueAsString(attachments.map { listOf(it.name,sha256(it.bytes)) })
         val requestHash = sha256(json+manifest)
-        reserve(ownerId,input,requestHash)?.let { return it }
+        reserve(ownerId,normalizedInput,requestHash)?.let { return it }
         val result = try {
-            gateways.forAccount(account).send(account,input,attachments)
+            gateways.forAccount(account).send(account,normalizedInput,attachments)
         } catch (error: Exception) {
             // A connect/auth failure is definitively pre-submission. Any other failure is ambiguous.
             val status = if (error is ApiException && error.status in listOf(400,422)) "FAILED" else "UNKNOWN"
-            jdbc.update("UPDATE send_attempt SET delivery_status=?,updated_at=? WHERE id=? AND owner_id=?",status,System.currentTimeMillis(),input.requestId,ownerId)
-            return status(ownerId,input.requestId)
+            jdbc.update("UPDATE send_attempt SET delivery_status=?,updated_at=? WHERE id=? AND owner_id=?",status,System.currentTimeMillis(),normalizedInput.requestId,ownerId)
+            return status(ownerId,normalizedInput.requestId)
         }
         // Provider acceptance is definitive even if storing a local copy fails.
-        try { cache.outgoing(account,input,result,attachments) }
+        try { cache.outgoing(account,normalizedInput,result,attachments) }
         catch (error: Exception) { log.warn("Unable to cache an accepted message: {}",error.javaClass.simpleName) }
         jdbc.update("UPDATE send_attempt SET delivery_status='SENT',message_id=?,sent_copy_saved=?,updated_at=? WHERE id=? AND owner_id=?",
-            result.messageId,result.sentCopySaved,System.currentTimeMillis(),input.requestId,ownerId)
-        input.draftId?.let {
-            try { transaction.executeWithoutResult { _ -> clearDraft(jdbc,ownerId,it,input.requestId) } }
+            result.messageId,result.sentCopySaved,System.currentTimeMillis(),normalizedInput.requestId,ownerId)
+        normalizedInput.draftId?.let {
+            try { transaction.executeWithoutResult { _ -> clearDraft(jdbc,ownerId,it,normalizedInput.requestId) } }
             catch (error: Exception) { log.warn("Unable to clear a sent draft: {}",error.javaClass.simpleName) }
         }
-        return status(ownerId,input.requestId)
+        return status(ownerId,normalizedInput.requestId)
     }
     private fun reserve(owner: String, input: SendInput, hash: String): SendResult? {
         fun existing(): SendResult? {

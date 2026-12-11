@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { useUiPrefs } from '~/composables/useUiPrefs'
 import { MailisleApiError } from '~/composables/useMailisleApi'
 import { useAuthStore } from '~/stores/auth'
 import type {
@@ -19,9 +20,11 @@ import type {
   OAuthProviderView,
   PendingSendRecord,
   ProviderPreset,
+  ScheduledSendView,
   SendInput,
   SendResult,
-  TimelineCursor
+  TimelineCursor,
+  UnsubscribeResult
 } from '~/types/mailisle'
 import { generateUuid } from '~/utils/format'
 
@@ -61,9 +64,10 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   const mailFailures = ref<MailboxFailure[]>([])
   const loadingMail = ref(false)
 
-  // Synced drafts
+  // Synced drafts & scheduled sends
   const drafts = ref<DraftSummary[]>([])
   const loadingDrafts = ref(false)
+  const scheduledSends = ref<ScheduledSendView[]>([])
 
   // Pending sends (strictly preserves requestId across network ambiguity)
   const pendingSends = ref<PendingSendRecord[]>([])
@@ -139,18 +143,20 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   async function bootstrap(): Promise<void> {
     if (!auth.isAuthenticated) return
     loadPendingSends()
-    const [accList, convList, provList, oauthList, draftList] = await Promise.all([
+    const [accList, convList, provList, oauthList, draftList, schedList] = await Promise.all([
       auth.api.listAccounts().catch(() => [] as AccountView[]),
       auth.api.listConversations().catch(() => [] as ConversationView[]),
       auth.api.listProviders().catch(() => [] as ProviderPreset[]),
       auth.api.listOAuthProviders().catch(() => [] as OAuthProviderView[]),
-      auth.api.listDrafts().then(r => r.drafts || []).catch(() => [] as DraftSummary[])
+      auth.api.listDrafts().then(r => r.drafts || []).catch(() => [] as DraftSummary[]),
+      auth.api.listScheduledSends().catch(() => [] as ScheduledSendView[])
     ])
     accounts.value = accList
     conversations.value = convList
     providers.value = provList
     oauthProviders.value = oauthList
     drafts.value = draftList
+    scheduledSends.value = schedList
 
     if (accounts.value.length > 0) {
       triggerBackgroundSync()
@@ -173,6 +179,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     mailFailures.value = []
     foldersByAccount.value = {}
     drafts.value = []
+    scheduledSends.value = []
     historyResults.value = []
     historyWarnings.value = []
     liveMode.value = false
@@ -185,7 +192,20 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   }
 
   async function refreshConversations() {
-    conversations.value = await auth.api.listConversations()
+    const prevUnread = new Map(conversations.value.map(c => [c.id, c.unreadCount]))
+    const nextList = await auth.api.listConversations()
+    conversations.value = nextList
+    if (import.meta.client) {
+      const ui = useUiPrefs()
+      for (const conv of nextList) {
+        if (conv.muted || (conv.snoozedUntil && conv.snoozedUntil > Date.now())) continue
+        const before = prevUnread.get(conv.id) ?? 0
+        if (conv.unreadCount > before) {
+          ui.notifyNewMail(conv.title || '信屿新邮件', conv.lastSubject || '收到新邮件')
+          break
+        }
+      }
+    }
     if (selectedConversationId.value) {
       await refreshOpenConversation(selectedConversationId.value)
     }
@@ -243,7 +263,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
           if (prev !== undefined && res.revision !== prev) {
             await Promise.all([
               refreshConversations().catch(() => {}),
-              refreshDrafts().catch(() => {})
+              refreshDrafts().catch(() => {}),
+              refreshScheduledSends().catch(() => {})
             ])
           }
         } catch (err) {
@@ -886,6 +907,72 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     return result
   }
 
+  async function refreshScheduledSends() {
+    scheduledSends.value = await auth.api.listScheduledSends()
+  }
+
+  async function scheduleSendMail(input: SendInput, sendAt: number, files: File[] = []): Promise<ScheduledSendView> {
+    const created = await auth.api.scheduleSend(input, sendAt, files)
+    await refreshScheduledSends().catch(() => {})
+    showToast(`已设定定时发送（${new Date(sendAt).toLocaleString('zh-CN')}）`, 'success')
+    return created
+  }
+
+  async function cancelScheduledSend(id: string) {
+    await auth.api.cancelScheduledSend(id)
+    scheduledSends.value = scheduledSends.value.filter(s => s.id !== id)
+    showToast('已取消定时发送', 'info')
+  }
+
+  async function snoozeConversation(conversationId: string, until: number | null) {
+    await auth.api.snoozeConversation(conversationId, until)
+    conversations.value = conversations.value.map(c =>
+      c.id === conversationId ? { ...c, snoozedUntil: until } : c
+    )
+    showToast(until ? '已设为稍后处理' : '已取消稍后处理', 'success')
+  }
+
+  async function muteConversation(conversationId: string, muted: boolean) {
+    await auth.api.muteConversation(conversationId, muted)
+    conversations.value = conversations.value.map(c =>
+      c.id === conversationId ? { ...c, muted } : c
+    )
+    showToast(muted ? '已静音该联系人' : '已取消静音', 'info')
+  }
+
+  async function createAccountFolder(accountId: string, name: string): Promise<FolderView> {
+    const folder = await auth.api.createFolder(accountId, name)
+    const current = foldersByAccount.value[accountId] || []
+    foldersByAccount.value = { ...foldersByAccount.value, [accountId]: [...current, folder] }
+    showToast(`已新建文件夹「${folder.name}」`, 'success')
+    return folder
+  }
+
+  async function deleteAccountFolder(accountId: string, path: string) {
+    await auth.api.deleteFolder(accountId, path)
+    const current = foldersByAccount.value[accountId] || []
+    foldersByAccount.value = {
+      ...foldersByAccount.value,
+      [accountId]: current.filter(f => f.path !== path)
+    }
+    showToast('已删除文件夹', 'info')
+  }
+
+  async function searchLocalMessages(params: {
+    q: string
+    accountId?: string | null
+    hasAttachment?: boolean
+    unreadOnly?: boolean
+  }): Promise<MessageSummary[]> {
+    return await auth.api.searchLocalMessages(params)
+  }
+
+  async function unsubscribeMessage(messageId: string): Promise<UnsubscribeResult> {
+    const res = await auth.api.unsubscribeMessage(messageId)
+    showToast(res.message, res.performed ? 'success' : 'info')
+    return res
+  }
+
   // Accounts management + real round-trip self-test
   async function saveAccount(input: AccountInput, existingId?: string): Promise<AccountView> {
     const saved = existingId
@@ -962,6 +1049,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     loadingMail,
     drafts,
     loadingDrafts,
+    scheduledSends,
     pendingSends,
     contacts,
     queuedSend,
@@ -1004,6 +1092,15 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     flushQueuedSendNow,
     searchContacts,
     batchMail,
+    refreshScheduledSends,
+    scheduleSendMail,
+    cancelScheduledSend,
+    snoozeConversation,
+    muteConversation,
+    createAccountFolder,
+    deleteAccountFolder,
+    searchLocalMessages,
+    unsubscribeMessage,
     queryPendingSend,
     dismissPendingSend,
     refreshDrafts,

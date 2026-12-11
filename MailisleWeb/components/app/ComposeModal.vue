@@ -55,6 +55,12 @@ const bccText = ref('')
 const showBcc = ref(false)
 const subject = ref('')
 const bodyText = ref('')
+const richMode = ref(false)
+const bodyHtml = ref('')
+const richEditorRef = ref<HTMLElement | null>(null)
+const showScheduleMenu = ref(false)
+const customScheduleAt = ref('')
+const scheduling = ref(false)
 const inReplyTo = ref<string | null>(null)
 const files = ref<File[]>([])
 const draftId = ref<string | null>(null)
@@ -296,8 +302,115 @@ async function handleSaveDraft() {
   }
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br>')
+}
+
+function toggleRichMode() {
+  if (!richMode.value) {
+    richMode.value = true
+    bodyHtml.value = bodyText.value ? `<p>${escapeHtml(bodyText.value)}</p>` : '<p><br></p>'
+    nextTick(() => {
+      if (richEditorRef.value) richEditorRef.value.innerHTML = bodyHtml.value
+    })
+  } else {
+    if (richEditorRef.value) {
+      bodyText.value = richEditorRef.value.innerText || bodyText.value
+    }
+    richMode.value = false
+    bodyHtml.value = ''
+  }
+}
+
+function syncRichContent() {
+  if (!richEditorRef.value) return
+  bodyHtml.value = richEditorRef.value.innerHTML
+  bodyText.value = richEditorRef.value.innerText
+}
+
+function execRichCommand(command: string, value?: string) {
+  richEditorRef.value?.focus()
+  document.execCommand(command, false, value)
+  syncRichContent()
+}
+
+function insertRichLink() {
+  const url = window.prompt('请输入链接地址（https://…）', 'https://')
+  if (!url || !/^https?:\/\//i.test(url.trim())) return
+  execRichCommand('createLink', url.trim())
+}
+
+function schedulePresets(): Array<{ label: string; at: number }> {
+  const now = new Date()
+  const inOneHour = now.getTime() + 60 * 60 * 1000
+  const tonight = new Date(now)
+  tonight.setHours(18, 0, 0, 0)
+  if (tonight.getTime() <= now.getTime() + 60_000) tonight.setDate(tonight.getDate() + 1)
+  const tomorrowMorning = new Date(now)
+  tomorrowMorning.setDate(tomorrowMorning.getDate() + 1)
+  tomorrowMorning.setHours(9, 0, 0, 0)
+  return [
+    { label: '1 小时后', at: inOneHour },
+    { label: '今晚 18:00', at: tonight.getTime() },
+    { label: '明早 09:00', at: tomorrowMorning.getTime() }
+  ]
+}
+
+async function handleScheduleSend(targetMs: number) {
+  errorMsg.value = null
+  if (richMode.value) syncRichContent()
+  const to = parseEmailList(toText.value)
+  const cc = parseEmailList(ccText.value)
+  const bcc = parseEmailList(bccText.value)
+  if (!accountId.value || !fromEmail.value) {
+    errorMsg.value = '请先配置并选择发件邮箱'
+    return
+  }
+  if (to.length === 0) {
+    errorMsg.value = '请至少填写一个收件人邮箱'
+    return
+  }
+  if (!Number.isFinite(targetMs) || targetMs < Date.now() + 15_000) {
+    errorMsg.value = '定时发送时间需晚于当前时间至少 15 秒'
+    return
+  }
+  scheduling.value = true
+  showScheduleMenu.value = false
+  try {
+    await mail.scheduleSendMail(
+      {
+        requestId: draftRevision.value || generateUuid(),
+        accountId: accountId.value,
+        from: fromEmail.value,
+        to,
+        cc,
+        bcc,
+        subject: subject.value.trim() || '(无主题)',
+        bodyText: bodyText.value,
+        bodyHtml: richMode.value && bodyHtml.value.trim() ? bodyHtml.value : null,
+        inReplyTo: inReplyTo.value,
+        references: inReplyTo.value ? [inReplyTo.value] : [],
+        draftId: draftId.value
+      },
+      targetMs,
+      files.value
+    )
+    emit('sent')
+    emit('close')
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '定时发送设定失败'
+  } finally {
+    scheduling.value = false
+  }
+}
+
 async function handleSend() {
   errorMsg.value = null
+  if (richMode.value) syncRichContent()
   const to = parseEmailList(toText.value)
   const cc = parseEmailList(ccText.value)
   const bcc = parseEmailList(bccText.value)
@@ -336,6 +449,7 @@ async function handleSend() {
       bcc,
       subject: subject.value.trim() || '(无主题)',
       bodyText: bodyText.value,
+      bodyHtml: richMode.value && bodyHtml.value.trim() ? bodyHtml.value : null,
       inReplyTo: inReplyTo.value,
       references: inReplyTo.value ? [inReplyTo.value] : [],
       draftId: draftId.value
@@ -532,8 +646,36 @@ onBeforeUnmount(() => {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-[#142e2a]">正文</label>
+          <div class="flex items-center justify-between gap-2">
+            <label class="block text-xs font-semibold text-[#142e2a]">正文</label>
+            <button
+              type="button"
+              class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] font-medium text-[#145a46] hover:bg-[#e8f3ea]"
+              @click="toggleRichMode"
+            >
+              {{ richMode ? '切换纯文本' : '富文本排版' }}
+            </button>
+          </div>
+          <div v-if="richMode" class="mt-1.5 overflow-hidden rounded-xl border border-[#b9cabd]">
+            <div class="flex flex-wrap items-center gap-1 border-b border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-xs">
+              <button type="button" class="rounded px-2 py-0.5 font-bold hover:bg-[#e8f3ea]" @mousedown.prevent="execRichCommand('bold')">B</button>
+              <button type="button" class="rounded px-2 py-0.5 italic hover:bg-[#e8f3ea]" @mousedown.prevent="execRichCommand('italic')">I</button>
+              <button type="button" class="rounded px-2 py-0.5 underline hover:bg-[#e8f3ea]" @mousedown.prevent="execRichCommand('underline')">U</button>
+              <button type="button" class="rounded px-2 py-0.5 hover:bg-[#e8f3ea]" @mousedown.prevent="execRichCommand('insertUnorderedList')">• 列表</button>
+              <button type="button" class="rounded px-2 py-0.5 hover:bg-[#e8f3ea]" @mousedown.prevent="execRichCommand('insertOrderedList')">1. 列表</button>
+              <button type="button" class="rounded px-2 py-0.5 hover:bg-[#e8f3ea]" @mousedown.prevent="execRichCommand('formatBlock', 'blockquote')">引用</button>
+              <button type="button" class="rounded px-2 py-0.5 hover:bg-[#e8f3ea]" @mousedown.prevent="insertRichLink">链接</button>
+            </div>
+            <div
+              ref="richEditorRef"
+              contenteditable="true"
+              class="min-h-[12rem] max-h-[24rem] overflow-y-auto bg-white px-3 py-2 text-sm leading-relaxed text-[#142e2a] focus:outline-none"
+              @input="syncRichContent"
+              @keydown="onComposeKeydown"
+            />
+          </div>
           <textarea
+            v-else
             v-model="bodyText"
             rows="9"
             placeholder="输入邮件内容…（⌘/Ctrl + Enter 发送）"
@@ -590,7 +732,7 @@ onBeforeUnmount(() => {
         >
           {{ savingDraft ? '同步中…' : '保存同步草稿' }}
         </button>
-        <div class="flex items-center gap-2">
+        <div class="relative flex items-center gap-2">
           <button
             type="button"
             class="rounded-lg border border-[#c3d3c6] bg-white px-3.5 py-2 text-xs font-medium text-[#52635c]"
@@ -598,10 +740,52 @@ onBeforeUnmount(() => {
           >
             取消
           </button>
+          <div class="relative">
+            <button
+              type="button"
+              class="rounded-lg border border-[#145a46] bg-white px-3 py-2 text-xs font-semibold text-[#145a46] hover:bg-[#e8f3ea] disabled:opacity-60"
+              :disabled="sending || scheduling"
+              @click="showScheduleMenu = !showScheduleMenu"
+            >
+              {{ scheduling ? '排期中…' : '定时发送 ▾' }}
+            </button>
+            <div
+              v-if="showScheduleMenu"
+              class="absolute bottom-full right-0 z-30 mb-2 w-60 rounded-xl border border-[#d4ded5] bg-white p-2 text-xs shadow-xl"
+            >
+              <button
+                v-for="preset in schedulePresets()"
+                :key="preset.label"
+                type="button"
+                class="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[#142e2a] hover:bg-[#e8f3ea]"
+                @click="handleScheduleSend(preset.at)"
+              >
+                <span class="font-medium">{{ preset.label }}</span>
+                <span class="text-[10px] text-[#52635c]">
+                  {{ new Date(preset.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}
+                </span>
+              </button>
+              <div class="mt-2 border-t border-[#e6ede7] pt-2">
+                <input
+                  v-model="customScheduleAt"
+                  type="datetime-local"
+                  class="w-full rounded-lg border border-[#b9cabd] px-2 py-1 text-[11px]"
+                >
+                <button
+                  type="button"
+                  class="mt-1.5 w-full rounded-lg bg-[#145a46] py-1 font-semibold text-white hover:bg-[#104b3b]"
+                  :disabled="!customScheduleAt"
+                  @click="handleScheduleSend(new Date(customScheduleAt).getTime())"
+                >
+                  按所选时间发送
+                </button>
+              </div>
+            </div>
+          </div>
           <button
             type="button"
             class="rounded-lg bg-[#145a46] px-5 py-2 text-xs font-semibold text-white hover:bg-[#104b3b] disabled:opacity-60"
-            :disabled="sending"
+            :disabled="sending || scheduling"
             @click="handleSend"
           >
             {{ sending ? '发送中…' : '发送邮件' }}

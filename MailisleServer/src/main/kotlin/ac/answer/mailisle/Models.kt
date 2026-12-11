@@ -74,6 +74,12 @@ data class MessageDetail(
     val bodyText: String, val bodyHtml: String?, val attachments: List<AttachmentView>,
     val messageId: String? = null,
     val contentVersion: Int = 0,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val unsubscribe: UnsubscribeInfo? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val calendarInvite: CalendarInviteView? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val authStatus: MailAuthStatus? = null,
 )
 @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
 data class MessageLocator(val accountId: String, val folder: String, val uidValidity: Long, val uid: Long, val remoteId: String? = null)
@@ -107,6 +113,9 @@ data class SendInput(
     @field:Size(max = 30) val references: List<String> = emptyList(),
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val draftId: String? = null,
+    @field:Size(max = 400000)
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val bodyHtml: String? = null,
 )
 data class SendResult(val requestId: String, val status: String, val messageId: String?, val sentCopySaved: Boolean)
 data class TimelineCursor(val at: Long, val id: String)

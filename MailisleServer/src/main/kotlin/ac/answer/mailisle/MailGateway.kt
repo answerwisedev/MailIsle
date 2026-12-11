@@ -11,6 +11,12 @@ interface MailGateway {
     val protocol: MailProtocol
     fun check(account: StoredAccount)
     fun folders(account: StoredAccount): List<FolderView>
+    fun createFolder(account: StoredAccount, name: String): FolderView {
+        throw ApiException(501,"此协议暂不支持新建文件夹")
+    }
+    fun deleteFolder(account: StoredAccount, path: String) {
+        throw ApiException(501,"此协议暂不支持删除文件夹")
+    }
     fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary>
     fun history(account: StoredAccount, query: HistoryQuery): HistoryBatch =
         throw ApiException(501,"此协议暂不支持历史邮件")

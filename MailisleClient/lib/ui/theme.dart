@@ -74,6 +74,72 @@ ThemeData mailTheme() => ThemeData(
   ),
 );
 
+ThemeData darkMailTheme() {
+  const darkCanvas = Color(0xFF0E1714);
+  const darkSurface = Color(0xFF16221E);
+  const darkInk = Color(0xFFE4EFE9);
+  const darkLine = Color(0xFF283A33);
+  const darkAccent = Color(0xFF5FC69A);
+  return ThemeData(
+    useMaterial3: true,
+    brightness: Brightness.dark,
+    scaffoldBackgroundColor: darkCanvas,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: darkAccent,
+      brightness: Brightness.dark,
+      surface: darkSurface,
+    ).copyWith(primary: darkAccent, onSurface: darkInk),
+    fontFamilyFallback: const [
+      if (kIsWeb) 'MailIsle UI SC',
+      if (kIsWeb) _mailFont,
+      'PingFang SC',
+      'Microsoft YaHei',
+      'Noto Sans CJK SC',
+    ],
+    textTheme: const TextTheme(
+      bodyMedium: TextStyle(fontSize: 14, color: darkInk, height: 1.55),
+      titleLarge: TextStyle(
+        fontSize: 23,
+        fontWeight: FontWeight.w700,
+        color: darkInk,
+      ),
+    ),
+    dividerTheme: const DividerThemeData(
+      color: darkLine,
+      thickness: 1,
+      space: 1,
+    ),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: darkCanvas,
+      foregroundColor: darkInk,
+      scrolledUnderElevation: 0,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: const Color(0xFF101916),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: darkLine),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: darkLine),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: darkSurface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+    ),
+  );
+}
+
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 42});
   final double size;

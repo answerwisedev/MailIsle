@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
@@ -32,6 +33,7 @@ class MessageReader extends StatefulWidget {
 class _MessageReaderState extends State<MessageReader> {
   bool _html = true;
   bool _deleting = false;
+  bool _unsubscribing = false;
   String? _downloading;
   MailDetail? _displayedMail;
   final _downloadLifetime = Completer<void>();
@@ -72,6 +74,49 @@ class _MessageReaderState extends State<MessageReader> {
     } catch (e) {
       if (mounted) showError(context, e);
     }
+  }
+
+  Future<void> _unsubscribe(MailSummary summary) async {
+    if (_unsubscribing) return;
+    setState(() => _unsubscribing = true);
+    try {
+      final result = await context.read<AppState>().unsubscribeMessage(
+        summary.id,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.message)));
+      final target = result.target;
+      if (!result.performed &&
+          result.method == 'URL' &&
+          target != null &&
+          (target.startsWith('https://') || target.startsWith('http://'))) {
+        final uri = Uri.tryParse(target);
+        if (uri != null) {
+          unawaited(launchUrl(uri, mode: LaunchMode.externalApplication));
+        }
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _unsubscribing = false);
+    }
+  }
+
+  Future<void> _rsvp(MailDetail mail, String statusLabel) async {
+    final invite = mail.calendarInvite;
+    final replyTo = mail.summary.replyTo.isNotEmpty
+        ? mail.summary.replyTo.first.email
+        : mail.summary.from.email;
+    await showCompose(
+      context,
+      initialTo: replyTo,
+      initialSubject: '$statusLabel: ${invite?.summary ?? mail.summary.subject}',
+      initialBody:
+          '您好，我已$statusLabel会议邀请「${invite?.summary ?? mail.summary.subject}」'
+          '${invite?.start != null ? '（时间：${invite!.start}）' : ''}。',
+    );
   }
 
   Future<void> _runMutation(
@@ -553,6 +598,125 @@ class _MessageReaderState extends State<MessageReader> {
                   ],
                 ),
               ),
+            if (mail.unsubscribe != null)
+              Container(
+                width: double.infinity,
+                color: const Color(0xFFF6F8F2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.unsubscribe_outlined,
+                      size: 16,
+                      color: muted,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '发件方提供了标准退订通道',
+                        style: TextStyle(fontSize: 12, color: muted),
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: _unsubscribing ? null : () => _unsubscribe(m),
+                      child: Text(
+                        _unsubscribing
+                            ? '提交中…'
+                            : mail.unsubscribe!.oneClick
+                            ? '一键退订'
+                            : '退订',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (mail.calendarInvite case final invite?)
+              Container(
+                width: double.infinity,
+                color: const Color(0xFFEEF8F1),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '会议邀请：${invite.summary}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: accent,
+                      ),
+                    ),
+                    if (invite.start != null)
+                      Text(
+                        '时间：${invite.start}${invite.end != null ? ' — ${invite.end}' : ''}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    if (invite.location != null)
+                      Text(
+                        '地点：${invite.location}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        FilledButton.tonal(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => _rsvp(mail, '接受'),
+                          child: const Text('接受'),
+                        ),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => _rsvp(mail, '待定'),
+                          child: const Text('待定'),
+                        ),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => _rsvp(mail, '拒绝'),
+                          child: const Text('拒绝'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            if (mail.authStatus case final auth?)
+              if (auth.spf != null || auth.dkim != null || auth.dmarc != null)
+                Container(
+                  width: double.infinity,
+                  color: [auth.spf, auth.dkim, auth.dmarc].contains('fail')
+                      ? const Color(0xFFFDF5F2)
+                      : const Color(0xFFF3F8F4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    '发件认证 · '
+                    '${[if (auth.spf != null) 'SPF:${auth.spf}', if (auth.dkim != null) 'DKIM:${auth.dkim}', if (auth.dmarc != null) 'DMARC:${auth.dmarc}'].join(' / ')}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: [auth.spf, auth.dkim, auth.dmarc].contains('fail')
+                          ? const Color(0xFF8A3A26)
+                          : accent,
+                    ),
+                  ),
+                ),
             Expanded(
               child: SelectionArea(
                 child: CustomScrollView(

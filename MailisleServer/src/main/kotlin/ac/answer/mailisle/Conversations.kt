@@ -35,7 +35,9 @@ data class ConversationView(val id: String, val accountId: String, val accountNa
     val participants: List<MailAddress>, val title: String, val lastSubject: String, val lastAt: Long,
     val unreadCount: Int, val messageCount: Int, val blindCopy: Boolean, val lastOutgoing: Boolean,
     val accountIds: List<String> = listOf(accountId), val legacyConversationIds: Map<String,List<String>> = emptyMap(),
-    val category: String = ContactClassifier.PEOPLE)
+    val category: String = ContactClassifier.PEOPLE,
+    val snoozedUntil: Long? = null,
+    val muted: Boolean = false)
 
 object ContactClassifier {
     const val PEOPLE = "PEOPLE"
@@ -633,7 +635,8 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val views = attachments.mapIndexed { index, file ->
             AttachmentView(index.toString(),file.name,file.contentType,file.bytes.size,downloadMessageId=summary.id)
         }
-        val row = upsert(account,summary,MessageDetail(summary,summary.to,summary.cc,input.bodyText,null,views,result.messageId,contentVersion=MAIL_CONTENT_VERSION))
+        val safeBodyHtml = input.bodyHtml?.takeIf { it.isNotBlank() }?.let(::mailHtml)
+        val row = upsert(account,summary,MessageDetail(summary,summary.to,summary.cc,input.bodyText,safeBodyHtml,views,result.messageId,contentVersion=MAIL_CONTENT_VERSION))
         if (attachments.isNotEmpty()) {
             val attachmentRows = attachments.mapIndexed { index, file ->
                 arrayOf<Any>(input.requestId,index,row.id,file.name,file.bytes)
@@ -700,6 +703,61 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                 ownerId,accountId,*batch.toTypedArray())
         }
     }
+
+    /** Fast local full-text search across cached summaries and cached bodies (supports from:, to:, has:attachment, is:unread). */
+    fun search(
+        ownerId: String,
+        rawQuery: String,
+        accountId: String? = null,
+        hasAttachment: Boolean = false,
+        unreadOnly: Boolean = false,
+        limit: Int = 50,
+    ): List<MessageSummary> {
+        val capped = limit.coerceIn(1, 100)
+        var fromFilter: String? = null
+        var toFilter: String? = null
+        var requireAttachment = hasAttachment
+        var requireUnread = unreadOnly
+        val terms = mutableListOf<String>()
+        for (token in rawQuery.trim().split(Regex("\\s+")).filter { it.isNotBlank() }) {
+            val lower = token.lowercase(java.util.Locale.ROOT)
+            when {
+                lower.startsWith("from:") -> fromFilter = lower.removePrefix("from:").takeIf { it.isNotBlank() }
+                lower.startsWith("to:") -> toFilter = lower.removePrefix("to:").takeIf { it.isNotBlank() }
+                lower == "has:attachment" || lower == "has:attachments" -> requireAttachment = true
+                lower == "is:unread" -> requireUnread = true
+                else -> terms += lower
+            }
+        }
+        val sql = buildString {
+            append("SELECT summary_json, detail_json FROM mail_cache WHERE owner_id=?")
+            if (!accountId.isNullOrBlank()) append(" AND account_id=?")
+            append(" ORDER BY received_at DESC LIMIT 1500")
+        }
+        val args = if (!accountId.isNullOrBlank()) arrayOf<Any>(ownerId, accountId) else arrayOf<Any>(ownerId)
+        val matches = mutableListOf<MessageSummary>()
+        jdbc.query(sql, ResultSetExtractor { rs ->
+            while (rs.next() && matches.size < capped) {
+                val summaryJson = rs.getString(1)
+                val summary = mapper.readValue(summaryJson, MessageSummary::class.java)
+                if (summary.inTrash) continue
+                if (requireUnread && !summary.unread) continue
+                if (requireAttachment && summary.attachmentNames.isNullOrEmpty()) continue
+                if (fromFilter != null &&
+                    !summary.from.email.contains(fromFilter, true) &&
+                    !summary.from.name.contains(fromFilter, true)) continue
+                if (toFilter != null &&
+                    (summary.to + summary.cc).none { it.email.contains(toFilter, true) || it.name.contains(toFilter, true) }) continue
+                if (terms.isNotEmpty()) {
+                    val detailJson = rs.getString(2).orEmpty()
+                    val haystack = (summaryJson + "\n" + detailJson).lowercase(java.util.Locale.ROOT)
+                    if (terms.any { it !in haystack }) continue
+                }
+                matches += summary
+            }
+        }, *args)
+        return matches
+    }
 }
 
 /** Index rows cached by servers that predate the contact index, once at startup. */
@@ -715,7 +773,8 @@ class ContactIndexBackfill(private val cache: MailCache) : ApplicationRunner {
 @Service
 class ConversationService(private val accounts: AccountRepository, private val gateways: GatewayRegistry,
     private val cache: MailCache, private val mail: MailService, private val mailboxLocks: MailboxLocks = MailboxLocks(),
-    private val mailboxReads: MailboxReads = MailboxReads()) {
+    private val mailboxReads: MailboxReads = MailboxReads(),
+    private val preferences: ConversationPreferenceRepository? = null) {
     private val syncLock = ReentrantLock()
     private val syncWorkers = Executors.newFixedThreadPool(2)
     private val syncReports = ConcurrentHashMap<String,ConversationSync>()
@@ -826,7 +885,22 @@ class ConversationService(private val accounts: AccountRepository, private val g
             }
         }
         val summaries = cache.summaries(ownerId,contacts.values.flatMap { it.summaryIds() })
-        return contacts.values.mapNotNull { it.view(summaries) }.sortedByDescending { it.lastAt }
+        val prefs = preferences?.forOwner(ownerId).orEmpty()
+        return contacts.values.mapNotNull { preview ->
+            val base = preview.view(summaries) ?: return@mapNotNull null
+            val pref = prefs[base.id]
+            if (pref == null) base else base.copy(snoozedUntil = pref.snoozedUntil, muted = pref.muted)
+        }.sortedByDescending { it.lastAt }
+    }
+
+    fun setSnooze(ownerId: String, conversationId: String, until: Long?) {
+        val repo = preferences ?: throw ApiException(501, "稍后处理功能尚未启用")
+        repo.setSnooze(ownerId, conversationId, until)
+    }
+
+    fun setMuted(ownerId: String, conversationId: String, muted: Boolean) {
+        val repo = preferences ?: throw ApiException(501, "静音功能尚未启用")
+        repo.setMuted(ownerId, conversationId, muted)
     }
 
     fun contacts(ownerId: String, query: String? = null, limit: Int = 20): List<ContactSuggestion> {

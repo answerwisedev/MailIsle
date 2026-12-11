@@ -145,3 +145,35 @@ CREATE TABLE IF NOT EXISTS mobile_push_event (
     completed BOOLEAN NOT NULL DEFAULT FALSE,
     FOREIGN KEY (device_id) REFERENCES mobile_push_device(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS scheduled_send (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    request_id VARCHAR(36) NOT NULL UNIQUE,
+    send_at BIGINT NOT NULL,
+    payload_json MEDIUMTEXT NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    last_error VARCHAR(500),
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    FOREIGN KEY (account_id) REFERENCES mail_account(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_send_attachment (
+    scheduled_id VARCHAR(36) NOT NULL,
+    position_index INTEGER NOT NULL,
+    file_name VARCHAR(200) NOT NULL,
+    file_content MEDIUMBLOB NOT NULL,
+    PRIMARY KEY (scheduled_id, position_index),
+    FOREIGN KEY (scheduled_id) REFERENCES scheduled_send(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS conversation_preference (
+    owner_id VARCHAR(36) NOT NULL,
+    conversation_id VARCHAR(64) NOT NULL,
+    snoozed_until BIGINT,
+    muted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (owner_id, conversation_id)
+);

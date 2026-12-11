@@ -109,6 +109,9 @@ Future<void> showCompose(
   bool replyAll = false,
   MailDetail? forward,
   DraftSummary? draft,
+  String? initialTo,
+  String? initialSubject,
+  String? initialBody,
 }) async {
   final state = context.read<AppState>();
   if (state.accounts.isEmpty) {
@@ -123,6 +126,9 @@ Future<void> showCompose(
       replyAll: replyAll,
       forward: forward,
       draft: draft,
+      initialTo: initialTo,
+      initialSubject: initialSubject,
+      initialBody: initialBody,
     ),
   );
 }
@@ -134,11 +140,15 @@ class ComposeDialog extends StatefulWidget {
     this.replyAll = false,
     this.forward,
     this.draft,
+    this.initialTo,
+    this.initialSubject,
+    this.initialBody,
   });
   final MailDetail? reply;
   final bool replyAll;
   final MailDetail? forward;
   final DraftSummary? draft;
+  final String? initialTo, initialSubject, initialBody;
   @override
   State<ComposeDialog> createState() => _ComposeDialogState();
 }
@@ -163,7 +173,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
       _restoring = false,
       _pickingAttachments = false,
       _loadingForwardAttachments = false,
-      _showBcc = false;
+      _showBcc = false,
+      _richHtml = false;
   int _undoSecondsLeft = 0;
   String? _activeRecipientField;
   List<ContactSuggestion> _contactSuggestions = const [];
@@ -228,6 +239,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
     } else if (forward != null) {
       _subject.text = normalizeForwardSubject(forward.summary.subject);
       _body.text = composeBodyWithSignature(sig, buildForwardBody(forward));
+    } else if (widget.initialTo != null ||
+        widget.initialSubject != null ||
+        widget.initialBody != null) {
+      if (widget.initialTo != null) _to.text = widget.initialTo!;
+      if (widget.initialSubject != null) _subject.text = widget.initialSubject!;
+      if (widget.initialBody != null) {
+        _body.text = composeBodyWithSignature(sig, '\n\n${widget.initialBody!}');
+      }
     } else if (sig.isNotEmpty) {
       _body.text = composeBodyWithSignature(sig);
       _defaultSignatureOnly = _body.text.trim();
@@ -692,6 +711,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
       'bcc': _addresses(_bcc.text),
       'subject': _subject.text,
       'bodyText': _body.text,
+      if (_richHtml && _body.text.trim().isNotEmpty)
+        'bodyHtml': simpleMarkdownToHtml(_body.text),
       if (_inReplyTo != null &&
           RegExp(r'^<[^\s<>]+@[^\s<>]+>$').hasMatch(_inReplyTo!))
         'inReplyTo': _inReplyTo,
@@ -733,6 +754,86 @@ class _ComposeDialogState extends State<ComposeDialog> {
         } catch (_) {}
       }
       if (mounted) setState(() {});
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _scheduleSend() async {
+    if (_busy ||
+        _restoring ||
+        _pickingAttachments ||
+        _undoSecondsLeft > 0 ||
+        _status != null ||
+        !_form.currentState!.validate()) {
+      return;
+    }
+    final now = DateTime.now();
+    var tonight = DateTime(now.year, now.month, now.day, 18);
+    if (tonight.isBefore(now.add(const Duration(minutes: 2)))) {
+      tonight = tonight.add(const Duration(days: 1));
+    }
+    final tomorrowMorning = DateTime(now.year, now.month, now.day + 1, 9);
+    final sendAt = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('定时发送'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+            ),
+            child: const Text('1 小时后'),
+          ),
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(dialogContext, tonight.millisecondsSinceEpoch),
+            child: const Text('今晚 18:00'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              tomorrowMorning.millisecondsSinceEpoch,
+            ),
+            child: const Text('明早 09:00'),
+          ),
+        ],
+      ),
+    );
+    if (sendAt == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final message = <String, dynamic>{
+        'requestId': _requestId,
+        'accountId': _accountId,
+        'from': _from,
+        'to': _addresses(_to.text),
+        'cc': _addresses(_cc.text),
+        'bcc': _addresses(_bcc.text),
+        'subject': _subject.text,
+        'bodyText': _body.text,
+        if (_richHtml && _body.text.trim().isNotEmpty)
+          'bodyHtml': simpleMarkdownToHtml(_body.text),
+        if (_inReplyTo != null &&
+            RegExp(r'^<[^\s<>]+@[^\s<>]+>$').hasMatch(_inReplyTo!))
+          'inReplyTo': _inReplyTo,
+      };
+      await _state.scheduleSend(message, sendAt, _attachments);
+      await _draftSync.sent();
+      if (!mounted) return;
+      final when = DateTime.fromMillisecondsSinceEpoch(
+        sendAt,
+      ).toLocal().toString().substring(0, 16);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已设定定时发送（$when）')));
+      Navigator.pop(context);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -964,18 +1065,39 @@ class _ComposeDialogState extends State<ComposeDialog> {
                             alignLabelWithHint: true,
                           ),
                         ),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed:
-                                locked ||
-                                    _attachments.length >= maxSendAttachments
-                                ? null
-                                : _addAttachments,
-                            icon: const Icon(Icons.attach_file),
-                            label: const Text('添加附件'),
-                          ),
+                        Row(
+                          children: [
+                            TextButton.icon(
+                              onPressed:
+                                  locked ||
+                                      _attachments.length >= maxSendAttachments
+                                  ? null
+                                  : _addAttachments,
+                              icon: const Icon(Icons.attach_file),
+                              label: const Text('添加附件'),
+                            ),
+                            const Spacer(),
+                            FilterChip(
+                              label: const Text(
+                                '富文本排版',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              selected: _richHtml,
+                              onSelected: locked
+                                  ? null
+                                  : (v) => setState(() => _richHtml = v),
+                            ),
+                          ],
                         ),
+                        if (_richHtml)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              '支持 **粗体**、*斜体*、- 列表、> 引用、[文字](https://...)，发送时自动附带安全 HTML 版本。',
+                              style: TextStyle(fontSize: 11, color: muted),
+                            ),
+                          ),
                         if (_loadingForwardAttachments)
                           const Padding(
                             padding: EdgeInsets.only(bottom: 6),
@@ -1115,12 +1237,18 @@ class _ComposeDialogState extends State<ComposeDialog> {
                         icon: const Icon(Icons.sync),
                         label: const Text('查询发送状态'),
                       )
-                    else
+                    else ...[
+                      OutlinedButton.icon(
+                        onPressed: waiting ? null : _scheduleSend,
+                        icon: const Icon(Icons.schedule_send_outlined, size: 18),
+                        label: const Text('定时发送'),
+                      ),
                       FilledButton.icon(
                         onPressed: waiting ? null : _send,
                         icon: const Icon(Icons.send_outlined),
                         label: const Text('发送邮件'),
                       ),
+                    ],
                   ],
                 ),
               ),

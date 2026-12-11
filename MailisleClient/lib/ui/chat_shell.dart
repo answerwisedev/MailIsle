@@ -413,12 +413,25 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
         candidates = entry.value;
       }
     }
+    final now = DateTime.now().millisecondsSinceEpoch;
     final matches = candidates.where((conversation) {
       if ((accountId != null && !conversation.includesAccount(accountId)) ||
-          (_unreadOnly && conversation.unreadCount <= 0) ||
-          (_categoryFilter != null &&
-              conversation.category != _categoryFilter)) {
+          (_unreadOnly && conversation.unreadCount <= 0)) {
         return false;
+      }
+      final isSnoozed =
+          conversation.snoozedUntil != null && conversation.snoozedUntil! > now;
+      final isMuted = conversation.muted;
+      if (_categoryFilter == 'SNOOZED') {
+        if (!isSnoozed) return false;
+      } else if (_categoryFilter == 'MUTED') {
+        if (!isMuted) return false;
+      } else {
+        if (isSnoozed || isMuted) return false;
+        if (_categoryFilter != null &&
+            conversation.category != _categoryFilter) {
+          return false;
+        }
       }
       if (keyword.isEmpty) return true;
       final text = _searchIndex[conversation] ??=
@@ -655,27 +668,32 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-            child: Row(
-              children: [
-                for (final item in const [
-                  (label: '人际对话', value: 'PEOPLE'),
-                  (label: '系统通知', value: 'NOTIFICATIONS'),
-                ]) ...[
-                  ChoiceChip(
-                    label: Text(
-                      item.label,
-                      style: const TextStyle(fontSize: 11),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final item in const [
+                    (label: '人际对话', value: 'PEOPLE'),
+                    (label: '系统通知', value: 'NOTIFICATIONS'),
+                    (label: '稍后处理', value: 'SNOOZED'),
+                    (label: '已静音', value: 'MUTED'),
+                  ]) ...[
+                    ChoiceChip(
+                      label: Text(
+                        item.label,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      selected: _categoryFilter == item.value,
+                      onSelected: (selected) => setState(
+                        () => _categoryFilter = selected ? item.value : null,
+                      ),
                     ),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    selected: _categoryFilter == item.value,
-                    onSelected: (selected) => setState(
-                      () => _categoryFilter = selected ? item.value : null,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
+                    const SizedBox(width: 6),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           Selector<AppState, bool>(

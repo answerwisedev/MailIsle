@@ -27,6 +27,8 @@ class _MailShellState extends State<MailShell> {
   bool _attachmentsOnly = false;
   bool _selecting = false;
   bool _batchBusy = false;
+  bool _fullTextSearching = false;
+  List<MailSummary>? _fullTextResults;
   final _selectedIds = <String>{};
   @override
   void dispose() {
@@ -227,6 +229,21 @@ class _MailShellState extends State<MailShell> {
                         },
                       ),
                     ),
+              if (state.selectedAccountId != null)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 32, right: 8),
+                  leading: const Icon(
+                    Icons.create_new_folder_outlined,
+                    size: 17,
+                    color: accent,
+                  ),
+                  title: const Text(
+                    '新建文件夹',
+                    style: TextStyle(fontSize: 12, color: accent),
+                  ),
+                  onTap: () => _createFolder(state, state.selectedAccountId!),
+                ),
               ListTile(
                 leading: const Icon(
                   Icons.add_circle_outline,
@@ -334,6 +351,65 @@ class _MailShellState extends State<MailShell> {
       ),
     ),
   );
+  Future<void> _createFolder(AppState state, String accountId) async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('新建文件夹'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入文件夹名称'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    try {
+      await state.createFolder(accountId, name);
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('已新建文件夹「$name」')));
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _runFullTextSearch(AppState state) async {
+    final q = _search.text.trim();
+    if (q.isEmpty) {
+      setState(() => _fullTextResults = null);
+      return;
+    }
+    setState(() => _fullTextSearching = true);
+    try {
+      final results = await state.searchLocalMessages(
+        query: q,
+        accountId: state.selectedAccountId,
+        hasAttachment: _attachmentsOnly,
+        unreadOnly: _unreadOnly,
+      );
+      if (mounted) setState(() => _fullTextResults = results);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _fullTextSearching = false);
+    }
+  }
+
   void _toggleSelection(String id) {
     setState(() {
       if (!_selectedIds.add(id)) {
@@ -424,7 +500,7 @@ class _MailShellState extends State<MailShell> {
   }
 
   Widget _list(AppState state, bool wide) {
-    final matchingText = state.visibleMessages;
+    final matchingText = _fullTextResults ?? state.visibleMessages;
     final filteringStatus = _unreadOnly || _starredOnly || _attachmentsOnly;
     final messages = filteringStatus
         ? matchingText
@@ -435,7 +511,10 @@ class _MailShellState extends State<MailShell> {
               })
               .toList(growable: false)
         : matchingText;
-    final filtering = filteringStatus || state.filter.trim().isNotEmpty;
+    final filtering =
+        filteringStatus ||
+        _fullTextResults != null ||
+        state.filter.trim().isNotEmpty;
     return Column(
       children: [
         if (_selecting)
@@ -628,8 +707,8 @@ class _MailShellState extends State<MailShell> {
                           ? '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}'
                           : '${date.month}/${date.day}';
                       final selected = _selectedIds.contains(m.id);
-                      return Material(
-                        key: ValueKey(m.id),
+                      final rowWidget = Material(
+                        key: _selecting ? ValueKey(m.id) : null,
                         color: selected || state.selectedMessageId == m.id
                             ? const Color(0xFFEDF3E9)
                             : Colors.white,
@@ -746,6 +825,81 @@ class _MailShellState extends State<MailShell> {
                             ),
                           ),
                         ),
+                      );
+                      if (_selecting) return rowWidget;
+                      return Dismissible(
+                        key: ValueKey(m.id),
+                        background: Container(
+                          color: const Color(0xFFE8F3EA),
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.mark_email_read_outlined,
+                                color: accent,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                m.unread ? '标为已读' : '标为未读',
+                                style: const TextStyle(
+                                  color: accent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        secondaryBackground: Container(
+                          color: const Color(0xFFF6EFE6),
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              Text(
+                                '归档',
+                                style: TextStyle(
+                                  color: Color(0xFF805638),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              SizedBox(width: 8),
+                              Icon(
+                                Icons.archive_outlined,
+                                color: Color(0xFF805638),
+                              ),
+                            ],
+                          ),
+                        ),
+                        confirmDismiss: (direction) async {
+                          try {
+                            if (direction == DismissDirection.startToEnd) {
+                              await state.markSeen(m, m.unread);
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      m.unread ? '已标为已读' : '已标为未读',
+                                    ),
+                                  ),
+                                );
+                              }
+                              return false;
+                            }
+                            await state.archiveMessage(m);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('已归档')),
+                              );
+                            }
+                            return false;
+                          } catch (e) {
+                            if (context.mounted) showError(context, e);
+                            return false;
+                          }
+                        },
+                        child: rowWidget,
                       );
                     },
                   ),
@@ -936,6 +1090,7 @@ class _MailShellState extends State<MailShell> {
       _unreadOnly = false;
       _starredOnly = false;
       _attachmentsOnly = false;
+      _fullTextResults = null;
       _search.clear();
     });
     state.setFilter('');
@@ -948,19 +1103,46 @@ class _MailShellState extends State<MailShell> {
       children: [
         TextField(
           controller: _search,
-          onChanged: state.setFilter,
+          onChanged: (value) {
+            if (_fullTextResults != null && value.trim().isEmpty) {
+              setState(() => _fullTextResults = null);
+            }
+            state.setFilter(value);
+          },
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _runFullTextSearch(state),
           decoration: InputDecoration(
-            hintText: '筛选当前邮件',
+            hintText: '筛选当前邮件，回车全文搜索',
             prefixIcon: const Icon(Icons.search, size: 20),
             suffixIcon: _search.text.isEmpty
                 ? null
-                : IconButton(
-                    tooltip: '清空邮件筛选文字',
-                    onPressed: () {
-                      _search.clear();
-                      state.setFilter('');
-                    },
-                    icon: const Icon(Icons.close, size: 18),
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: '全文搜索已缓存邮件',
+                        onPressed: _fullTextSearching
+                            ? null
+                            : () => _runFullTextSearch(state),
+                        icon: _fullTextSearching
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.manage_search, size: 19),
+                      ),
+                      IconButton(
+                        tooltip: '清空邮件筛选文字',
+                        onPressed: () {
+                          setState(() => _fullTextResults = null);
+                          _search.clear();
+                          state.setFilter('');
+                        },
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                    ],
                   ),
             isDense: true,
           ),

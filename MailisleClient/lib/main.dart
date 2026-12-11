@@ -16,6 +16,7 @@ void main() {
 }
 
 final _appTheme = mailTheme();
+final _darkAppTheme = darkMailTheme();
 const _startingScreen = Scaffold(
   body: Center(child: CircularProgressIndicator()),
 );
@@ -58,14 +59,19 @@ class MailIsleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
     value: state,
-    child: Selector<AppState, ({bool starting, bool authenticated})>(
-      selector: (_, state) =>
-          (starting: state.starting, authenticated: state.authenticated),
+    child: Selector<AppState, ({bool starting, bool authenticated, ThemeMode themeMode})>(
+      selector: (_, state) => (
+        starting: state.starting,
+        authenticated: state.authenticated,
+        themeMode: state.themeMode,
+      ),
       builder: (context, session, _) => MaterialApp(
         key: ValueKey(session.authenticated),
         title: '信屿 · MailIsle',
         debugShowCheckedModeBanner: false,
         theme: _appTheme,
+        darkTheme: _darkAppTheme,
+        themeMode: session.themeMode,
         home: session.starting
             ? _startingScreen
             : session.authenticated

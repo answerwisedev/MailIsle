@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import 'api_client.dart';
+import 'draft_attachment.dart';
 import 'mail_media.dart';
 import 'models.dart';
 import 'storage/client_storage.dart';
@@ -72,7 +74,9 @@ class AppState extends ChangeNotifier {
       username = '',
       ownerId = '',
       filter = '',
-      folder = 'INBOX';
+      folder = 'INBOX',
+      localeCode = 'zh';
+  ThemeMode themeMode = ThemeMode.system;
   String? error, selectedAccountId, selectedMessageId;
   List<MailAccount> accounts = [];
   int _accountMutationRevision = 0;
@@ -321,7 +325,17 @@ class AppState extends ChangeNotifier {
       final session = await Future.wait([
         storage.token(serverUrl),
         storage.preference('owner:$serverUrl'),
+        storage.preference('ui_theme'),
+        storage.preference('ui_locale'),
       ]);
+      themeMode = switch (session[2]) {
+        'dark' => ThemeMode.dark,
+        'light' => ThemeMode.light,
+        _ => ThemeMode.system,
+      };
+      if (session[3] == 'en' || session[3] == 'zh') {
+        localeCode = session[3]!;
+      }
       api.token = session[0];
       final savedOwner = session[1];
       if (api.token != null && savedOwner != null) {
@@ -1325,6 +1339,131 @@ class AppState extends ChangeNotifier {
       }
     }
     return target.signature.trim();
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    themeMode = mode;
+    notifyListeners();
+    final key = switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+    await storage.setPreference('ui_theme', key);
+  }
+
+  Future<void> setLocaleCode(String code) async {
+    localeCode = code == 'en' ? 'en' : 'zh';
+    notifyListeners();
+    await storage.setPreference('ui_locale', localeCode);
+  }
+
+  Future<void> snoozeConversation(String conversationId, int? until) async {
+    await api.request(
+      'PATCH',
+      '/conversations/${Uri.encodeComponent(conversationId)}/snooze',
+      body: {'until': until},
+    );
+    await loadConversations();
+  }
+
+  Future<void> muteConversation(String conversationId, bool muted) async {
+    await api.request(
+      'PATCH',
+      '/conversations/${Uri.encodeComponent(conversationId)}/mute',
+      body: {'muted': muted},
+    );
+    await loadConversations();
+  }
+
+  Future<List<ScheduledSendView>> listScheduledSends() async {
+    final data = await api.request('GET', '/scheduled-sends');
+    return (data as List)
+        .map((item) => ScheduledSendView.fromJson(item as Json))
+        .toList();
+  }
+
+  Future<ScheduledSendView> scheduleSend(
+    Json message,
+    int sendAt,
+    List<DraftAttachment> attachments,
+  ) async {
+    final data = await api.uploadDraftFiles(
+      'POST',
+      '/scheduled-sends',
+      {'message': message, 'sendAt': sendAt},
+      attachments,
+    );
+    return ScheduledSendView.fromJson(data);
+  }
+
+  Future<void> cancelScheduledSend(String id) async {
+    await api.request('DELETE', '/scheduled-sends/${Uri.encodeComponent(id)}');
+  }
+
+  Future<Json> createFolder(String accountId, String name) async {
+    final data = await api.request(
+      'POST',
+      '/accounts/${Uri.encodeComponent(accountId)}/folders',
+      body: {'name': name},
+    );
+    final created = data as Json;
+    if (selectedAccountId == accountId) {
+      folders = [...folders, created];
+      notifyListeners();
+    }
+    final target = account(accountId);
+    if (target != null) _folderSnapshots[target] = null;
+    return created;
+  }
+
+  Future<void> deleteFolder(String accountId, String path) async {
+    await api.request(
+      'DELETE',
+      '/accounts/${Uri.encodeComponent(accountId)}/folders',
+      query: {'path': path},
+    );
+    if (selectedAccountId == accountId) {
+      folders = folders.where((f) => f['path'] != path).toList();
+      if (folder == path) {
+        unawaited(selectMailbox(accountId, 'INBOX'));
+      } else {
+        notifyListeners();
+      }
+    }
+    final target = account(accountId);
+    if (target != null) _folderSnapshots[target] = null;
+  }
+
+  Future<List<MailSummary>> searchLocalMessages({
+    required String query,
+    String? accountId,
+    bool hasAttachment = false,
+    bool unreadOnly = false,
+    int limit = 50,
+  }) async {
+    final data = await api.request(
+      'GET',
+      '/messages/search',
+      query: {
+        'q': query,
+        'limit': '$limit',
+        if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
+        if (hasAttachment) 'hasAttachment': 'true',
+        if (unreadOnly) 'unreadOnly': 'true',
+      },
+    );
+    return (data as List)
+        .map((item) => MailSummary.fromJson(item as Json))
+        .toList();
+  }
+
+  Future<UnsubscribeResult> unsubscribeMessage(String messageId) async {
+    final data = await api.request(
+      'POST',
+      '/messages/${Uri.encodeComponent(messageId)}/unsubscribe',
+    );
+    return UnsubscribeResult.fromJson(data as Json);
   }
 
   Future<List<ContactSuggestion>> searchContacts({

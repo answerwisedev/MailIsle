@@ -12,7 +12,12 @@ const mail = useMailStore()
 const filterUnread = ref(false)
 const filterStarred = ref(false)
 const filterAttachments = ref(false)
+const threadMode = ref(false)
+const expandedThreads = ref<Record<string, boolean>>({})
 const quickSearch = ref('')
+const fullTextMode = ref(false)
+const fullTextSearching = ref(false)
+const fullTextResults = ref<MessageSummary[]>([])
 const selectedIds = ref<string[]>([])
 const batchBusy = ref(false)
 const showBatchMoveMenu = ref(false)
@@ -22,9 +27,66 @@ const currentFolders = computed(() => {
   return mail.foldersByAccount[mail.selectedMailAccountId] || []
 })
 
+const activeFolderObj = computed(() =>
+  currentFolders.value.find(f => f.path === mail.selectedFolder) || null
+)
+
+async function handleCreateFolder() {
+  if (!mail.selectedMailAccountId) return
+  const name = window.prompt('请输入新建文件夹名称：')
+  if (!name || !name.trim()) return
+  try {
+    await mail.createAccountFolder(mail.selectedMailAccountId, name.trim())
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '新建文件夹失败', 'error')
+  }
+}
+
+async function handleDeleteFolder() {
+  if (!mail.selectedMailAccountId || !activeFolderObj.value) return
+  if (activeFolderObj.value.role) {
+    mail.showToast('系统文件夹不允许删除', 'info')
+    return
+  }
+  if (!window.confirm(`确认删除自定义文件夹「${activeFolderObj.value.name}」？`)) return
+  try {
+    await mail.deleteAccountFolder(mail.selectedMailAccountId, activeFolderObj.value.path)
+    await mail.loadMailList(mail.selectedMailAccountId, 'INBOX')
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '删除文件夹失败', 'error')
+  }
+}
+
+async function runLocalFullTextSearch() {
+  const q = quickSearch.value.trim()
+  if (!q) {
+    fullTextMode.value = false
+    fullTextResults.value = []
+    return
+  }
+  fullTextMode.value = true
+  fullTextSearching.value = true
+  try {
+    fullTextResults.value = await mail.searchLocalMessages({
+      q,
+      accountId: mail.selectedMailAccountId,
+      hasAttachment: filterAttachments.value,
+      unreadOnly: filterUnread.value
+    })
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '全文搜索失败', 'error')
+  } finally {
+    fullTextSearching.value = false
+  }
+}
+
+const sourceMessages = computed(() =>
+  fullTextMode.value ? fullTextResults.value : mail.mailMessages
+)
+
 const filteredMessages = computed(() => {
-  const q = quickSearch.value.trim().toLowerCase()
-  return mail.mailMessages.filter((msg) => {
+  const q = fullTextMode.value ? '' : quickSearch.value.trim().toLowerCase()
+  return sourceMessages.value.filter((msg) => {
     if (filterUnread.value && !msg.unread) return false
     if (filterStarred.value && !msg.starred) return false
     if (filterAttachments.value && !(msg.attachmentNames && msg.attachmentNames.length > 0)) return false
@@ -40,6 +102,31 @@ const filteredMessages = computed(() => {
       .toLowerCase()
     return haystack.includes(q)
   })
+})
+
+function normalizeThreadKey(msg: MessageSummary): string {
+  const cleaned = (msg.subject || '')
+    .trim()
+    .replace(/^((re|fwd?|fw|回复|转发)\s*[:：]\s*)+/gi, '')
+    .trim()
+    .toLowerCase()
+  return `${msg.accountId}|${cleaned || msg.id}`
+}
+
+const threadedGroups = computed(() => {
+  const map = new Map<string, MessageSummary[]>()
+  for (const msg of filteredMessages.value) {
+    const key = normalizeThreadKey(msg)
+    const bucket = map.get(key)
+    if (bucket) bucket.push(msg)
+    else map.set(key, [msg])
+  }
+  return Array.from(map.entries()).map(([key, items]) => ({
+    key,
+    latest: items[0],
+    items,
+    unreadCount: items.filter(i => i.unread).length
+  }))
 })
 
 const selectedSet = computed(() => new Set(selectedIds.value))
@@ -135,6 +222,25 @@ onMounted(() => {
       </select>
 
       <button
+        v-if="mail.selectedMailAccountId"
+        type="button"
+        class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
+        title="新建服务器文件夹"
+        @click="handleCreateFolder"
+      >
+        + 文件夹
+      </button>
+      <button
+        v-if="mail.selectedMailAccountId && activeFolderObj && !activeFolderObj.role"
+        type="button"
+        class="rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+        title="删除当前自定义文件夹"
+        @click="handleDeleteFolder"
+      >
+        删文件夹
+      </button>
+
+      <button
         type="button"
         class="rounded-lg border px-2.5 py-1.5 font-medium"
         :class="filterUnread ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
@@ -161,12 +267,40 @@ onMounted(() => {
         含附件
       </button>
 
+      <button
+        type="button"
+        class="rounded-lg border px-2.5 py-1.5 font-medium"
+        :class="threadMode ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+        @click="threadMode = !threadMode"
+      >
+        按主题聚合
+      </button>
+
       <input
         v-model="quickSearch"
         type="search"
-        placeholder="筛选当前列表（主题/发件人/收件人）"
+        placeholder="筛选或回车全文搜索（支持 from: / has:attachment / is:unread）"
         class="min-w-[12rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+        @keyup.enter="runLocalFullTextSearch"
       >
+
+      <button
+        v-if="quickSearch.trim()"
+        type="button"
+        class="rounded-lg border border-[#145a46] bg-white px-2.5 py-1.5 font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
+        :disabled="fullTextSearching"
+        @click="runLocalFullTextSearch"
+      >
+        {{ fullTextSearching ? '搜索中…' : '全文搜' }}
+      </button>
+      <button
+        v-if="fullTextMode"
+        type="button"
+        class="rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 text-[#52635c]"
+        @click="fullTextMode = false; fullTextResults = []"
+      >
+        返回列表
+      </button>
 
       <button
         type="button"
@@ -283,8 +417,61 @@ onMounted(() => {
         当前文件夹下没有符合筛选条件的邮件。
       </div>
 
+      <template v-else-if="threadMode">
+        <div v-for="group in threadedGroups" :key="group.key" class="divide-y divide-[#edf2ee]">
+          <div class="flex items-start gap-2.5 px-4 py-3 transition hover:bg-[#f6f8f2]">
+            <input
+              type="checkbox"
+              class="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[#145a46]"
+              :checked="selectedSet.has(group.latest.id)"
+              @change="toggleSelect(group.latest.id)"
+            >
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
+              @click="group.items.length > 1 ? (expandedThreads[group.key] = !expandedThreads[group.key]) : emit('openMessage', group.latest)"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span v-if="group.unreadCount > 0" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" />
+                  <span class="truncate text-sm text-[#142e2a]" :class="group.unreadCount > 0 ? 'font-bold' : 'font-medium'">
+                    {{ group.latest.subject || '(无主题)' }}
+                  </span>
+                  <span
+                    v-if="group.items.length > 1"
+                    class="rounded-full bg-[#e8f3ea] px-1.5 py-0.5 text-[10px] font-bold text-[#145a46]"
+                  >
+                    {{ group.items.length }} 封 {{ expandedThreads[group.key] ? '▴' : '▾' }}
+                  </span>
+                </div>
+                <div class="mt-0.5 truncate text-xs text-[#52635c]">
+                  {{ formatAddress(group.latest.from) }} · {{ group.latest.accountName }}
+                </div>
+              </div>
+              <div class="shrink-0 text-xs text-[#52635c]">
+                {{ formatMailTime(group.latest.receivedAt) }}
+              </div>
+            </button>
+          </div>
+          <div v-if="group.items.length > 1 && expandedThreads[group.key]" class="bg-[#f6f8f2] pl-10">
+            <button
+              v-for="sub in group.items"
+              :key="sub.id"
+              type="button"
+              class="flex w-full items-center justify-between gap-3 border-t border-[#e6ede7] px-4 py-2 text-left text-xs hover:bg-white"
+              @click="emit('openMessage', sub)"
+            >
+              <span class="truncate text-[#142e2a]" :class="sub.unread ? 'font-bold' : ''">
+                {{ formatAddress(sub.from) }} — {{ sub.subject || '(无主题)' }}
+              </span>
+              <span class="shrink-0 text-[11px] text-[#52635c]">{{ formatMailTime(sub.receivedAt) }}</span>
+            </button>
+          </div>
+        </div>
+      </template>
+
       <div
-        v-for="msg in filteredMessages"
+        v-for="msg in (threadMode ? [] : filteredMessages)"
         :key="msg.id"
         class="flex items-start gap-2.5 px-4 py-3 transition hover:bg-[#f6f8f2]"
         :class="selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : ''"

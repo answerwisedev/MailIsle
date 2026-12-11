@@ -347,7 +347,14 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
     }
     override fun detail(account: StoredAccount, locator: MessageLocator): MessageDetail {
         val session = Session(account)
-        val (email,boxes) = session.emailWithBoxes(remote(locator),jmapHeaders + listOf("textBody","htmlBody","bodyStructure","bodyValues"))
+        val (email,boxes) = session.emailWithBoxes(
+            remote(locator),
+            jmapHeaders + listOf(
+                "textBody","htmlBody","bodyStructure","bodyValues",
+                "header:List-Unsubscribe:asText","header:List-Unsubscribe-Post:asText",
+                "header:Authentication-Results:asText",
+            ),
+        )
         if (email.path("size").asLong() > 32*1024*1024) throw ApiException(413,"邮件超过在线解析大小限制")
         fun text(body: String, max: Int) = email.path(body).map { email.path("bodyValues").path(it.path("partId").asText("")) }
             .onEach { if (it.path("isTruncated").asBoolean()) throw ApiException(413,"邮件正文过长，请使用原邮箱查看完整内容") }
@@ -356,9 +363,33 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         val attachments = parts(email).map { AttachmentView(it.path("partId").asText(""),it.path("name").asText("").ifBlank { "附件" },
             it.path("type").asText(""),it.path("size").asLong().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
             it.path("cid").asText("").takeIf { v -> v.isNotBlank() }?.removeSurrounding("<",">"),it.path("disposition").asText("") != "attachment") }
+        val unsub = MailMetadataParser.parseUnsubscribe(
+            email.path("header:List-Unsubscribe:asText").asText("").takeIf { it.isNotBlank() },
+            email.path("header:List-Unsubscribe-Post:asText").asText("").takeIf { it.isNotBlank() },
+        )
+        val authStatus = MailMetadataParser.parseAuthResults(
+            listOfNotNull(email.path("header:Authentication-Results:asText").asText("").takeIf { it.isNotBlank() }),
+        )
+        val invite = run {
+            val icsPart = parts(email).firstOrNull {
+                it.path("type").asText("").startsWith("text/calendar", true) ||
+                    it.path("name").asText("").lowercase().endsWith(".ics")
+            }
+            if (icsPart != null && icsPart.path("size").asLong() in 1..200_000) {
+                runCatching {
+                    val bytes = session.download(
+                        icsPart.path("blobId").asText(""),
+                        icsPart.path("name").asText("invite.ics"),
+                        icsPart.path("type").asText("text/calendar"),
+                    )
+                    MailMetadataParser.parseCalendarInvite(bytes.toString(Charsets.UTF_8))
+                }.getOrNull()
+            } else null
+        }
         return MessageDetail(summary(session,email,boxes()),addresses(email.path("to")),addresses(email.path("cc")),
             text("textBody",200_000).ifBlank { html?.let { Jsoup.parse(it).wholeText() }.orEmpty() },html,attachments,
-            messageId(email.path("messageId")),MAIL_CONTENT_VERSION)
+            messageId(email.path("messageId")),MAIL_CONTENT_VERSION,
+            unsubscribe=unsub,calendarInvite=invite,authStatus=authStatus)
     }
     override fun attachment(account: StoredAccount, locator: MessageLocator, part: String): AttachmentDownload {
         val session = Session(account); val email = session.email(remote(locator),listOf("bodyStructure"))
@@ -410,6 +441,30 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         if (email.path("mailboxIds").path(target).asBoolean()) throw ApiException(409,"邮件已在该文件夹中")
         session.update(id,mapOf("mailboxIds" to mapOf(target to true)))
     }
+    override fun createFolder(account: StoredAccount, name: String): FolderView {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean.length > 128) throw ApiException(400, "文件夹名称无效")
+        val session = Session(account)
+        val created = session.call("Mailbox/set", mapOf("create" to mapOf("f1" to mapOf("name" to clean))))
+            .path("created").path("f1")
+        val id = created.path("id").asText("")
+        if (id.isBlank()) throw ApiException(422, "JMAP 服务未能创建文件夹")
+        return FolderView(id, clean, false, null)
+    }
+    override fun deleteFolder(account: StoredAccount, path: String) {
+        val session = Session(account)
+        val box = session.boxes().firstOrNull { it.path("id").asText("") == path || it.path("name").asText("") == path }
+            ?: throw ApiException(404, "文件夹不存在")
+        val role = box.path("role").asText("").lowercase()
+        if (role in setOf("inbox", "sent", "drafts", "trash", "junk", "archive")) {
+            throw ApiException(409, "系统文件夹不允许删除")
+        }
+        val id = box.path("id").asText("")
+        val res = session.call("Mailbox/set", mapOf("destroy" to listOf(id)))
+        if (!res.path("destroyed").any { it.asText("") == id }) {
+            throw ApiException(422, "JMAP 服务拒绝删除该文件夹")
+        }
+    }
     override fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) {
         val session = Session(account)
         val trash = session.role(session.boxes(),"trash").path("id").asText("")
@@ -421,10 +476,16 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         val identity = session.call("Identity/get").path("list").firstOrNull { it.path("email").asText("").equals(input.from,true) }
             ?: throw ApiException(422,"JMAP 服务未授权该发信身份")
         val messageId = "${input.requestId}@${input.from.substringAfterLast('@')}"
+        val safeBodyHtml = input.bodyHtml?.takeIf { it.isNotBlank() }?.let(::mailHtml)
+        val bodyValues = mutableMapOf<String, Any>("text" to mapOf("value" to input.bodyText))
         val body = mutableMapOf<String,Any?>("mailboxIds" to mapOf(draft to true),"keywords" to mapOf("\$draft" to true),
             "messageId" to listOf(messageId),"from" to listOf(mapOf("email" to input.from,"name" to identity.path("name").asText(""))),
             "subject" to input.subject,"textBody" to listOf(mapOf("partId" to "text","type" to "text/plain")),
-            "bodyValues" to mapOf("text" to mapOf("value" to input.bodyText)),"header:X-MailIsle-Request-ID:asText" to input.requestId)
+            "bodyValues" to bodyValues,"header:X-MailIsle-Request-ID:asText" to input.requestId)
+        if (safeBodyHtml != null) {
+            body["htmlBody"] = listOf(mapOf("partId" to "html", "type" to "text/html"))
+            bodyValues["html"] = mapOf("value" to safeBodyHtml)
+        }
         mapOf("to" to input.to,"cc" to input.cc,"bcc" to input.bcc).filterValues { it.isNotEmpty() }
             .forEach { (name,values) -> body[name] = values.map { mapOf("email" to it) } }
         input.inReplyTo?.let { body["inReplyTo"] = listOf(it.removeSurrounding("<",">")) }

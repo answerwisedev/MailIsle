@@ -295,6 +295,36 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             FolderView(f.fullName, f.name, isTrash, role)
         }
     }
+    override fun createFolder(account: StoredAccount, name: String): FolderView = withStore(account) { store ->
+        val clean = name.trim()
+        if (clean.isEmpty() || clean.length > 128 || clean.contains('\r') || clean.contains('\n')) {
+            throw ApiException(400, "文件夹名称无效")
+        }
+        val target = store.defaultFolder.getFolder(clean)
+        if (target.exists()) throw ApiException(409, "同名文件夹已存在")
+        if (!target.create(Folder.HOLDS_MESSAGES)) {
+            throw ApiException(422, "邮件服务器未能创建文件夹，请检查名称和权限")
+        }
+        FolderView(target.fullName, target.name, false, null)
+    }
+    override fun deleteFolder(account: StoredAccount, path: String) = withStore(account) { store ->
+        val clean = path.trim()
+        if (clean.isEmpty() || clean.equals("INBOX", true)) {
+            throw ApiException(400, "系统收件箱不允许删除")
+        }
+        val all = selectableFolders(store)
+        val folder = all.firstOrNull { it.fullName == clean } ?: throw ApiException(404, "文件夹不存在")
+        val trash = trashDestination(all)
+        val archive = archiveDestination(all)
+        val spam = spamDestination(all)
+        if (folder.fullName == trash?.fullName || folder.fullName == archive?.fullName ||
+            folder.fullName == spam?.fullName || sentFolder(folder) || draftsFolder(folder)) {
+            throw ApiException(409, "系统文件夹不允许删除")
+        }
+        if (!folder.delete(false)) {
+            throw ApiException(422, "无法删除该文件夹（可能包含子文件夹或服务器禁止删除）")
+        }
+    }
     override fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary> = withFolder(account,folder,readFlags=true,retryRead=true) { f,flags ->
         readSummaries(account,f,limit,flags=flags)
     }
@@ -758,16 +788,34 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
     }
     override fun detail(account: StoredAccount, locator: MessageLocator): MessageDetail = withFolder(account,locator.folder,readFlags=true,retryRead=true) { folder,flags ->
         val message = find(folder,locator)
-        folder.fetch(arrayOf(message),summaryProfile().apply { add(FetchProfile.Item.CONTENT_INFO) })
+        folder.fetch(arrayOf(message),summaryProfile().apply {
+            add(FetchProfile.Item.CONTENT_INFO)
+            add("List-Unsubscribe")
+            add("List-Unsubscribe-Post")
+            add("Authentication-Results")
+        })
         val metadata = mailHeaderMessage(message)
         if (message.size > 32 * 1024 * 1024) throw ApiException(413, "邮件超过首版在线解析限制（32 MB），请使用原邮箱查看")
         val text = StringBuilder()
         val html = StringBuilder()
+        val calendar = StringBuilder()
         val attachments = mutableListOf<AttachmentView>()
         var parts = 0
         fun visit(part: Part, path: String) {
             if (++parts > 500) throw ApiException(413, "邮件结构过于复杂")
             val file = part.fileName
+            val isCalendar = part.isMimeType("text/calendar") ||
+                (file != null && file.lowercase().endsWith(".ics"))
+            if (isCalendar && calendar.length < 200_000) {
+                runCatching {
+                    val raw = when (val c = part.content) {
+                        is String -> c
+                        is java.io.InputStream -> c.readBytes().toString(Charsets.UTF_8)
+                        else -> part.inputStream.readBytes().toString(Charsets.UTF_8)
+                    }
+                    calendar.append(raw.take(200_000 - calendar.length))
+                }
+            }
             if (file != null || Part.ATTACHMENT.equals(part.disposition, true) || part.isMimeType("image/*")) {
                 // BODYSTRUCTURE already describes the Content-ID of each MIME part, including its absence.
                 val contentId = if (part is IMAPBodyPart) part.contentID
@@ -787,10 +835,19 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         }
         visit(message, "")
         val safeHtml = html.toString().takeIf { it.isNotBlank() }?.let(::mailHtml)
+        val unsub = MailMetadataParser.parseUnsubscribe(
+            message.getHeader("List-Unsubscribe")?.firstOrNull(),
+            message.getHeader("List-Unsubscribe-Post")?.firstOrNull(),
+        )
+        val authStatus = MailMetadataParser.parseAuthResults(
+            message.getHeader("Authentication-Results")?.toList().orEmpty(),
+        )
+        val invite = calendar.toString().takeIf { it.isNotBlank() }?.let(MailMetadataParser::parseCalendarInvite)
         MessageDetail(summary(account,folder,message,metadata=metadata,flags=flags ?: folderFlags(folder)),
             headerAddresses(metadata,"To"),headerAddresses(metadata,"Cc"),
             text.toString().ifBlank { safeHtml?.let { Jsoup.parse(it).wholeText() }.orEmpty() },safeHtml,attachments,
-            message.getHeader("Message-ID")?.firstOrNull(),contentVersion=MAIL_CONTENT_VERSION)
+            message.getHeader("Message-ID")?.firstOrNull(),contentVersion=MAIL_CONTENT_VERSION,
+            unsubscribe=unsub,calendarInvite=invite,authStatus=authStatus)
     }
     override fun attachment(account: StoredAccount, locator: MessageLocator, part: String): AttachmentDownload = withFolder(account,locator.folder) { folder,_ ->
         var selected: Part = find(folder,locator)
@@ -946,18 +1003,33 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             setRecipients(Message.RecipientType.CC,input.cc.map { InternetAddress(it,true) }.toTypedArray())
             setRecipients(Message.RecipientType.BCC,input.bcc.map { InternetAddress(it,true) }.toTypedArray())
             setSubject(input.subject,"UTF-8")
-            if (attachments.isEmpty()) setText(input.bodyText,"UTF-8") else setContent(MimeMultipart("mixed").apply {
-                addBodyPart(MimeBodyPart().apply { setText(input.bodyText,"UTF-8") })
-                attachments.forEach { file ->
-                    addBodyPart(MimeBodyPart().apply {
-                        dataHandler = DataHandler(ByteArrayDataSource(file.bytes,file.contentType))
-                        fileName = file.name
-                        disposition = Part.ATTACHMENT
-                        // Preserve attachment bytes when SMTP normalizes line endings.
-                        setHeader("Content-Transfer-Encoding","base64")
-                    })
-                }
-            })
+            val safeBodyHtml = input.bodyHtml?.takeIf { it.isNotBlank() }?.let(::mailHtml)
+            fun buildBodyAlternative(): MimeMultipart = MimeMultipart("alternative").apply {
+                addBodyPart(MimeBodyPart().apply { setText(input.bodyText, "UTF-8") })
+                addBodyPart(MimeBodyPart().apply { setContent(safeBodyHtml, "text/html; charset=UTF-8") })
+            }
+            if (attachments.isEmpty() && safeBodyHtml == null) {
+                setText(input.bodyText,"UTF-8")
+            } else if (attachments.isEmpty()) {
+                setContent(buildBodyAlternative())
+            } else {
+                setContent(MimeMultipart("mixed").apply {
+                    if (safeBodyHtml != null) {
+                        addBodyPart(MimeBodyPart().apply { setContent(buildBodyAlternative()) })
+                    } else {
+                        addBodyPart(MimeBodyPart().apply { setText(input.bodyText,"UTF-8") })
+                    }
+                    attachments.forEach { file ->
+                        addBodyPart(MimeBodyPart().apply {
+                            dataHandler = DataHandler(ByteArrayDataSource(file.bytes,file.contentType))
+                            fileName = file.name
+                            disposition = Part.ATTACHMENT
+                            // Preserve attachment bytes when SMTP normalizes line endings.
+                            setHeader("Content-Transfer-Encoding","base64")
+                        })
+                    }
+                })
+            }
             sentDate = Date()
             setHeader("X-MailIsle-Request-ID",input.requestId)
             input.inReplyTo?.let { setHeader("In-Reply-To",it) }

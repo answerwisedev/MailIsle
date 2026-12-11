@@ -28,10 +28,12 @@ import type {
   OAuthStartView,
   Owner,
   ProviderPreset,
+  ScheduledSendView,
   SendInput,
   SendResult,
   SystemCapabilities,
-  SystemStatus
+  SystemStatus,
+  UnsubscribeResult
 } from '../types/mailisle'
 
 export const MAX_SEND_ATTACHMENTS = 8
@@ -203,6 +205,17 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       request<FolderView[]>(`/api/v1/accounts/${encodeURIComponent(accountId)}/folders`, {
         timeoutMs: 30_000
       }),
+    createFolder: (accountId: string, name: string) =>
+      request<FolderView>(`/api/v1/accounts/${encodeURIComponent(accountId)}/folders`, {
+        method: 'POST',
+        body: { name },
+        timeoutMs: 30_000
+      }),
+    deleteFolder: (accountId: string, path: string) =>
+      request<boolean>(
+        `/api/v1/accounts/${encodeURIComponent(accountId)}/folders?path=${encodeURIComponent(path)}`,
+        { method: 'DELETE', timeoutMs: 30_000 }
+      ),
 
     // OAuth
     listOAuthProviders: () => request<OAuthProviderView[]>('/api/v1/oauth/providers'),
@@ -295,6 +308,16 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/move`,
         { method: 'POST', body: { folder }, timeoutMs: 30_000 }
       ),
+    snoozeConversation: (conversationId: string, until: number | null) =>
+      request<boolean>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/snooze`, {
+        method: 'PATCH',
+        body: { until }
+      }),
+    muteConversation: (conversationId: string, muted: boolean) =>
+      request<boolean>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/mute`, {
+        method: 'PATCH',
+        body: { muted }
+      }),
     searchHistory: (query: HistoryQuery) =>
       request<HistoryResult>('/api/v1/conversations/history', {
         method: 'POST',
@@ -310,6 +333,24 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       sp.set('limit', String(params.limit || 50))
       return request<InboxView>(`/api/v1/messages?${sp.toString()}`, { timeoutMs: 45_000 })
     },
+    searchLocalMessages: (params: {
+      q: string
+      accountId?: string | null
+      hasAttachment?: boolean
+      unreadOnly?: boolean
+      limit?: number
+    }) => {
+      const sp = new URLSearchParams({ q: params.q || '', limit: String(params.limit || 50) })
+      if (params.accountId) sp.set('accountId', params.accountId)
+      if (params.hasAttachment) sp.set('hasAttachment', 'true')
+      if (params.unreadOnly) sp.set('unreadOnly', 'true')
+      return request<MessageSummary[]>(`/api/v1/messages/search?${sp.toString()}`)
+    },
+    unsubscribeMessage: (id: string) =>
+      request<UnsubscribeResult>(`/api/v1/messages/${encodeURIComponent(id)}/unsubscribe`, {
+        method: 'POST',
+        timeoutMs: 30_000
+      }),
     getMessageDetail: (id: string) =>
       request<MessageDetail>(`/api/v1/messages/${encodeURIComponent(id)}`, { timeoutMs: 45_000 }),
     setMessageSeen: (id: string, seen: boolean) =>
@@ -381,6 +422,38 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     },
     getSendStatus: (requestId: string) =>
       request<SendResult>(`/api/v1/send/${encodeURIComponent(requestId)}`),
+
+    // Scheduled sends
+    listScheduledSends: () => request<ScheduledSendView[]>('/api/v1/scheduled-sends'),
+    scheduleSend: (message: SendInput, sendAt: number, files: File[] = []) => {
+      if (files.length > MAX_SEND_ATTACHMENTS) {
+        return Promise.reject(new MailisleApiError(413, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`))
+      }
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
+      if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
+        return Promise.reject(new MailisleApiError(413, '附件合计不能超过 10 MB'))
+      }
+      const payload = { message, sendAt }
+      if (files.length === 0) {
+        return request<ScheduledSendView>('/api/v1/scheduled-sends', {
+          method: 'POST',
+          body: payload,
+          timeoutMs: 30_000
+        })
+      }
+      const formData = new FormData()
+      formData.append('message', new Blob([JSON.stringify(payload)], { type: 'application/json' }))
+      for (const file of files) {
+        formData.append('attachments', file, file.name)
+      }
+      return request<ScheduledSendView>('/api/v1/scheduled-sends', {
+        method: 'POST',
+        formData,
+        timeoutMs: 60_000
+      })
+    },
+    cancelScheduledSend: (id: string) =>
+      request<boolean>(`/api/v1/scheduled-sends/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
     // Synced Drafts
     listDrafts: (slot?: string) => {

@@ -81,6 +81,14 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "smartTriage" to true,
         "batchActions" to true,
         "undoSend" to true,
+        "htmlCompose" to true,
+        "scheduledSend" to true,
+        "snooze" to true,
+        "mute" to true,
+        "unsubscribe" to true,
+        "calendarInvite" to true,
+        "folderManagement" to true,
+        "localSearch" to true,
         "pushNotifications" to false,
         "maxAttachmentBytes" to 10 * 1024 * 1024,
         "maxSendAttachmentBytes" to MAX_SEND_ATTACHMENT_BYTES,
@@ -180,6 +188,12 @@ class ConversationController(private val service: ConversationService, mapper: O
         @Valid @RequestBody input: MoveInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.move(owner(request).id,id,messageId,input.folder); return ApiResponse(data=true)
     }
+    @PatchMapping("/{id}/snooze") fun snooze(@PathVariable id: String, @RequestBody input: SnoozeInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.setSnooze(owner(request).id, id, input.until); return ApiResponse(data=true)
+    }
+    @PatchMapping("/{id}/mute") fun mute(@PathVariable id: String, @RequestBody input: MuteInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.setMuted(owner(request).id, id, input.muted); return ApiResponse(data=true)
+    }
 }
 
 @RestController
@@ -232,11 +246,23 @@ class AccountController(private val accounts: AccountRepository, private val ser
         val account = accounts.get(owner(request).id,id)
         return ApiResponse(data = gateways.forAccount(account).folders(account))
     }
+    @PostMapping("/{id}/folders") fun createFolder(@PathVariable id: String, @Valid @RequestBody input: FolderCreateInput,
+        request: HttpServletRequest): ResponseEntity<ApiResponse<FolderView>> {
+        val account = accounts.get(owner(request).id,id)
+        return ResponseEntity.status(201).body(ApiResponse(data = gateways.forAccount(account).createFolder(account,input.name)))
+    }
+    @DeleteMapping("/{id}/folders") fun deleteFolder(@PathVariable id: String, @RequestParam path: String,
+        request: HttpServletRequest): ApiResponse<Boolean> {
+        val account = accounts.get(owner(request).id,id)
+        gateways.forAccount(account).deleteFolder(account,path)
+        return ApiResponse(data = true)
+    }
 }
 
 @RestController
 @RequestMapping("/api/v1")
-class MailController(private val service: MailService, private val send: SendService, mapper: ObjectMapper) {
+class MailController(private val service: MailService, private val send: SendService, mapper: ObjectMapper,
+    private val unsubscribeService: UnsubscribeService? = null, private val scheduledSends: ScheduledSendService? = null) {
     private val inboxResponses = ResponseCache<InboxView>(mapper,"inbox")
     private val messageResponses = ResponseCache<MessageDetail>(mapper,"message",RECENT_RESPONSES)
 
@@ -246,6 +272,13 @@ class MailController(private val service: MailService, private val send: SendSer
         if (limit !in 1..100) throw ApiException(400,"每次最多读取 100 封邮件")
         val ownerId = owner(request).id
         return inboxResponses.render(ownerId,service.inbox(ownerId,accountId,folder,limit))
+    }
+    @GetMapping("/messages/search")
+    fun search(@RequestParam(defaultValue="") q: String, @RequestParam(required=false) accountId: String?,
+        @RequestParam(defaultValue="false") hasAttachment: Boolean, @RequestParam(defaultValue="false") unreadOnly: Boolean,
+        @RequestParam(defaultValue="50") limit: Int, request: HttpServletRequest): ApiResponse<List<MessageSummary>> {
+        if (limit !in 1..100) throw ApiException(400,"每次最多返回 100 条搜索结果")
+        return ApiResponse(data = service.search(owner(request).id,q,accountId,hasAttachment,unreadOnly,limit))
     }
     @GetMapping("/messages/{id}", produces=[MediaType.APPLICATION_JSON_VALUE])
     fun detail(@PathVariable id: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
@@ -269,6 +302,8 @@ class MailController(private val service: MailService, private val send: SendSer
     }
     @PostMapping("/messages/batch") fun batch(@Valid @RequestBody input: BatchMailInput, request: HttpServletRequest): ApiResponse<BatchMailResult> =
         ApiResponse(data = service.batch(owner(request).id,input))
+    @PostMapping("/messages/{id}/unsubscribe") fun unsubscribe(@PathVariable id: String, request: HttpServletRequest): ApiResponse<UnsubscribeResult> =
+        ApiResponse(data = (unsubscribeService ?: throw ApiException(501,"退订服务尚未启用")).unsubscribe(owner(request).id,id))
     @DeleteMapping("/messages/{id}") fun permanentlyDelete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.permanentlyDelete(owner(request).id,id)
         return ApiResponse(data = true)
@@ -291,4 +326,26 @@ class MailController(private val service: MailService, private val send: SendSer
     }
     private fun sendResponse(result: SendResult) = ResponseEntity.status(if (result.status == "SENT") 200 else 202).body(ApiResponse(data=result))
     @GetMapping("/send/{id}") fun sendStatus(@PathVariable id: String, request: HttpServletRequest) = ApiResponse(data = send.status(owner(request).id,id))
+
+    @GetMapping("/scheduled-sends")
+    fun listScheduled(request: HttpServletRequest): ApiResponse<List<ScheduledSendView>> =
+        ApiResponse(data = (scheduledSends ?: throw ApiException(501,"定时发送服务尚未启用")).list(owner(request).id))
+
+    @PostMapping("/scheduled-sends", consumes=[MediaType.APPLICATION_JSON_VALUE,"application/*+json"])
+    fun scheduleJson(@Valid @RequestBody input: ScheduleSendRequest, request: HttpServletRequest): ResponseEntity<ApiResponse<ScheduledSendView>> =
+        ResponseEntity.status(201).body(ApiResponse(data = (scheduledSends ?: throw ApiException(501,"定时发送服务尚未启用")).schedule(owner(request).id,input.message,input.sendAt)))
+
+    @PostMapping("/scheduled-sends", consumes=[MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun scheduleMultipart(@Valid @RequestPart("message") input: ScheduleSendRequest,
+        @RequestPart("attachments") files: List<MultipartFile>, request: HttpServletRequest): ResponseEntity<ApiResponse<ScheduledSendView>> {
+        if (files.size > MAX_SEND_ATTACHMENTS || files.sumOf { it.size } > MAX_SEND_ATTACHMENT_BYTES)
+            throw ApiException(413,"每封邮件最多 8 个附件，合计不超过 10 MB")
+        return ResponseEntity.status(201).body(ApiResponse(data = (scheduledSends ?: throw ApiException(501,"定时发送服务尚未启用")).schedule(
+            owner(request).id,input.message,input.sendAt,files.map { OutboundAttachment(it.originalFilename.orEmpty(),it.bytes) })))
+    }
+
+    @DeleteMapping("/scheduled-sends/{id}")
+    fun cancelScheduled(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        (scheduledSends ?: throw ApiException(501,"定时发送服务尚未启用")).cancel(owner(request).id,id); return ApiResponse(data = true)
+    }
 }

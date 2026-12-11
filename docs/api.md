@@ -17,20 +17,26 @@
 | PUT / DELETE `/accounts/{id}` | 修改 / 移除连接 | 否 |
 | POST `/accounts/{id}/check` | 检查所选协议的认证和收发能力，不发信 | 否 |
 | GET `/accounts/{id}/folders` | 邮件服务器文件夹 | 否 |
+| POST / DELETE `/accounts/{id}/folders` | 新建 / 删除自定义服务器文件夹（禁止删除系统文件夹） | 否 |
 | GET `/messages` | 统一或单账户最近邮件 | 否 |
-| GET `/messages/{id}` | 邮件正文、收件人、附件列表 | 否 |
+| GET `/messages/search` | 本地缓存全文搜索（支持 `from:` / `to:` / `has:attachment` / `is:unread`） | 否 |
+| GET `/messages/{id}` | 邮件正文、收件人、附件列表、退订/会议邀请/认证元数据 | 否 |
 | PATCH `/messages/{id}/seen` | 设置已读状态 | 否 |
 | POST `/messages/{id}/trash` | 移入原邮箱垃圾箱 | 否 |
 | POST `/messages/{id}/archive` | 归档到原邮箱归档文件夹 | 否 |
 | POST `/messages/{id}/spam` | 标记为垃圾邮件并移入垃圾邮件文件夹 | 否 |
 | POST `/messages/{id}/move` | 移动到同一邮箱的指定文件夹 | 否 |
+| POST `/messages/{id}/unsubscribe` | 执行 RFC 8058 一键退订或返回安全退订目标 | 否 |
 | POST `/messages/batch` | 批量执行已读/未读/归档/垃圾邮件/垃圾箱/移动文件夹（最多 50 封） | 否 |
 | DELETE `/messages/{id}` | 永久删除原邮箱垃圾箱中的一封邮件（IMAP 需 UIDPLUS） | 否 |
 | GET `/messages/{id}/attachments/{part}` | 下载附件，最多 10 MiB | 否 |
 | GET `/contacts` | 历史联系人自动补全（按交互频次与人际优先排序） | 否 |
+| PATCH `/conversations/{id}/snooze` | 设定或取消对话的稍后处理时间（Snooze） | 否 |
+| PATCH `/conversations/{id}/mute` | 静音或取消静音对话发件人 | 否 |
 | POST `/conversations/history` | 分批搜索所选邮箱的历史邮件 | 否 |
-| POST `/send` | 提交一次发送请求 | 否 |
+| POST `/send` | 提交一次发送请求（支持 `bodyText` + 可选安全 `bodyHtml`） | 否 |
 | GET `/send/{requestId}` | 查询已持久化的提交状态 | 否 |
+| GET / POST / DELETE `/scheduled-sends` | 查询、创建（JSON/multipart）或取消尚未发出的定时邮件 | 否 |
 
 ## 邮箱配置识别
 
@@ -87,11 +93,14 @@
   "cc": [],
   "bcc": [],
   "subject": "主题",
-  "bodyText": "正文"
+  "bodyText": "正文",
+  "bodyHtml": "<p>可选安全 HTML 正文（自动消毒，与纯文本共同封装 multipart/alternative）</p>"
 }
 ```
 
 返回 `{ requestId, status, messageId, sentCopySaved }`。SENT 使用 200，其他状态使用 202。重复的相同请求返回原状态，不重新提交；同 ID 不同内容返回 409。HTTP 超时不意味着邮件未发出，应保留 requestId 查询，禁止自动换 ID 重试。
+
+`POST /scheduled-sends`（支持 JSON 与与 `/send` 相同的 multipart 附件字段）接受 `{ message: SendInput, sendAt: <Unix ms> }`，持久化待发送记录并由后端定时任务原子认领后通过同一 `SendService` 投递；`DELETE /scheduled-sends/{id}` 仅在状态仍为 `SCHEDULED` 时允许取消，已进入 `SENDING` / `SENT` 返回 `409`。
 
 ## 同步草稿
 
@@ -104,7 +113,9 @@
 
 ## 聊天对话
 
-- `GET /conversations`：联系人列表，`participants` 只有当前邮箱；`accountId/accountName/accountEmail` 为默认发件账户，`accountIds` 为所有来源账户，`legacyConversationIds` 为按账户分组的旧草稿引用；`category` 返回智能分流结果（`PEOPLE` 人际对话 / `NOTIFICATIONS` 系统通知，凡有主动发信往来一律归为 `PEOPLE`）。仍包括最后主题、时间、未读数；联系人级 `blindCopy` 固定 false。
+- `GET /conversations`：联系人列表，`participants` 只有当前邮箱；`accountId/accountName/accountEmail` 为默认发件账户，`accountIds` 为所有来源账户，`legacyConversationIds` 为按账户分组的旧草稿引用；`category` 返回智能分流结果（`PEOPLE` 人际对话 / `NOTIFICATIONS` 系统通知，凡有主动发信往来一律归为 `PEOPLE`），并附带 `snoozedUntil` 与 `muted` 偏好状态。仍包括最后主题、时间、未读数；联系人级 `blindCopy` 固定 false。
+- `PATCH /conversations/{id}/snooze`（`{ "until": <Unix ms | null> }`）与 `PATCH /conversations/{id}/mute`（`{ "muted": true | false }`）：设置或取消对话稍后处理提醒与发件人静音。
+- `GET /messages/{id}` 同时解析并返回可选 `unsubscribe`（`List-Unsubscribe` / `List-Unsubscribe-Post`）、`calendarInvite`（`.ics` / `text/calendar` 会议卡片元数据）与 `authStatus`（`Authentication-Results` 的 `spf`/`dkim`/`dmarc` 状态）。`POST /messages/{id}/unsubscribe` 对公网 HTTPS 且支持 RFC 8058 的发件方执行服务端一键退订（内置内网/私网 SSRF 拦截），否则返回退订目标供客户端打开。
 - `GET /contacts?q=...&limit=20`：从当前 owner 的邮件联系人索引中检索并补全历史收件人（`limit` 为 1–50），返回 `{ email, name, lastAt, messageCount, category }`，人际联系人与高频往来优先。
 - `GET /conversations/changes?after=<revision>`：长轮询。缓存邮件或邮箱配置在 `after` 之后变化时返回，否则约 25 秒后返回，结果为 `{ revision, live }`。不传 `after` 时立即返回当前 revision。`live=true` 表示该 owner 的全部邮箱都在通过 IMAP IDLE 推送新邮件。revision 只用于比较是否变化，服务重启后会换成新的值。
 - `POST /conversations/sync`：读取各账户 INBOX 和已发送最近各 100 封，返回 `{ failures, warnings }`。同步互斥，重复进行中的调用返回 409。

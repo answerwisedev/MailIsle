@@ -25,6 +25,7 @@ const emit = defineEmits<{
   reply: [detail: MessageDetail]
   replyAll: [detail: MessageDetail]
   forward: [detail: MessageDetail]
+  rsvp: [detail: MessageDetail, status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED']
   toggleStar: [detail: MessageDetail]
   toggleSeen: [detail: MessageDetail]
   archive: [detail: MessageDetail]
@@ -46,6 +47,42 @@ const confirmDelete = ref(false)
 const showMoveMenu = ref(false)
 const accountFolders = ref<FolderView[]>([])
 const loadingFolders = ref(false)
+const unsubscribing = ref(false)
+
+async function handleUnsubscribe() {
+  if (!props.detail || unsubscribing.value) return
+  unsubscribing.value = true
+  try {
+    const res = await mail.unsubscribeMessage(props.detail.summary.id)
+    if (!res.performed && res.method === 'URL' && res.target && /^https?:\/\//i.test(res.target)) {
+      window.open(res.target, '_blank', 'noopener,noreferrer')
+    }
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '退订请求失败', 'error')
+  } finally {
+    unsubscribing.value = false
+  }
+}
+
+const authBadge = computed(() => {
+  const status = props.detail?.authStatus
+  if (!status) return null
+  const values = [status.spf, status.dkim, status.dmarc].filter(Boolean) as string[]
+  if (values.length === 0) return null
+  if (values.some(v => v === 'fail')) {
+    return {
+      ok: false,
+      label: `安全提示：发件认证异常（SPF:${status.spf || '-'} DKIM:${status.dkim || '-'} DMARC:${status.dmarc || '-'}）`
+    }
+  }
+  if (values.some(v => v === 'pass')) {
+    return {
+      ok: true,
+      label: `已验证发件域（${[status.spf && `SPF:${status.spf}`, status.dkim && `DKIM:${status.dkim}`, status.dmarc && `DMARC:${status.dmarc}`].filter(Boolean).join(' · ')}）`
+    }
+  }
+  return null
+})
 
 async function toggleMoveMenu() {
   showMoveMenu.value = !showMoveMenu.value
@@ -215,6 +252,13 @@ async function handlePreview(att: AttachmentView) {
               <span><strong>时间：</strong>{{ formatMailTime(detail.summary.receivedAt) }}</span>
               <span><strong>邮箱：</strong>{{ detail.summary.accountName }}（{{ detail.summary.accountEmail }}）</span>
               <span><strong>文件夹：</strong>{{ detail.summary.folder }}</span>
+              <span
+                v-if="authBadge"
+                class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                :class="authBadge.ok ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#fdf5f2] text-[#8a3a26]'"
+              >
+                {{ authBadge.ok ? '✓ ' : '⚠ ' }}{{ authBadge.label }}
+              </span>
             </div>
           </div>
         </div>
@@ -367,6 +411,63 @@ async function handlePreview(att: AttachmentView) {
         >
           复制验证码
         </button>
+      </div>
+
+      <!-- One-Click Unsubscribe banner (RFC 8058) -->
+      <div
+        v-if="detail?.unsubscribe"
+        class="flex items-center justify-between gap-3 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-2 text-xs text-[#52635c]"
+      >
+        <span>这是一封订阅/通知邮件，发件方提供了标准退订通道。</span>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1 font-semibold text-[#142e2a] hover:bg-[#e9f1e9] disabled:opacity-60"
+          :disabled="unsubscribing"
+          @click="handleUnsubscribe"
+        >
+          {{ unsubscribing ? '提交中…' : detail.unsubscribe.oneClick ? '一键退订' : '退订此发件人' }}
+        </button>
+      </div>
+
+      <!-- Calendar Invite (.ics) Card -->
+      <div
+        v-if="detail?.calendarInvite"
+        class="border-b border-[#bcd8c5] bg-[#eef8f1] px-5 py-3 text-xs text-[#142e2a]"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-0.5">
+            <div class="text-sm font-bold text-[#145a46]">📅 会议邀请：{{ detail.calendarInvite.summary }}</div>
+            <div v-if="detail.calendarInvite.start">
+              <strong>时间：</strong>{{ detail.calendarInvite.start }}
+              <span v-if="detail.calendarInvite.end"> — {{ detail.calendarInvite.end }}</span>
+            </div>
+            <div v-if="detail.calendarInvite.location"><strong>地点：</strong>{{ detail.calendarInvite.location }}</div>
+            <div v-if="detail.calendarInvite.organizer"><strong>组织者：</strong>{{ detail.calendarInvite.organizer }}</div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="rounded-lg bg-[#145a46] px-2.5 py-1 font-semibold text-white hover:bg-[#104b3b]"
+              @click="emit('rsvp', detail, 'ACCEPTED')"
+            >
+              接受
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+              @click="emit('rsvp', detail, 'TENTATIVE')"
+            >
+              待定
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+              @click="emit('rsvp', detail, 'DECLINED')"
+            >
+              拒绝
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- External image notice -->

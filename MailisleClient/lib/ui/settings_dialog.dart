@@ -67,15 +67,91 @@ class _SettingsDialogState extends State<SettingsDialog> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final (:accounts, :serverUrl, :username) = context.select(
-      (AppState state) => (
-        accounts: state.accounts,
-        serverUrl: state.serverUrl,
-        username: state.username,
+  Future<void> _showScheduledSends() async {
+    final state = context.read<AppState>();
+    List<ScheduledSendView> items;
+    try {
+      items = await state.listScheduledSends();
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setLocalState) => AlertDialog(
+          title: const Text('定时发送队列'),
+          content: SizedBox(
+            width: 440,
+            child: items.isEmpty
+                ? const Text('暂无待发送的定时邮件。', style: TextStyle(color: muted))
+                : ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const Divider(),
+                    itemBuilder: (_, index) {
+                      final item = items[index];
+                      final when = DateTime.fromMillisecondsSinceEpoch(
+                        item.sendAt,
+                      ).toLocal().toString().substring(0, 16);
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          item.subject.isEmpty ? '(无主题)' : item.subject,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '收件人：${item.to.join(', ')}\n预定时间：$when · ${item.status}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        trailing: item.status == 'SCHEDULED'
+                            ? TextButton(
+                                onPressed: () async {
+                                  try {
+                                    await state.cancelScheduledSend(item.id);
+                                    setLocalState(
+                                      () => items = items
+                                          .where((s) => s.id != item.id)
+                                          .toList(),
+                                    );
+                                  } catch (e) {
+                                    if (dialogContext.mounted) {
+                                      showError(dialogContext, e);
+                                    }
+                                  }
+                                },
+                                child: const Text('取消'),
+                              )
+                            : null,
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
       ),
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (:accounts, :serverUrl, :username, :themeMode, :localeCode) = context
+        .select(
+          (AppState state) => (
+            accounts: state.accounts,
+            serverUrl: state.serverUrl,
+            username: state.username,
+            themeMode: state.themeMode,
+            localeCode: state.localeCode,
+          ),
+        );
     final state = context.read<AppState>();
     return Dialog(
       child: ConstrainedBox(
@@ -172,7 +248,47 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 icon: const Icon(Icons.add),
                 label: const Text('连接另一个邮箱'),
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
+              const Text(
+                '外观与语言',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SegmentedButton<ThemeMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        label: Text('跟随系统'),
+                      ),
+                      ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
+                      ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                    ],
+                    selected: {themeMode},
+                    onSelectionChanged: (values) =>
+                        state.setThemeMode(values.first),
+                  ),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'zh', label: Text('中文')),
+                      ButtonSegment(value: 'en', label: Text('EN')),
+                    ],
+                    selected: {localeCode},
+                    onSelectionChanged: (values) =>
+                        state.setLocaleCode(values.first),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _showScheduledSends,
+                    icon: const Icon(Icons.schedule_send_outlined, size: 17),
+                    label: const Text('定时发送队列'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
               const Divider(),
               const SizedBox(height: 24),
               const Text(
@@ -244,7 +360,47 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   );
                 },
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
+              const Text(
+                '外观与语言',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SegmentedButton<ThemeMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        label: Text('跟随系统'),
+                      ),
+                      ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
+                      ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                    ],
+                    selected: {themeMode},
+                    onSelectionChanged: (values) =>
+                        state.setThemeMode(values.first),
+                  ),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'zh', label: Text('中文')),
+                      ButtonSegment(value: 'en', label: Text('EN')),
+                    ],
+                    selected: {localeCode},
+                    onSelectionChanged: (values) =>
+                        state.setLocaleCode(values.first),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _showScheduledSends,
+                    icon: const Icon(Icons.schedule_send_outlined, size: 17),
+                    label: const Text('定时发送队列'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
               const Divider(),
               const SizedBox(height: 16),
               Row(

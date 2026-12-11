@@ -33,7 +33,45 @@ const draftId = ref<string | null>(null)
 const draftRevision = ref<string | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
+const showSnoozeMenu = ref(false)
 let draftTimer: ReturnType<typeof setTimeout> | null = null
+
+function snoozeOptions(): Array<{ label: string; until: number }> {
+  const now = new Date()
+  const tonight = new Date(now)
+  tonight.setHours(18, 0, 0, 0)
+  if (tonight.getTime() <= now.getTime() + 60_000) tonight.setDate(tonight.getDate() + 1)
+  const tomorrow = new Date(now)
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  tomorrow.setHours(9, 0, 0, 0)
+  const nextMonday = new Date(now)
+  const daysToMon = ((8 - nextMonday.getDay()) % 7) || 7
+  nextMonday.setDate(nextMonday.getDate() + daysToMon)
+  nextMonday.setHours(9, 0, 0, 0)
+  return [
+    { label: '1 小时后', until: now.getTime() + 3_600_000 },
+    { label: '今晚 18:00', until: tonight.getTime() },
+    { label: '明早 09:00', until: tomorrow.getTime() },
+    { label: '下周一 09:00', until: nextMonday.getTime() }
+  ]
+}
+
+async function applySnooze(until: number | null) {
+  showSnoozeMenu.value = false
+  try {
+    await mail.snoozeConversation(props.conversation.id, until)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+  }
+}
+
+async function toggleMute() {
+  try {
+    await mail.muteConversation(props.conversation.id, !props.conversation.muted)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+  }
+}
 
 const entries = computed(() => mail.timelineByConversation[props.conversation.id] || [])
 const hasEarlier = computed(() => Boolean(mail.timelineCursorByConversation[props.conversation.id]))
@@ -296,7 +334,46 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-1.5">
+        <div class="relative">
+          <button
+            type="button"
+            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+            @click="showSnoozeMenu = !showSnoozeMenu"
+          >
+            {{ conversation.snoozedUntil ? '⏰ 已设稍后' : '⏰ 稍后' }}
+          </button>
+          <div
+            v-if="showSnoozeMenu"
+            class="absolute right-0 z-20 mt-1 w-40 rounded-xl border border-[#d4ded5] bg-white py-1 text-xs shadow-lg"
+          >
+            <button
+              v-for="opt in snoozeOptions()"
+              :key="opt.label"
+              type="button"
+              class="block w-full px-3 py-1.5 text-left text-[#142e2a] hover:bg-[#e8f3ea]"
+              @click="applySnooze(opt.until)"
+            >
+              {{ opt.label }}
+            </button>
+            <button
+              v-if="conversation.snoozedUntil"
+              type="button"
+              class="block w-full border-t border-[#e6ede7] px-3 py-1.5 text-left text-[#8a3a26] hover:bg-[#fdf5f2]"
+              @click="applySnooze(null)"
+            >
+              取消稍后处理
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="rounded-lg border px-2.5 py-1 text-xs font-medium"
+          :class="conversation.muted ? 'border-[#8a3a26] bg-[#fdf5f2] text-[#8a3a26]' : 'border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+          @click="toggleMute"
+        >
+          {{ conversation.muted ? '已静音' : '静音' }}
+        </button>
         <button
           v-if="conversation.unreadCount > 0"
           type="button"
