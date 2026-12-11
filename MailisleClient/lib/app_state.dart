@@ -165,6 +165,9 @@ class AppState extends ChangeNotifier {
   ({String id, Completer<void> abort, Future<MailDetail> future})? _messageLoad;
   final _messagePreviews =
       <(String, String), ({MailDetail detail, String? etag})>{};
+  final _prefetchedPreviews =
+      <(String, String), ({MailDetail detail, String? etag})>{};
+  Future<void>? _prefetchTask;
   final _conversationPreviews =
       <String, ({List<ChatEntry> entries, String? etag, bool unreadOnly})>{};
   final _timelinePreviewRows = Expando<Map<(String, String), ChatEntry>>();
@@ -383,6 +386,12 @@ class AppState extends ChangeNotifier {
       if (authenticated) {
         final version = _sessionVersion;
         final cache = _readAccountCache();
+        final mailFirst = homeMode == 'mail';
+        if (mailFirst) {
+          // Instant local-first startup in mail mode: show cached inbox immediately
+          // while /auth/me and /accounts verify in parallel (401 still logs out).
+          unawaited(_publishAccountCache(cache));
+        }
         final verification = api.request('GET', '/auth/me');
         final accountAbort = Completer<void>();
         final accountRequest = _requestAccounts(
@@ -532,9 +541,17 @@ class AppState extends ChangeNotifier {
 
   Future<void> _readAccountCache() async {
     final version = _sessionVersion;
-    final initialAccounts = accounts, initialConversations = conversations;
+    final initialAccounts = accounts,
+        initialConversations = conversations,
+        initialMessages = messages;
+    final preloadInbox = homeMode == 'mail';
+    final keys = [
+      'accounts',
+      conversationCacheKey,
+      if (preloadInbox) 'inbox:all:INBOX',
+    ];
     final entries = await storage
-        .cachedEntries(scope, ['accounts', conversationCacheKey])
+        .cachedEntries(scope, keys)
         .catchError((Object _) => <String, dynamic>{});
     if (version != _sessionVersion) return;
     List<T>? decode<T>(Object? data, T Function(Json) fromJson) {
@@ -558,7 +575,13 @@ class AppState extends ChangeNotifier {
           etag: null,
         );
       }
-      messages = [];
+      if (!preloadInbox) messages = [];
+    }
+    if (preloadInbox && identical(messages, initialMessages)) {
+      final savedInbox = decode(entries['inbox:all:INBOX'], MailSummary.fromJson);
+      if (savedInbox != null && savedInbox.isNotEmpty) {
+        messages = savedInbox;
+      }
     }
     if (!identical(conversations, initialConversations)) return;
     final cached = entries[conversationCacheKey];
@@ -716,6 +739,7 @@ class AppState extends ChangeNotifier {
       }
       if (unchanged && snapshot != null) _accountSnapshots[next] = snapshot;
       _messagePreviews.removeWhere((key, _) => !accountIds.contains(key.$1));
+      _prefetchedPreviews.removeWhere((key, _) => !accountIds.contains(key.$1));
       _conversationBodyPreviews.removeWhere(
         (entry, _) => !accountIds.contains(entry.summary.accountId),
       );
@@ -821,7 +845,10 @@ class AppState extends ChangeNotifier {
           ? saved
           : [];
     }
-    final inbox = loadInbox(showCached: true);
+    final inbox = loadInbox(
+      showCached: true,
+      cached: selectedFolder.toUpperCase() == 'INBOX',
+    );
     Object? folderFailure;
     try {
       if (!current() || id == null) return;
@@ -1021,7 +1048,7 @@ class AppState extends ChangeNotifier {
     pending?.abort.complete();
   }
 
-  Future<void> loadInbox({bool showCached = false}) {
+  Future<void> loadInbox({bool showCached = false, bool cached = false}) {
     final key = inboxKey;
     final known = _inboxSnapshots[messages];
     final needsPreview =
@@ -1046,6 +1073,7 @@ class AppState extends ChangeNotifier {
     result.complete(
       _loadInbox(
         showCached: needsPreview,
+        cached: cached,
         abort: abort,
         readUpdates: readUpdates,
       ).whenComplete(() {
@@ -1057,6 +1085,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadInbox({
     required bool showCached,
+    required bool cached,
     required Completer<void> abort,
     required Map<(String, String), bool> readUpdates,
   }) async {
@@ -1109,6 +1138,8 @@ class AppState extends ChangeNotifier {
           'accountId': ?accountId,
           'folder': currentFolder,
           'limit': '$limit',
+          if (cached && currentFolder.toUpperCase() == 'INBOX')
+            'cached': 'true',
         },
         abortTrigger: abort.future,
         ifNoneMatch: hasSavedList ? known?.etag : null,
@@ -1258,8 +1289,106 @@ class AppState extends ChangeNotifier {
 
   MailDetail? messagePreview(MailSummary summary) =>
       authenticated && account(summary.accountId) != null
-      ? _messagePreviews[(summary.accountId, summary.id)]?.detail
+      ? (_messagePreviews[(summary.accountId, summary.id)] ??
+                _prefetchedPreviews[(summary.accountId, summary.id)])
+            ?.detail
       : null;
+
+  /// Silently warms local SQLite cached bodies and prefetches top recent emails
+  /// via the server's cache-first endpoint without marking them read.
+  Future<void> prefetchTopMessages({int count = 3}) {
+    if (!authenticated || messages.isEmpty || _prefetchTask != null) {
+      return _prefetchTask ?? Future.value();
+    }
+    final version = _sessionVersion;
+    final currentScope = scope;
+    final client = api;
+    final candidates = messages.take(10).toList(growable: false);
+    final task = () async {
+      bool current() => authenticated && version == _sessionVersion;
+      try {
+        final diskKeys = [
+          for (final m in candidates)
+            if (!_messagePreviews.containsKey((m.accountId, m.id)) &&
+                !_prefetchedPreviews.containsKey((m.accountId, m.id)))
+              'body:${m.id}',
+        ];
+        if (diskKeys.isNotEmpty) {
+          final stored = await storage
+              .cachedEntries(currentScope, diskKeys)
+              .catchError((Object _) => <String, dynamic>{});
+          if (!current()) return;
+          for (final m in candidates) {
+            final raw = stored['body:${m.id}'];
+            if (raw is Json) {
+              try {
+                final parsed = MailDetail.fromJson(raw);
+                if (parsed.contentVersion >= 2) {
+                  _storePrefetchedPreview(
+                    (m.accountId, m.id),
+                    parsed,
+                    null,
+                  );
+                }
+              } catch (_) {}
+            }
+          }
+        }
+        var fetched = 0;
+        for (final m in candidates.take(count)) {
+          if (!current()) return;
+          final key = (m.accountId, m.id);
+          if (_messagePreviews.containsKey(key) ||
+              _prefetchedPreviews.containsKey(key)) {
+            continue;
+          }
+          try {
+            String? etag;
+            final result = await client.request(
+              'GET',
+              '/messages/${Uri.encodeComponent(m.id)}',
+              query: const {'cached': 'true'},
+              timeout: const Duration(seconds: 12),
+              onETag: (value) => etag =
+                  value?.startsWith('W/"mailisle-message-') == true
+                  ? value
+                  : null,
+            );
+            if (!current()) return;
+            if (result is Json) {
+              final detail = MailDetail.fromJson(result);
+              _storePrefetchedPreview(key, detail, etag);
+              unawaited(
+                storage
+                    .cache(currentScope, 'body:${m.id}', result)
+                    .catchError((Object _) {}),
+              );
+              fetched++;
+              if (fetched >= count) break;
+            }
+          } catch (_) {
+            // Prefetch is strictly best-effort and must never surface errors.
+          }
+        }
+      } finally {}
+    }();
+    _prefetchTask = task.whenComplete(() {
+      if (identical(_prefetchTask, task)) _prefetchTask = null;
+    });
+    return _prefetchTask!;
+  }
+
+  void _storePrefetchedPreview(
+    (String, String) key,
+    MailDetail detail,
+    String? etag,
+  ) {
+    _prefetchedPreviews.remove(key);
+    _prefetchedPreviews[key] = (detail: detail, etag: etag);
+    while (_prefetchedPreviews.length > 16) {
+      _prefetchedPreviews.remove(_prefetchedPreviews.keys.first);
+    }
+  }
 
   Future<MailDetail> _loadMessage(
     MailSummary summary,
@@ -1270,25 +1399,35 @@ class AppState extends ChangeNotifier {
     final cached = _messagePreviews.remove(key);
     // The reader already uses this preview even if revalidation fails.
     if (cached != null) _messagePreviews[key] = cached;
+    final prefetched = cached ?? _prefetchedPreviews[key];
     bool current() =>
         !abort.isCompleted && authenticated && version == _sessionVersion;
     final MailDetail detail;
-    var etag = cached?.etag;
+    var etag = prefetched?.etag;
     try {
       final result = await api.request(
         'GET',
         '/messages/${Uri.encodeComponent(summary.id)}',
+        query: const {'cached': 'true'},
         abortTrigger: abort.future,
         ifNoneMatch: etag,
         onETag: (value) => etag =
             value?.startsWith('W/"mailisle-message-') == true ? value : null,
       );
       detail = identical(result, ApiClient.notModified)
-          ? cached!.detail
+          ? prefetched!.detail
           : MailDetail.fromJson(result);
+      if (current() && result is Json) {
+        unawaited(
+          storage
+              .cache(scope, 'body:${summary.id}', result)
+              .catchError((Object _) {}),
+        );
+      }
     } on ApiFailure catch (error) {
       if (current() && const [404, 409, 410].contains(error.status)) {
         _messagePreviews.remove(key);
+        _prefetchedPreviews.remove(key);
       }
       rethrow;
     }
@@ -3442,6 +3581,8 @@ class AppState extends ChangeNotifier {
   Future<void> logout({bool remote = true}) async {
     final client = api, previousServer = serverUrl;
     _pushRegistration = null;
+    _prefetchTask = null;
+    _prefetchedPreviews.clear();
     _invalidateSessionReads();
     _refreshTask = null;
     _readCountTask = null;

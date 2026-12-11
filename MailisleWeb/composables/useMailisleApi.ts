@@ -339,11 +339,13 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     },
 
     // Mail view & Folders
-    listMessages: (params: { accountId?: string | null; folder?: string; limit?: number } = {}) => {
+    listMessages: (params: { accountId?: string | null; folder?: string; limit?: number; live?: boolean } = {}) => {
       const sp = new URLSearchParams()
       if (params.accountId) sp.set('accountId', params.accountId)
-      sp.set('folder', params.folder || 'INBOX')
+      const folder = params.folder || 'INBOX'
+      sp.set('folder', folder)
       sp.set('limit', String(params.limit || 50))
+      if (!params.live && folder.toUpperCase() === 'INBOX') sp.set('cached', 'true')
       return request<InboxView>(`/api/v1/messages?${sp.toString()}`, { timeoutMs: 45_000 })
     },
     searchLocalMessages: (params: {
@@ -408,7 +410,7 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     deleteTemplate: (id: string) =>
       request<boolean>(`/api/v1/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     getMessageDetail: (id: string) =>
-      request<MessageDetail>(`/api/v1/messages/${encodeURIComponent(id)}`, { timeoutMs: 45_000 }),
+      request<MessageDetail>(`/api/v1/messages/${encodeURIComponent(id)}?cached=true`, { timeoutMs: 45_000 }),
     setMessageSeen: (id: string, seen: boolean) =>
       request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/seen`, {
         method: 'PATCH',

@@ -346,6 +346,49 @@ class WaveAFlagshipServerTest {
                 get("/api/v1/nonexistent-endpoint")
                     .header("Authorization", "Bearer $token"),
             ).andExpect(status().isNotFound)
+
+            // 8. Cache-first inbox & detail endpoints serve persisted cache and reflect seen flag mutations
+            val cachedInboxRes = mapper.readTree(
+                mvc.perform(
+                    get("/api/v1/messages")
+                        .param("cached", "true")
+                        .header("Authorization", "Bearer $token"),
+                ).andExpect(status().isOk).andReturn().response.contentAsByteArray,
+            )["data"]
+            assertThat(cachedInboxRes["messages"].size()).isGreaterThanOrEqualTo(1)
+            val cachedMsgId = cachedInboxRes["messages"][0]["id"].asText()
+
+            val detailRes = mapper.readTree(
+                mvc.perform(
+                    get("/api/v1/messages/$cachedMsgId")
+                        .param("cached", "true")
+                        .header("Authorization", "Bearer $token"),
+                ).andExpect(status().isOk).andReturn().response.contentAsByteArray,
+            )["data"]
+            assertThat(detailRes["summary"]["id"].asText()).isEqualTo(cachedMsgId)
+            // Second cached detail read hits DB cache cleanly
+            mvc.perform(
+                get("/api/v1/messages/$cachedMsgId")
+                    .param("cached", "true")
+                    .header("Authorization", "Bearer $token"),
+            ).andExpect(status().isOk)
+
+            // Marking seen updates the cached inbox flag immediately
+            mvc.perform(
+                patch("/api/v1/messages/$cachedMsgId/seen")
+                    .header("Authorization", "Bearer $token")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"seen":true}"""),
+            ).andExpect(status().isOk)
+            val afterSeenRes = mapper.readTree(
+                mvc.perform(
+                    get("/api/v1/messages")
+                        .param("cached", "true")
+                        .header("Authorization", "Bearer $token"),
+                ).andExpect(status().isOk).andReturn().response.contentAsByteArray,
+            )["data"]
+            val updatedRow = afterSeenRes["messages"].first { it["id"].asText() == cachedMsgId }
+            assertThat(updatedRow["unread"].asBoolean()).isFalse()
         } finally {
             server.stop(0)
         }

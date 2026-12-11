@@ -53,8 +53,15 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         if (!mounted) return;
         final state = context.read<AppState>();
         if (state.authenticated) {
-          if (state.accounts.isNotEmpty && state.messages.isEmpty) {
-            unawaited(state.loadInbox());
+          if (state.accounts.isNotEmpty) {
+            unawaited(
+              state
+                  .loadInbox(showCached: true, cached: true)
+                  .then((_) {
+                    if (mounted) unawaited(state.prefetchTopMessages());
+                  })
+                  .catchError((Object _) {}),
+            );
           }
           if (state.labels.isEmpty) {
             unawaited(state.loadLabels().catchError((_) {}));
@@ -70,11 +77,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   void _scheduleAutoSync() {
     _syncTimer?.cancel();
     if (!widget.autoSync) return;
-    _syncTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+    _syncTimer = Timer.periodic(const Duration(seconds: 60), (_) {
       if (!mounted) return;
       final state = context.read<AppState>();
       if (state.authenticated && state.accounts.isNotEmpty) {
-        unawaited(state.loadInbox());
+        unawaited(state.loadInbox(cached: true));
       }
     });
   }
@@ -129,7 +136,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           continue;
         }
         if (revision != null && change.revision != revision) {
-          unawaited(state.loadInbox());
+          unawaited(
+            state
+                .loadInbox(cached: true)
+                .then((_) {
+                  if (mounted) unawaited(state.prefetchTopMessages());
+                })
+                .catchError((Object _) {}),
+          );
         } else if (revision != null &&
             DateTime.now().difference(asked) < const Duration(seconds: 2)) {
           await _pauseWatch(const Duration(seconds: 5));
@@ -151,7 +165,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       unawaited(_watchChanges());
       final app = context.read<AppState>();
       if (app.authenticated && app.accounts.isNotEmpty) {
-        unawaited(app.loadInbox());
+        unawaited(app.loadInbox(cached: true));
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {

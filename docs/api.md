@@ -18,9 +18,9 @@
 | POST `/accounts/{id}/check` | 检查所选协议的认证和收发能力，不发信 | 否 |
 | GET `/accounts/{id}/folders` | 邮件服务器文件夹 | 否 |
 | POST / DELETE `/accounts/{id}/folders` | 新建 / 删除自定义服务器文件夹（禁止删除系统文件夹） | 否 |
-| GET `/messages` | 统一或单账户最近邮件 | 否 |
+| GET `/messages` | 统一或单账户最近邮件（支持 `?cached=true` 优先读服务端缓存并后台增量同步） | 否 |
 | GET `/messages/search` | 本地缓存全文搜索（支持 `from:` / `to:` / `subject:` / `has:attachment` / `is:unread` / `is:starred`，扫描最近 5000 封） | 否 |
-| GET `/messages/{id}` | 邮件正文、收件人、附件列表、退订/会议邀请/认证元数据 | 否 |
+| GET `/messages/{id}` | 邮件正文、收件人、附件列表、退订/会议邀请/认证元数据（支持 `?cached=true` 命中缓存直出） | 否 |
 | GET `/messages/{id}/raw` | 下载 RFC 822 原始 MIME `.eml` 源码（`?inline=true` 用于阅读器源码查看，最大 32 MiB） | 否 |
 | PATCH `/messages/{id}/seen` | 设置已读状态 | 否 |
 | POST `/messages/{id}/trash` | 移入原邮箱垃圾箱 | 否 |

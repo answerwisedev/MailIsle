@@ -279,10 +279,13 @@ class MailController(private val service: MailService, private val send: SendSer
 
     @GetMapping("/messages", produces=[MediaType.APPLICATION_JSON_VALUE])
     fun inbox(@RequestParam(required=false) accountId: String?, @RequestParam(defaultValue="INBOX") folder: String,
-        @RequestParam(defaultValue="50") limit: Int, request: HttpServletRequest): ResponseEntity<ByteArray> {
+        @RequestParam(defaultValue="50") limit: Int, @RequestParam(defaultValue="false") cached: Boolean,
+        request: HttpServletRequest): ResponseEntity<ByteArray> {
         if (limit !in 1..100) throw ApiException(400,"每次最多读取 100 封邮件")
         val ownerId = owner(request).id
-        return inboxResponses.render(ownerId,service.inbox(ownerId,accountId,folder,limit))
+        val view = if (cached) service.cachedInbox(ownerId,accountId,folder,limit)
+            else service.inbox(ownerId,accountId,folder,limit)
+        return inboxResponses.render(ownerId,view)
     }
     @GetMapping("/messages/search")
     fun search(@RequestParam(defaultValue="") q: String, @RequestParam(required=false) accountId: String?,
@@ -292,9 +295,11 @@ class MailController(private val service: MailService, private val send: SendSer
         return ApiResponse(data = service.search(owner(request).id,q,accountId,hasAttachment,unreadOnly,limit))
     }
     @GetMapping("/messages/{id}", produces=[MediaType.APPLICATION_JSON_VALUE])
-    fun detail(@PathVariable id: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
+    fun detail(@PathVariable id: String, @RequestParam(defaultValue="false") cached: Boolean,
+        request: HttpServletRequest): ResponseEntity<ByteArray> {
         val ownerId = owner(request).id
-        return messageResponses.render(ownerId,service.detail(ownerId,id),id)
+        val view = if (cached) service.cachedDetail(ownerId,id) else service.detail(ownerId,id)
+        return messageResponses.render(ownerId,view,id)
     }
     @PatchMapping("/messages/{id}/seen") fun seen(@PathVariable id: String, @RequestBody input: SeenInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.seen(owner(request).id,id,input.seen); return ApiResponse(data = true)

@@ -590,8 +590,9 @@ class _MessageReaderState extends State<MessageReader> {
         color: surfaceBg(context),
         child: Column(
           children: [
-            if (snapshot.connectionState == ConnectionState.waiting &&
-                _overrideFuture != null)
+            if ((snapshot.connectionState == ConnectionState.waiting &&
+                    _overrideFuture != null) ||
+                _loadingRaw)
               const LinearProgressIndicator(minHeight: 2),
             if (_historyBackStack.isNotEmpty)
               Material(
@@ -1479,6 +1480,7 @@ class _MessageReaderState extends State<MessageReader> {
                           ),
                           hintText:
                               '快速回复给 ${m.from.name.isEmpty ? m.from.email : m.from.name}…',
+                          hintMaxLines: 1,
                         ),
                       ),
                     ),

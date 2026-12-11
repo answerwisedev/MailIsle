@@ -1,6 +1,7 @@
 package ac.answer.mailisle
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.support.JdbcTransactionManager
 import org.springframework.stereotype.Service
@@ -15,7 +16,8 @@ data class InboxView(val messages: List<MessageSummary>, val failures: List<Mail
 @Service
 class MailService(private val accounts: AccountRepository, private val gateways: GatewayRegistry, private val ids: MessageIds,
     private val cache: MailCache, private val mailboxLocks: MailboxLocks = MailboxLocks(),
-    private val mailboxReads: MailboxReads = MailboxReads()) {
+    private val mailboxReads: MailboxReads = MailboxReads(),
+    private val conversations: ObjectProvider<ConversationService>? = null) {
     internal fun locator(id: String): MessageLocator = ids.decode(id)
     fun inbox(ownerId: String, accountId: String?, folder: String, limit: Int): InboxView {
         if (accountId == null && folder != "INBOX") throw ApiException(400,"统一收件箱仅聚合 INBOX，其他文件夹请选择具体账户")
@@ -37,10 +39,38 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val messages = results.flatMap { it.messages }.sortedByDescending { it.receivedAt }.take(limit)
         return InboxView(messages,results.flatMap { it.failures })
     }
+    /** Cache-first INBOX read: returns persisted summaries immediately and triggers background incremental sync. */
+    fun cachedInbox(ownerId: String, accountId: String?, folder: String, limit: Int): InboxView {
+        if (accountId == null && folder != "INBOX") throw ApiException(400,"统一收件箱仅聚合 INBOX，其他文件夹请选择具体账户")
+        if (!folder.equals("INBOX", ignoreCase = true)) return inbox(ownerId,accountId,folder,limit)
+        val activeIds = if (accountId == null) {
+            accounts.list(ownerId).map { it.id }.toSet()
+        } else {
+            setOf(accounts.get(ownerId,accountId).view.id)
+        }
+        if (activeIds.isEmpty()) return InboxView(emptyList(),emptyList())
+        val cached = cache.cachedInbox(ownerId,activeIds,accountId,folder,limit)
+        if (cached.isNotEmpty()) {
+            runCatching { conversations?.ifAvailable?.startSync(ownerId) }
+            return InboxView(cached,emptyList())
+        }
+        return inbox(ownerId,accountId,folder,limit)
+    }
     fun detail(ownerId: String, id: String): MessageDetail {
         val locator = ids.decode(id)
         val account = accounts.get(ownerId,locator.accountId)
-        return gateways.forAccount(account).detail(account,locator)
+        val detail = gateways.forAccount(account).detail(account,locator)
+        runCatching { cache.upsert(account,detail.summary,detail) }
+        return detail
+    }
+    /** Cache-first body read: serves stored v2 detail immediately and writes through on IMAP miss. */
+    fun cachedDetail(ownerId: String, id: String): MessageDetail {
+        val locator = ids.decode(id)
+        val account = accounts.get(ownerId,locator.accountId)
+        cache.cachedDetailBySummaryId(ownerId,locator.accountId,id)?.let { return it }
+        val detail = gateways.forAccount(account).detail(account,locator)
+        runCatching { cache.upsert(account,detail.summary,detail) }
+        return detail
     }
     fun rawMessage(ownerId: String, id: String): AttachmentDownload {
         if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后导出原始邮件")
@@ -59,13 +89,17 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         mailboxLocks.withAccount(locator.accountId) {
             val account = accounts.get(ownerId,locator.accountId)
             gateways.forAccount(account).setSeen(account,locator,value)
+            cache.updateFlagsBySummaryId(ownerId,locator.accountId,id,unread=!value)
         }
     }
     fun starred(ownerId: String, id: String, value: Boolean) {
         if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
         val locator=ids.decode(id)
         val account=accounts.get(ownerId,locator.accountId)
-        mailboxLocks.withAccount(account.view.id) { gateways.forAccount(account).setStarred(account,locator,value) }
+        mailboxLocks.withAccount(account.view.id) {
+            gateways.forAccount(account).setStarred(account,locator,value)
+            cache.updateFlagsBySummaryId(ownerId,locator.accountId,id,starred=value)
+        }
     }
     fun trash(ownerId: String, id: String, evictCache: Boolean = true) {
         if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")

@@ -683,6 +683,51 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         return summary
     }
 
+    /** Fast PostgreSQL/H2 cache read for INBOX listings without blocking on remote IMAP. */
+    fun cachedInbox(
+        ownerId: String,
+        activeAccountIds: Set<String>,
+        accountId: String?,
+        folder: String,
+        limit: Int,
+    ): List<MessageSummary> {
+        if (activeAccountIds.isEmpty() || limit <= 0) return emptyList()
+        return collectRecent(ownerId, limit, includeParticipantMetadata = false) { row ->
+            val summary = row.summary
+            val matches = summary.accountId in activeAccountIds &&
+                (accountId == null || summary.accountId == accountId) &&
+                !summary.inTrash &&
+                summary.folder.equals(folder, ignoreCase = true)
+            if (matches) row else null
+        }.map { it.summary }
+    }
+
+    /** O(1) lookup of a cached body by encoded message summary ID, preserving latest summary flags. */
+    fun cachedDetailBySummaryId(ownerId: String, accountId: String, summaryId: String): MessageDetail? {
+        val summary = headers(ownerId, accountId)[summaryId] ?: return null
+        val cacheId = sha256(accountId + "|" + (summary.messageId?.takeIf { it.isNotBlank() } ?: summary.id))
+        val json = jdbc.query(
+            "SELECT detail_json FROM mail_cache WHERE owner_id=? AND id=? AND detail_json IS NOT NULL",
+            { rs, _ -> rs.getString(1) }, ownerId, cacheId
+        ).firstOrNull() ?: return null
+        val detail = runCatching { readDetail(ownerId, cacheId, json, null) }.getOrNull() ?: return null
+        if (detail.contentVersion < MAIL_CONTENT_VERSION) return null
+        return detail.copy(summary = summary, messageId = summary.messageId)
+    }
+
+    /** Synchronize read/starred flags in mail_cache after a classic /messages/{id} flag mutation. */
+    fun updateFlagsBySummaryId(
+        ownerId: String,
+        accountId: String,
+        summaryId: String,
+        unread: Boolean? = null,
+        starred: Boolean? = null,
+    ) {
+        val summary = headers(ownerId, accountId)[summaryId] ?: return
+        val cacheId = sha256(accountId + "|" + (summary.messageId?.takeIf { it.isNotBlank() } ?: summary.id))
+        runCatching { flags(ownerId, cacheId, starred = starred, unread = unread) }
+    }
+
     @Synchronized
     fun markRead(ownerId: String, entries: List<CachedMail>) {
         if (entries.isEmpty()) return
