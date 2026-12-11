@@ -158,9 +158,9 @@ class ChatBubbleState extends State<ChatBubble> {
                         if (widget.showSubject && s.subject.isNotEmpty) ...[
                           Text(
                             s.subject,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
-                              color: muted,
+                              color: mutedColor(context),
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -227,18 +227,18 @@ class ChatBubbleState extends State<ChatBubble> {
                                   Padding(
                                     padding: const EdgeInsets.only(top: 6),
                                     child: ActionChip(
-                                      avatar: const Icon(
+                                      avatar: Icon(
                                         Icons.key_outlined,
                                         size: 15,
-                                        color: accent,
+                                        color: accentColor(context),
                                       ),
                                       visualDensity: VisualDensity.compact,
                                       label: Text(
                                         '复制验证码 $otp',
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w700,
-                                          color: accent,
+                                          color: accentColor(context),
                                         ),
                                       ),
                                       onPressed: () {
@@ -266,19 +266,19 @@ class ChatBubbleState extends State<ChatBubble> {
                           children: [
                             Text(
                               chatTime(s.receivedAt),
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10,
-                                color: muted,
+                                color: mutedColor(context),
                               ),
                             ),
                             if (own) ...[
                               const SizedBox(width: 5),
-                              const Tooltip(
+                              Tooltip(
                                 message: '已提交给邮件服务器',
                                 child: Icon(
                                   Icons.check,
                                   size: 13,
-                                  color: accent,
+                                  color: accentColor(context),
                                 ),
                               ),
                             ],

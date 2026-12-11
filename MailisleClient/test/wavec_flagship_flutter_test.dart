@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:mailisle/api_client.dart';
 import 'package:mailisle/app_state.dart';
 import 'package:mailisle/models.dart';
+import 'package:mailisle/ui/chat_link_text.dart';
 import 'package:mailisle/ui/mail_shell.dart';
 import 'package:mailisle/ui/message_reader.dart';
 import 'package:mailisle/ui/productivity_dialog.dart';
@@ -51,6 +52,20 @@ void main() {
     expect(parseHexColor('#2563eb'), const Color(0xFF2563EB));
     expect(trCode('zh', '标签', 'Labels'), '标签');
     expect(trCode('en', '标签', 'Labels'), 'Labels');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: darkMailTheme(),
+        home: const Scaffold(
+          body: ChatLinkText(text: '深色模式对话正文', links: []),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final selectable = tester.widget<SelectableText>(
+      find.byType(SelectableText),
+    );
+    expect(selectable.style?.color, const Color(0xFFE4EFE9));
   });
 
   test(

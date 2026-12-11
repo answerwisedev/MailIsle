@@ -78,6 +78,8 @@ class _ChatLinkTextState extends State<ChatLinkText> {
 
   @override
   Widget build(BuildContext context) {
+    final linkColor = accentColor(context);
+    final textColor = inkColor(context);
     final spans = <InlineSpan>[];
     var cursor = 0;
     final links = _recognizers.keys.toList()
@@ -90,10 +92,10 @@ class _ChatLinkTextState extends State<ChatLinkText> {
       spans.add(
         TextSpan(
           text: widget.text.substring(link.start, link.end),
-          style: const TextStyle(
-            color: accent,
+          style: TextStyle(
+            color: linkColor,
             decoration: TextDecoration.underline,
-            decorationColor: accent,
+            decorationColor: linkColor,
           ),
           mouseCursor: SystemMouseCursors.click,
           recognizer: _recognizers[link],
@@ -106,7 +108,7 @@ class _ChatLinkTextState extends State<ChatLinkText> {
     }
     return SelectableText.rich(
       TextSpan(children: spans),
-      style: const TextStyle(fontSize: 14, height: 1.7, color: ink),
+      style: TextStyle(fontSize: 14, height: 1.7, color: textColor),
     );
   }
 }

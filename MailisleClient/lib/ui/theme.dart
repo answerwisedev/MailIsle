@@ -46,6 +46,12 @@ Color borderLine(BuildContext context) =>
 Color accentColor(BuildContext context) =>
     isDarkTheme(context) ? const Color(0xFF5FC69A) : accent;
 
+Color inkColor(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFFE4EFE9) : ink;
+
+Color mutedColor(BuildContext context) =>
+    isDarkTheme(context) ? const Color(0xFF9CB3A8) : muted;
+
 Color parseHexColor(String hex, [Color fallback = accent]) {
   final cleaned = hex.trim().replaceFirst('#', '');
   if (cleaned.length == 6) {

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show mapEquals, ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
@@ -22,7 +23,7 @@ class MailHtmlBody extends StatefulWidget {
 }
 
 class _MailHtmlBodyState extends State<MailHtmlBody> {
-  final _externalImages = ValueNotifier(false);
+  final _externalImages = ValueNotifier(true);
   final _closing = ValueNotifier(false);
   bool _imageLoadFailed = false;
   bool _hasExternal = false;
@@ -36,7 +37,7 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     final sameMessage =
         previous.summary.id == current.summary.id &&
         previous.summary.accountId == current.summary.accountId;
-    if (!sameMessage) _externalImages.value = false;
+    if (!sameMessage) _externalImages.value = true;
     if (_imageLoadFailed ||
         !sameMessage ||
         !mapEquals(_inlineLocations(previous), _inlineLocations(current))) {
@@ -98,7 +99,7 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     );
     final embedded = isMailDataImage(source);
     final external = isExternalMailImage(source);
-    if (external && !_hasExternal) {
+    if (external && !_hasExternal && !_externalImages.value) {
       _hasExternal = true;
       // The HTML renderer is still building its children.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -156,13 +157,112 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     );
   }
 
+  static final _hexColor = RegExp(r'^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$');
+  static final _rgbColor = RegExp(
+    r'^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$',
+    caseSensitive: false,
+  );
+
+  static Color? _parseCssColor(String? raw) {
+    if (raw == null) return null;
+    final value = raw.trim().toLowerCase().replaceAll('!important', '').trim();
+    if (value.isEmpty ||
+        value == 'transparent' ||
+        value == 'none' ||
+        value == 'inherit' ||
+        value == 'initial') {
+      return null;
+    }
+    if (value == 'black') return const Color(0xFF000000);
+    if (value == 'white') return const Color(0xFFFFFFFF);
+    if (value == 'gray' || value == 'grey') return const Color(0xFF808080);
+    final hex = _hexColor.firstMatch(value);
+    if (hex != null) {
+      var digits = hex.group(1)!;
+      if (digits.length == 3) {
+        digits =
+            '${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}';
+      }
+      final parsed = int.tryParse('FF$digits', radix: 16);
+      return parsed == null ? null : Color(parsed);
+    }
+    final rgb = _rgbColor.firstMatch(value);
+    if (rgb != null) {
+      final a = double.tryParse(rgb.group(4) ?? '1') ?? 1.0;
+      if (a <= 0.05) return null;
+      return Color.fromARGB(
+        255,
+        int.parse(rgb.group(1)!).clamp(0, 255),
+        int.parse(rgb.group(2)!).clamp(0, 255),
+        int.parse(rgb.group(3)!).clamp(0, 255),
+      );
+    }
+    return null;
+  }
+
+  static Map<String, String> _inlineStyleMap(dom.Element element) {
+    final style = element.attributes['style'];
+    if (style == null || style.isEmpty) return const {};
+    final map = <String, String>{};
+    for (final part in style.split(';')) {
+      final sep = part.indexOf(':');
+      if (sep <= 0) continue;
+      final key = part.substring(0, sep).trim().toLowerCase();
+      final val = part.substring(sep + 1).trim();
+      if (key.isNotEmpty && val.isNotEmpty) map[key] = val;
+    }
+    return map;
+  }
+
+  static Color? _explicitBackground(dom.Element element) {
+    final styles = _inlineStyleMap(element);
+    final direct =
+        _parseCssColor(styles['background-color']) ??
+        _parseCssColor(styles['background']) ??
+        _parseCssColor(element.attributes['bgcolor']);
+    return direct;
+  }
+
+  static bool _hasLightBackgroundAncestor(dom.Element element) {
+    dom.Element? cursor = element;
+    while (cursor != null) {
+      final bg = _explicitBackground(cursor);
+      if (bg != null) return bg.computeLuminance() > 0.45;
+      cursor = cursor.parent;
+    }
+    return false;
+  }
+
+  static Map<String, String>? _darkModeStyles(dom.Element element) {
+    final styles = _inlineStyleMap(element);
+    final ownBg = _explicitBackground(element);
+    final ownFg =
+        _parseCssColor(styles['color']) ??
+        _parseCssColor(element.attributes['color']);
+    if (ownBg != null && ownBg.computeLuminance() > 0.45) {
+      if (ownFg == null) return const {'color': '#182d32'};
+      return null;
+    }
+    if (_hasLightBackgroundAncestor(element)) return null;
+    if (ownFg != null && ownFg.computeLuminance() < 0.35) {
+      return const {'color': '#e4efe9'};
+    }
+    if (element.localName == 'a' &&
+        (ownFg == null || ownFg.computeLuminance() < 0.35)) {
+      return const {'color': '#5fc69a'};
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final dark = isDarkTheme(context);
     final body = HtmlWidget(
       widget.mail.bodyHtml ?? '',
-      rebuildTriggers: [_imageSources],
+      rebuildTriggers: [_imageSources, dark],
       factoryBuilder: _MailWidgetFactory.new,
-      textStyle: const TextStyle(fontSize: 15, height: 1.5, color: ink),
+      textStyle: TextStyle(fontSize: 15, height: 1.5, color: inkColor(context)),
+      customStylesBuilder: dark ? _darkModeStyles : null,
       customWidgetBuilder: (element) {
         if (element.localName != 'img') return null;
         if (isHiddenMailImage(element)) return const SizedBox.shrink();

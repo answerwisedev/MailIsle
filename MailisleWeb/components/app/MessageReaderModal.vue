@@ -38,7 +38,7 @@ const emit = defineEmits<{
 const auth = useAuthStore()
 const mail = useMailStore()
 
-const showExternalImages = ref(false)
+const showExternalImages = ref(true)
 const preferPlainText = ref(false)
 const cidBlobUrls = ref<Record<string, string>>({})
 const downloadingPart = ref<string | null>(null)
@@ -197,7 +197,7 @@ function revokeBlobUrls() {
 
 async function loadCidImages(detail: MessageDetail) {
   revokeBlobUrls()
-  showExternalImages.value = false
+  showExternalImages.value = true
   preferPlainText.value = !detail.bodyHtml
   confirmDelete.value = false
 

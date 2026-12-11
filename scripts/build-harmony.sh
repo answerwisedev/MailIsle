@@ -29,16 +29,12 @@ mkdir -p "$project/node_modules"
 ln -sfn "$sdk/packages/flutter_tools/hvigor" "$project/node_modules/flutter-hvigor-plugin"
 
 for directory in lib assets; do
-  if [[ ! -e "$flutter_project/$directory" ]]; then
-    ln -s "$root/MailisleClient/$directory" "$flutter_project/$directory"
-  fi
+  ln -sfn "$root/MailisleClient/$directory" "$flutter_project/$directory"
 done
 cp "$root/MailisleClient/pubspec.lock" "$flutter_project/"
 # Flutter expects an `ohos` entry next to pubspec.yaml. It resolves to the
 # canonical DevEco project so Hvigor builds and signs that project directly.
-if [[ ! -e "$flutter_project/ohos" ]]; then
-  ln -s ../.. "$flutter_project/ohos"
-fi
+ln -sfn ../.. "$flutter_project/ohos"
 if [[ ! -f "$project/build-profile.json5" ]]; then
   cp "$project/build-profile.template.json5" "$project/build-profile.json5"
 fi

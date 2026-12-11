@@ -8,7 +8,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mailisle/api_client.dart';
@@ -215,33 +214,54 @@ void main() {
     );
   });
 
-  testWidgets('the HTML reader detects external images during rendering', (
+  testWidgets('the HTML reader loads external images automatically while hiding tracking pixels', (
     tester,
   ) async {
     final files = _TrackedAttachments([photo]);
-    Future<void> render(String source) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: MailHtmlBody(
-              mail: detail(html: source, files: files),
-            ),
-          ),
-        ),
+    final requests = <Uri>[];
+    final state = AppState(MemoryStorage())
+      ..api = ApiClient(
+        'https://mail.example.test',
+        client: MockClient((_) async => jsonResponse(true)),
       );
-      await tester.pumpAndSettle();
+    addTearDown(state.dispose);
+    Future<void> render(String source) async {
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            ChangeNotifierProvider.value(
+              value: state,
+              child: MaterialApp(
+                home: Scaffold(
+                  body: MailHtmlBody(
+                    mail: detail(html: source, files: files),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        },
+        () => MockClient((req) async {
+          requests.add(req.url);
+          return http.Response.bytes(base64Decode(pixel), 200);
+        }),
+      );
     }
 
     await render('<img src="https://example.test/photo.png" alt="外部图">');
-    expect(find.text('显示外部图片'), findsOneWidget);
-    expect(find.text('外部图片：外部图'), findsOneWidget);
+    expect(find.text('显示外部图片'), findsNothing);
+    expect(requests.map((u) => u.toString()), ['https://example.test/photo.png']);
+    expect(find.byType(Image), findsOneWidget);
     expect(files.reads, 0);
 
+    requests.clear();
     await render('<img src="https://example.test/pixel" width="1">');
     expect(find.text('显示外部图片'), findsNothing);
+    expect(requests, isEmpty);
   });
 
-  testWidgets('allowing external images keeps the parsed mail body', (
+  testWidgets('loading external images keeps the parsed mail body', (
     tester,
   ) async {
     var downloads = 0;
@@ -254,25 +274,16 @@ void main() {
     final mail = detail(
       html: '<p>正文一直可见</p><img src="https://example.test/img" alt="配图">',
     );
-    await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
-          home: Scaffold(body: MailHtmlBody(mail: mail)),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final html = find.byType(HtmlWidget);
-    final before = tester.widget<HtmlWidget>(html).rebuildTriggers;
-    final body = find.text('正文一直可见', findRichText: true);
-    expect(body, findsOneWidget);
-    final renderedBody = tester.widget(body);
-    expect(downloads, 0);
-
     await http.runWithClient(
       () async {
-        await tester.tap(find.text('显示外部图片'));
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: state,
+            child: MaterialApp(
+              home: Scaffold(body: MailHtmlBody(mail: mail)),
+            ),
+          ),
+        );
         await tester.pumpAndSettle();
       },
       () => MockClient((_) async {
@@ -282,8 +293,7 @@ void main() {
     );
     expect(downloads, 1);
     expect(find.byType(Image), findsOneWidget);
-    expect(tester.widget(body), same(renderedBody));
-    expect(tester.widget<HtmlWidget>(html).rebuildTriggers, before);
+    expect(find.text('正文一直可见', findRichText: true), findsOneWidget);
   });
 
   testWidgets('resizing the HTML reader keeps its parsed body', (tester) async {
@@ -1050,7 +1060,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(MailImageView), findsNWidgets(3));
+      expect(find.byType(MailImageView), findsNWidgets(4));
       return mail;
     }
 
@@ -1070,6 +1080,7 @@ void main() {
       find.byType(MailImageView),
     );
     expect(thumbnails.map((view) => view.image.attachment?.part), [
+      null,
       null,
       second.part,
       photo.part,
@@ -1942,12 +1953,6 @@ void main() {
       );
       expect(attachments, findsNWidgets(6));
       expect(downloads, files.take(6));
-      expect(externalDownloads, 0);
-
-      await tester.tap(find.text('加载 7 张外部图片'));
-      await tester.pumpAndSettle();
-      expect(attachments, findsNWidgets(6));
-      expect(downloads, files.take(6));
       expect(externalDownloads, 6);
 
       final more = find.text('显示其余 2 张图片');
@@ -1961,7 +1966,7 @@ void main() {
   );
 
   testWidgets(
-    'remote image consent works inside chat, without navigating to original',
+    'remote images load automatically inside chat, without navigating to original',
     (tester) async {
       var requests = 0;
       final downloads = <String>[];
@@ -1983,22 +1988,12 @@ void main() {
         },
       );
       await media(tester, mail, session);
-      expect(requests, 0);
-      expect(downloads, [photo.part, broken.part]);
-      expect(find.byType(Image), findsOneWidget);
-      final thumbnail = find.byWidgetPredicate(
-        (widget) => widget is MailImageView && widget.image.attachment == photo,
-      );
-      final previous = tester.state(thumbnail);
-      await tester.tap(find.text('加载 1 张外部图片'));
-      await tester.pumpAndSettle();
       await tester.runAsync(
         () async => Future<void>.delayed(const Duration(milliseconds: 100)),
       );
       await tester.pumpAndSettle();
       expect(requests, 1);
       expect(downloads, [photo.part, broken.part]);
-      expect(tester.state(thumbnail), same(previous));
       expect(find.byType(Image), findsNWidgets(2));
       expect(tester.takeException(), isNull);
     },

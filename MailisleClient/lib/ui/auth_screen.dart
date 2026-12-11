@@ -320,22 +320,22 @@ class _AuthScreenState extends State<AuthScreen> {
                             color: accent,
                           ),
                           const SizedBox(height: 34),
-                          const Text(
+                          Text(
                             '分散的来信，\n在这里靠岸。',
                             style: TextStyle(
                               fontSize: 46,
                               fontWeight: FontWeight.w700,
                               height: 1.3,
-                              color: ink,
+                              color: inkColor(context),
                             ),
                           ),
                           const SizedBox(height: 24),
-                          const Text(
+                          Text(
                             '把不同账号、不同域名的邮件，\n放进同一个清晰、有序的工作空间。',
                             style: TextStyle(
                               fontSize: 17,
                               height: 1.8,
-                              color: Color(0xFF526C63),
+                              color: mutedColor(context),
                             ),
                           ),
                           const Spacer(),

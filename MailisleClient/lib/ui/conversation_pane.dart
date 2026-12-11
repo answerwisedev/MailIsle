@@ -1232,7 +1232,7 @@ class _ChatPaneState extends State<ChatPane> {
                       hint: const Text('选择发件人'),
                       disabledHint: Text(_from ?? '选择发件人'),
                       style: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(fontSize: 12, color: ink),
+                          ?.copyWith(fontSize: 12, color: inkColor(context)),
                       isDense: true,
                       items: _state.accounts
                           .expand(

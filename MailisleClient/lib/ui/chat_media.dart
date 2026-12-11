@@ -183,7 +183,7 @@ class _ChatMailMediaState extends State<ChatMailMedia> {
   static const _initialThumbnailCount = 6;
 
   MailMediaSession? _session;
-  bool _external = false, _more = false;
+  bool _external = true, _more = false;
   MailMediaSession get session => _session ??=
       widget.session ?? context.read<AppState>().mediaSession(widget.mail);
 
@@ -209,7 +209,7 @@ class _ChatMailMediaState extends State<ChatMailMedia> {
       );
       if (identical(previous, _session)) return;
     }
-    _external = false;
+    _external = true;
     final oldSummary = oldWidget.mail.summary;
     final summary = widget.mail.summary;
     if (oldSummary.id != summary.id || oldSummary.accountId != summary.accountId) {

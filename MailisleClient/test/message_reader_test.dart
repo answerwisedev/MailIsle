@@ -2147,7 +2147,7 @@ void main() {
     expect(mailBodyDocument(refreshed), same(parsed));
     expect(tester.takeException(), isNull);
   });
-  testWidgets('external mail images render only after explicit permission', (
+  testWidgets('external mail images render automatically without auth headers', (
     tester,
   ) async {
     const pixel =
@@ -2164,12 +2164,7 @@ void main() {
           ),
           width: 320,
         );
-        expect(find.text('显示外部图片'), findsOneWidget);
-        expect(find.text('外部图片：附件图示'), findsOneWidget);
-        expect(find.byType(Image), findsNothing);
-        expect(requests, isEmpty);
-        await tester.tap(find.text('显示外部图片'));
-        await tester.pumpAndSettle();
+        expect(find.text('显示外部图片'), findsNothing);
         expect(requests.single.url.host, 'tracker.invalid');
         expect(requests.single.headers.containsKey('authorization'), isFalse);
         expect(find.text('正在加载图片…'), findsOneWidget);
