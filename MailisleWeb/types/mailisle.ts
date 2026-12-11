@@ -299,6 +299,21 @@ export interface MessageDetail {
   authStatus?: MailAuthStatus | null
 }
 
+export interface ContactHistoryItem {
+  id: string
+  summary: MessageSummary
+  outgoing: boolean
+  sameSubject: boolean
+}
+
+export interface ContactHistoryResponse {
+  email: string
+  conversationId: string
+  totalCount: number
+  entries: ContactHistoryItem[]
+  accountIds: string[]
+}
+
 export interface MailboxFailure {
   accountId: string
   accountName: string

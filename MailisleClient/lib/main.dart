@@ -5,6 +5,7 @@ import 'app_state.dart';
 import 'storage/client_storage.dart';
 import 'ui/auth_screen.dart';
 import 'ui/chat_shell.dart';
+import 'ui/mail_shell.dart';
 import 'ui/theme.dart';
 
 void main() {
@@ -59,11 +60,12 @@ class MailIsleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
     value: state,
-    child: Selector<AppState, ({bool starting, bool authenticated, ThemeMode themeMode})>(
+    child: Selector<AppState, ({bool starting, bool authenticated, ThemeMode themeMode, String homeMode})>(
       selector: (_, state) => (
         starting: state.starting,
         authenticated: state.authenticated,
         themeMode: state.themeMode,
+        homeMode: state.homeMode,
       ),
       builder: (context, session, _) => MaterialApp(
         key: ValueKey(session.authenticated),
@@ -75,7 +77,9 @@ class MailIsleApp extends StatelessWidget {
         home: session.starting
             ? _startingScreen
             : session.authenticated
-            ? ChatShell(autoSync: autoSync)
+            ? (session.homeMode == 'chat'
+                  ? ChatShell(autoSync: autoSync)
+                  : MailShell(autoSync: autoSync))
             : const AuthScreen(),
       ),
     ),

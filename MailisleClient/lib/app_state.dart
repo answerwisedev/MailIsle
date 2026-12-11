@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/services.dart';
@@ -75,7 +76,8 @@ class AppState extends ChangeNotifier {
       ownerId = '',
       filter = '',
       folder = 'INBOX',
-      localeCode = 'zh';
+      localeCode = 'zh',
+      homeMode = 'mail';
   ThemeMode themeMode = ThemeMode.system;
   String? error, selectedAccountId, selectedMessageId;
   List<MailAccount> accounts = [];
@@ -331,6 +333,7 @@ class AppState extends ChangeNotifier {
         storage.preference('owner:$serverUrl'),
         storage.preference('ui_theme'),
         storage.preference('ui_locale'),
+        storage.preference('ui_home_mode'),
       ]);
       themeMode = switch (session[2]) {
         'dark' => ThemeMode.dark,
@@ -339,6 +342,9 @@ class AppState extends ChangeNotifier {
       };
       if (session[3] == 'en' || session[3] == 'zh') {
         localeCode = session[3]!;
+      }
+      if (session[4] == 'mail' || session[4] == 'chat') {
+        homeMode = session[4]!;
       }
       api.token = session[0];
       final savedOwner = session[1];
@@ -1360,6 +1366,161 @@ class AppState extends ChangeNotifier {
     localeCode = code == 'en' ? 'en' : 'zh';
     notifyListeners();
     await storage.setPreference('ui_locale', localeCode);
+  }
+
+  Future<void> setHomeMode(String mode) async {
+    homeMode = mode == 'chat' ? 'chat' : 'mail';
+    notifyListeners();
+    await storage.setPreference('ui_home_mode', homeMode);
+  }
+
+  static String normalizeSubjectKey(String subject) => subject
+      .trim()
+      .replaceAll(
+        RegExp(r'^((re|fwd?|fw|回复|转发)\s*[:：]\s*)+', caseSensitive: false),
+        '',
+      )
+      .trim()
+      .toLowerCase();
+
+  Future<ContactHistoryResponse> loadContactHistory(
+    String email, {
+    String? subject,
+    int limit = 50,
+    Future<void>? abortTrigger,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    final contactId = sha256.convert(utf8.encode('contact|$normalized')).toString();
+    if (!authenticated || normalized.isEmpty || !normalized.contains('@')) {
+      return ContactHistoryResponse(
+        email: normalized,
+        conversationId: contactId,
+        totalCount: 0,
+        entries: const [],
+        accountIds: const [],
+      );
+    }
+    try {
+      final data = await api.request(
+        'GET',
+        '/contacts/history',
+        query: {
+          'email': normalized,
+          'limit': '$limit',
+          if (subject != null && subject.trim().isNotEmpty) 'subject': subject.trim(),
+        },
+        abortTrigger: abortTrigger,
+      );
+      return ContactHistoryResponse.fromJson(data as Json);
+    } on ApiFailure catch (err) {
+      if (err.status != 404 && err.status != 405 && err.status != 501) rethrow;
+      // Graceful fallback for servers prior to /contacts/history.
+      final raw = await api.request(
+        'GET',
+        '/conversations/${Uri.encodeComponent(contactId)}',
+        abortTrigger: abortTrigger,
+      );
+      final list = (raw as List? ?? const [])
+          .map((e) => ChatEntry.fromJson(e as Json))
+          .toList()
+        ..sort((a, b) => b.summary.receivedAt.compareTo(a.summary.receivedAt));
+      final subjectKey = subject == null ? '' : normalizeSubjectKey(subject);
+      final items = list
+          .take(limit)
+          .map(
+            (e) => ContactHistoryItem(
+              id: e.id,
+              summary: e.summary,
+              outgoing: e.outgoing,
+              sameSubject:
+                  subjectKey.isNotEmpty &&
+                  normalizeSubjectKey(e.summary.subject) == subjectKey,
+            ),
+          )
+          .toList();
+      return ContactHistoryResponse(
+        email: normalized,
+        conversationId: contactId,
+        totalCount: items.length,
+        entries: items,
+        accountIds: items.map((e) => e.summary.accountId).toSet().toList(),
+      );
+    }
+  }
+
+  Future<MailDetail> openHistoryEntry(
+    String conversationId,
+    ContactHistoryItem item,
+  ) async {
+    if (!item.summary.id.startsWith('local:')) {
+      try {
+        final data = await api.request(
+          'GET',
+          '/messages/${Uri.encodeComponent(item.summary.id)}',
+        );
+        return MailDetail.fromJson(data as Json);
+      } catch (_) {}
+    }
+    final data = await api.request(
+      'GET',
+      '/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(item.id)}',
+      query: const {'markSeen': 'false'},
+    );
+    return MailDetail.fromJson(data as Json);
+  }
+
+  Future<Json> sendQuickReply({
+    required MailDetail replyTo,
+    required String bodyText,
+    List<DraftAttachment> attachments = const [],
+  }) async {
+    final trimmed = bodyText.trim();
+    if (trimmed.isEmpty) throw const ApiFailure('请输入回复内容');
+    final targetAccount =
+        account(replyTo.summary.accountId) ?? accounts.firstOrNull;
+    if (targetAccount == null) throw const ApiFailure('请先连接邮箱');
+    final fromEmail =
+        targetAccount.identities
+            .where(
+              (id) => replyTo.to.any(
+                (r) => r.email.toLowerCase() == id.email.toLowerCase(),
+              ),
+            )
+            .firstOrNull
+            ?.email ??
+        targetAccount.email;
+    final ownSet = ownAddresses.toSet();
+    final isOutgoing = ownSet.contains(replyTo.summary.from.email.toLowerCase());
+    final recipient = isOutgoing
+        ? (replyTo.to.firstOrNull?.email ?? replyTo.summary.from.email)
+        : (replyTo.summary.replyTo.isNotEmpty
+              ? replyTo.summary.replyTo.first.email
+              : replyTo.summary.from.email);
+    final rawSubject = replyTo.summary.subject.trim();
+    final subject = RegExp(r'^(re|回复)\s*[:：]', caseSensitive: false)
+            .hasMatch(rawSubject)
+        ? rawSubject
+        : 'Re: ${rawSubject.isEmpty ? '(无主题)' : rawSubject}';
+    final sig = signatureFor(targetAccount.id, fromEmail);
+    final quote =
+        '\n\n—— 原始邮件 ——\n> ${replyTo.bodyText.replaceAll('\n', '\n> ')}';
+    final fullBody = sig.isEmpty ? '$trimmed$quote' : '$trimmed\n\n-- \n$sig$quote';
+    final payload = <String, dynamic>{
+      'requestId': const Uuid().v4(),
+      'accountId': targetAccount.id,
+      'from': fromEmail,
+      'to': [recipient],
+      'cc': const <String>[],
+      'bcc': const <String>[],
+      'subject': subject,
+      'bodyText': fullBody,
+      if (replyTo.messageId != null && replyTo.messageId!.isNotEmpty)
+        'inReplyTo': replyTo.messageId,
+      if (replyTo.messageId != null && replyTo.messageId!.isNotEmpty)
+        'references': [replyTo.messageId],
+    };
+    final result = await api.sendMail(payload, attachments);
+    return (result as Json?) ?? const {};
   }
 
   Future<void> snoozeConversation(String conversationId, int? until) async {

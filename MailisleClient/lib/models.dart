@@ -723,3 +723,47 @@ class MailTemplateView {
     bodyHtml: j['bodyHtml'] as String?,
   );
 }
+
+class ContactHistoryItem {
+  const ContactHistoryItem({
+    required this.id,
+    required this.summary,
+    required this.outgoing,
+    this.sameSubject = false,
+  });
+  final String id;
+  final MailSummary summary;
+  final bool outgoing;
+  final bool sameSubject;
+  factory ContactHistoryItem.fromJson(Json j) => ContactHistoryItem(
+    id: j['id'] as String? ?? '',
+    summary: MailSummary.fromJson(j['summary'] as Json),
+    outgoing: j['outgoing'] == true,
+    sameSubject: j['sameSubject'] == true,
+  );
+}
+
+class ContactHistoryResponse {
+  const ContactHistoryResponse({
+    required this.email,
+    required this.conversationId,
+    required this.totalCount,
+    required this.entries,
+    required this.accountIds,
+  });
+  final String email, conversationId;
+  final int totalCount;
+  final List<ContactHistoryItem> entries;
+  final List<String> accountIds;
+  factory ContactHistoryResponse.fromJson(Json j) => ContactHistoryResponse(
+    email: j['email'] as String? ?? '',
+    conversationId: j['conversationId'] as String? ?? '',
+    totalCount: (j['totalCount'] as num?)?.toInt() ?? 0,
+    entries: ((j['entries'] as List?) ?? const [])
+        .map((e) => ContactHistoryItem.fromJson(e as Json))
+        .toList(),
+    accountIds: ((j['accountIds'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(),
+  );
+}

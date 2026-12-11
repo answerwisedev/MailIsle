@@ -11,6 +11,7 @@ import '../app_state.dart';
 import '../models.dart';
 import 'attachment_preview.dart';
 import 'compose_dialog.dart';
+import 'contact_history_panel.dart';
 import 'theme.dart';
 import 'chat_text.dart';
 import 'mail_html_body.dart';
@@ -37,14 +38,97 @@ class _MessageReaderState extends State<MessageReader> {
   bool _unsubscribing = false;
   bool _rsvping = false;
   bool _loadingRaw = false;
+  bool _showHistoryPane = false;
+  bool _threadExpanded = false;
+  bool _quickSending = false;
+  String? _historyEmailOverride;
   String? _downloading;
   MailDetail? _displayedMail;
+  Future<MailDetail>? _overrideFuture;
+  final List<MailDetail> _historyBackStack = [];
+  final _quickReply = TextEditingController();
   final _downloadLifetime = Completer<void>();
 
   @override
+  void didUpdateWidget(MessageReader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.future, widget.future)) {
+      _overrideFuture = null;
+      _historyBackStack.clear();
+      _historyEmailOverride = null;
+      _threadExpanded = false;
+      _quickReply.clear();
+    }
+  }
+
+  @override
   void dispose() {
+    _quickReply.dispose();
     _downloadLifetime.complete();
     super.dispose();
+  }
+
+  static AppState? _maybeState(BuildContext context) {
+    try {
+      return Provider.of<AppState>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _openHistoryEmail(
+    MailDetail current,
+    ContactHistoryItem item,
+    String conversationId,
+  ) {
+    final state = _maybeState(context);
+    if (state == null) return;
+    setState(() {
+      _historyBackStack.add(current);
+      _overrideFuture = state.openHistoryEntry(conversationId, item);
+      _threadExpanded = false;
+    });
+  }
+
+  void _openThreadSummary(MailDetail current, MailSummary summary) {
+    final state = _maybeState(context);
+    if (state == null) return;
+    setState(() {
+      _historyBackStack.add(current);
+      _overrideFuture = state.openMessage(summary);
+      _threadExpanded = false;
+    });
+  }
+
+  void _popHistoryEmail() {
+    if (_historyBackStack.isEmpty) return;
+    final previous = _historyBackStack.removeLast();
+    setState(() {
+      _overrideFuture = _historyBackStack.isEmpty
+          ? null
+          : Future.value(previous);
+      _displayedMail = previous;
+      _threadExpanded = false;
+    });
+  }
+
+  Future<void> _sendQuickReply(MailDetail mail) async {
+    final state = _maybeState(context);
+    final text = _quickReply.text.trim();
+    if (state == null || text.isEmpty || _quickSending) return;
+    setState(() => _quickSending = true);
+    try {
+      await state.sendQuickReply(replyTo: mail, bodyText: text);
+      if (!mounted) return;
+      _quickReply.clear();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已发送回复')));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _quickSending = false);
+    }
   }
 
   Future<void> _download(MailDetail mail, MailAttachment attachment) async {
@@ -439,8 +523,8 @@ class _MessageReaderState extends State<MessageReader> {
 
   @override
   Widget build(BuildContext context) => FutureBuilder<MailDetail>(
-    future: widget.future,
-    initialData: widget.initialDetail,
+    future: _overrideFuture ?? widget.future,
+    initialData: _overrideFuture == null ? widget.initialDetail : _displayedMail,
     builder: (context, snapshot) {
       final dismissing = ModalRoute.of(context)?.isActive == false;
       final failure = dismissing ? null : snapshot.error;
@@ -485,10 +569,52 @@ class _MessageReaderState extends State<MessageReader> {
           .toLocal()
           .toString()
           .substring(0, 16);
-      return ColoredBox(
+      final state = _maybeState(context);
+      final participants = state == null
+          ? const <SenderIdentity>[]
+          : extractHistoryParticipants(mail, state.ownAddresses);
+      final primaryHistoryEmail =
+          _historyEmailOverride ??
+          (participants.isNotEmpty ? participants.first.email : m.from.email);
+      final subjectKey = AppState.normalizeSubjectKey(m.subject);
+      final threadSiblings = state == null || subjectKey.isEmpty
+          ? const <MailSummary>[]
+          : state.messages
+                .where(
+                  (other) =>
+                      other.id != m.id &&
+                      AppState.normalizeSubjectKey(other.subject) == subjectKey,
+                )
+                .toList(growable: false);
+      final readerBody = ColoredBox(
         color: surfaceBg(context),
         child: Column(
           children: [
+            if (_historyBackStack.isNotEmpty)
+              Container(
+                width: double.infinity,
+                color: softAccentBg(context),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: [
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: _popHistoryEmail,
+                      icon: const Icon(Icons.arrow_back_rounded, size: 17),
+                      label: Text(
+                        '返回上一封：${_historyBackStack.last.summary.subject}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (cached != null)
               Container(
                 width: double.infinity,
@@ -555,6 +681,38 @@ class _MessageReaderState extends State<MessageReader> {
                           size: 20,
                         ),
                       ),
+                      if (state != null && state.authenticated)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            final wideReader =
+                                MediaQuery.sizeOf(context).width >= 1080;
+                            if (wideReader) {
+                              setState(
+                                () => _showHistoryPane = !_showHistoryPane,
+                              );
+                            } else {
+                              unawaited(
+                                showContactHistorySheet(
+                                  context,
+                                  mail: mail,
+                                  initialEmail: primaryHistoryEmail,
+                                  participants: participants,
+                                  onSelectEntry: (item, cid) =>
+                                      _openHistoryEmail(mail, item, cid),
+                                ),
+                              );
+                            }
+                          },
+                          tooltip: '往来历史',
+                          icon: Icon(
+                            Icons.history_rounded,
+                            size: 20,
+                            color: _showHistoryPane
+                                ? accentColor(context)
+                                : null,
+                          ),
+                        ),
                       TextButton.icon(
                         style: TextButton.styleFrom(
                           visualDensity: VisualDensity.compact,
@@ -1022,19 +1180,226 @@ class _MessageReaderState extends State<MessageReader> {
                                                 ),
                                               ),
                                             const SizedBox(height: 6),
-                                            Text(
-                                              time,
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                color: muted,
-                                              ),
+                                            Wrap(
+                                              spacing: 10,
+                                              runSpacing: 6,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Text(
+                                                  time,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: mutedColor(context),
+                                                  ),
+                                                ),
+                                                if (state != null &&
+                                                    state.authenticated)
+                                                  SelectionContainer.disabled(
+                                                    child: Material(
+                                                      color: softAccentBg(
+                                                        context,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            999,
+                                                          ),
+                                                      child: InkWell(
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              999,
+                                                            ),
+                                                        onTap: () {
+                                                          final wideReader =
+                                                              MediaQuery.sizeOf(
+                                                                context,
+                                                              ).width >=
+                                                              1080;
+                                                          if (wideReader) {
+                                                            setState(
+                                                              () =>
+                                                                  _showHistoryPane =
+                                                                      !_showHistoryPane,
+                                                            );
+                                                          } else {
+                                                            unawaited(
+                                                              showContactHistorySheet(
+                                                                context,
+                                                                mail: mail,
+                                                                initialEmail:
+                                                                    primaryHistoryEmail,
+                                                                participants:
+                                                                    participants,
+                                                                onSelectEntry: (
+                                                                  item,
+                                                                  cid,
+                                                                ) =>
+                                                                    _openHistoryEmail(
+                                                                      mail,
+                                                                      item,
+                                                                      cid,
+                                                                    ),
+                                                              ),
+                                                            );
+                                                          }
+                                                        },
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                                horizontal: 10,
+                                                                vertical: 4,
+                                                              ),
+                                                          child: Row(
+                                                            mainAxisSize:
+                                                                MainAxisSize
+                                                                    .min,
+                                                            children: [
+                                                              Icon(
+                                                                Icons
+                                                                    .history_rounded,
+                                                                size: 14,
+                                                                color: accentColor(
+                                                                  context,
+                                                                ),
+                                                              ),
+                                                              const SizedBox(
+                                                                width: 4,
+                                                              ),
+                                                              Text(
+                                                                '往来历史',
+                                                                style: TextStyle(
+                                                                  fontSize: 11,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w700,
+                                                                  color:
+                                                                      accentColor(
+                                                                        context,
+                                                                      ),
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
                                             ),
                                           ],
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 26),
+                                  if (threadSiblings.isNotEmpty) ...[
+                                    const SizedBox(height: 16),
+                                    Container(
+                                      decoration: BoxDecoration(
+                                        color: subtleBg(context),
+                                        border: Border.all(
+                                          color: borderLine(context),
+                                        ),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Column(
+                                        children: [
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                            onTap: () => setState(
+                                              () => _threadExpanded =
+                                                  !_threadExpanded,
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 14,
+                                                    vertical: 10,
+                                                  ),
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons.forum_outlined,
+                                                    size: 16,
+                                                    color: accentColor(context),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Expanded(
+                                                    child: Text(
+                                                      '同主题往来 · 另有 ${threadSiblings.length} 封邮件',
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: inkColor(context),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Icon(
+                                                    _threadExpanded
+                                                        ? Icons
+                                                              .keyboard_arrow_up
+                                                        : Icons
+                                                              .keyboard_arrow_down,
+                                                    size: 18,
+                                                    color: mutedColor(context),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                          if (_threadExpanded) ...[
+                                            const Divider(height: 1),
+                                            for (final sibling
+                                                in threadSiblings)
+                                              ListTile(
+                                                dense: true,
+                                                title: Text(
+                                                  sibling.from.name.isEmpty
+                                                      ? sibling.from.email
+                                                      : sibling.from.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                                subtitle: Text(
+                                                  sibling.subject,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                  ),
+                                                ),
+                                                trailing: Text(
+                                                  DateTime.fromMillisecondsSinceEpoch(
+                                                    sibling.receivedAt,
+                                                  ).toLocal().toString().substring(
+                                                    5,
+                                                    16,
+                                                  ),
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: mutedColor(context),
+                                                  ),
+                                                ),
+                                                onTap: () =>
+                                                    _openThreadSummary(
+                                                      mail,
+                                                      sibling,
+                                                    ),
+                                              ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 22),
                                   const Divider(),
                                   const SizedBox(height: 24),
                                   if (plain == null)
@@ -1079,8 +1444,96 @@ class _MessageReaderState extends State<MessageReader> {
                 ),
               ),
             ),
+            if (state != null && state.accounts.isNotEmpty) ...[
+              const Divider(height: 1),
+              Container(
+                color: subtleBg(context),
+                padding: const EdgeInsets.fromLTRB(14, 8, 10, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _quickReply,
+                        minLines: 1,
+                        maxLines: 4,
+                        textInputAction: TextInputAction.newline,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          hintText:
+                              '快速回复给 ${m.from.name.isEmpty ? m.from.email : m.from.name}…',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: '展开完整写信器',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        final draftText = _quickReply.text;
+                        _quickReply.clear();
+                        unawaited(
+                          showCompose(
+                            context,
+                            reply: mail,
+                            initialBody: draftText.isEmpty ? null : draftText,
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.open_in_full_rounded, size: 18),
+                    ),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        minimumSize: const Size(0, 38),
+                      ),
+                      onPressed: _quickSending
+                          ? null
+                          : () => _sendQuickReply(mail),
+                      child: _quickSending
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text('回复'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
+      );
+      if (!_showHistoryPane ||
+          state == null ||
+          MediaQuery.sizeOf(context).width < 1080) {
+        return readerBody;
+      }
+      return Row(
+        children: [
+          Expanded(child: readerBody),
+          const VerticalDivider(width: 1),
+          SizedBox(
+            width: 320,
+            child: ContactHistoryPanel(
+              mail: mail,
+              initialEmail: primaryHistoryEmail,
+              participants: participants,
+              onClose: () => setState(() => _showHistoryPane = false),
+              onSelectEntry: (item, cid) => _openHistoryEmail(mail, item, cid),
+            ),
+          ),
+        ],
       );
     },
   );

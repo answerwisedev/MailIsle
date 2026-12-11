@@ -209,6 +209,11 @@ class ContactController(private val service: ConversationService) {
         if (limit !in 1..50) throw ApiException(400,"每次最多返回 50 条联系人建议")
         return ApiResponse(data = service.contacts(owner(request).id,q,limit))
     }
+    @GetMapping("/history") fun history(@RequestParam email: String, @RequestParam(required = false) subject: String?,
+        @RequestParam(defaultValue = "50") limit: Int, request: HttpServletRequest): ApiResponse<ContactHistoryResponse> {
+        if (limit !in 1..100) throw ApiException(400,"每次最多返回 100 条往来历史")
+        return ApiResponse(data = service.contactHistory(owner(request).id,email,subject,limit))
+    }
 }
 
 @RestController

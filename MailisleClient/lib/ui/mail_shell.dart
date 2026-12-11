@@ -13,12 +13,13 @@ import 'settings_dialog.dart';
 import 'theme.dart';
 
 class MailShell extends StatefulWidget {
-  const MailShell({super.key});
+  const MailShell({super.key, this.autoSync = false});
+  final bool autoSync;
   @override
   State<MailShell> createState() => _MailShellState();
 }
 
-class _MailShellState extends State<MailShell> {
+class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   MessageReader? _detail;
   VoidCallback? _cancelDetail;
   final _search = TextEditingController();
@@ -28,6 +29,7 @@ class _MailShellState extends State<MailShell> {
   bool _starredOnly = false;
   bool _attachmentsOnly = false;
   bool _threadMode = false;
+  String? _triageFilter; // null | 'PEOPLE' | 'NOTIFICATIONS'
   bool _selecting = false;
   bool _batchBusy = false;
   bool _fullTextSearching = false;
@@ -36,13 +38,154 @@ class _MailShellState extends State<MailShell> {
   List<MailSummary>? _labelResults;
   final _expandedThreads = <String>{};
   final _selectedIds = <String>{};
+  Timer? _syncTimer;
+  int _watchGeneration = 0;
+  Completer<void>? _watchAbort;
+  Timer? _watchDelay;
+  Completer<void>? _watchPause;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.autoSync) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final state = context.read<AppState>();
+        if (state.authenticated) {
+          if (state.accounts.isNotEmpty && state.messages.isEmpty) {
+            unawaited(state.loadInbox());
+          }
+          if (state.labels.isEmpty) {
+            unawaited(state.loadLabels().catchError((_) {}));
+          }
+          unawaited(state.registerMobilePush());
+          _scheduleAutoSync();
+          unawaited(_watchChanges());
+        }
+      });
+    }
+  }
+
+  void _scheduleAutoSync() {
+    _syncTimer?.cancel();
+    if (!widget.autoSync) return;
+    _syncTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (!mounted) return;
+      final state = context.read<AppState>();
+      if (state.authenticated && state.accounts.isNotEmpty) {
+        unawaited(state.loadInbox());
+      }
+    });
+  }
+
+  void _stopWatching() {
+    final abort = _watchAbort;
+    _watchAbort = null;
+    if (abort != null && !abort.isCompleted) abort.complete();
+    _watchDelay?.cancel();
+    _watchDelay = null;
+    final pause = _watchPause;
+    _watchPause = null;
+    if (pause != null && !pause.isCompleted) pause.complete();
+  }
+
+  Future<void> _pauseWatch(Duration duration) {
+    final pause = _watchPause = Completer<void>();
+    _watchDelay?.cancel();
+    _watchDelay = Timer(duration, () {
+      if (!pause.isCompleted) pause.complete();
+    });
+    return pause.future;
+  }
+
+  Future<void> _watchChanges() async {
+    final generation = ++_watchGeneration;
+    _stopWatching();
+    final abort = _watchAbort = Completer<void>();
+    bool current() {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      return mounted &&
+          widget.autoSync &&
+          generation == _watchGeneration &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    }
+
+    final state = context.read<AppState>();
+    int? revision;
+    var failures = 0;
+    while (current()) {
+      final version = state.sessionVersion;
+      final asked = DateTime.now();
+      try {
+        final change = await state.waitForChanges(
+          revision,
+          abortTrigger: abort.future,
+        );
+        if (!current() || change == null) break;
+        failures = 0;
+        if (version != state.sessionVersion) {
+          revision = null;
+          continue;
+        }
+        if (revision != null && change.revision != revision) {
+          unawaited(state.loadInbox());
+        } else if (revision != null &&
+            DateTime.now().difference(asked) < const Duration(seconds: 2)) {
+          await _pauseWatch(const Duration(seconds: 5));
+        }
+        revision = change.revision;
+      } catch (_) {
+        if (!current()) break;
+        failures++;
+        await _pauseWatch(Duration(seconds: (5 * failures).clamp(5, 60)));
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!widget.autoSync) return;
+    if (state == AppLifecycleState.resumed) {
+      _scheduleAutoSync();
+      unawaited(_watchChanges());
+      final app = context.read<AppState>();
+      if (app.authenticated && app.accounts.isNotEmpty) {
+        unawaited(app.loadInbox());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _syncTimer?.cancel();
+      _watchGeneration++;
+      _stopWatching();
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _syncTimer?.cancel();
+    _watchGeneration++;
+    _stopWatching();
     _cancelDetail?.call();
     _search.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  static final _notifAddress = RegExp(
+    r'(no-?reply|donotreply|notification|newsletter|mailer-daemon|alert|digest|billing|support|service|system|info@|news@|updates@)',
+    caseSensitive: false,
+  );
+
+  static String _triageCategory(
+    MailSummary m,
+    Map<String, String> convCategories,
+  ) {
+    final email = m.from.email.trim().toLowerCase();
+    final known = convCategories[email];
+    if (known != null) return known;
+    return _notifAddress.hasMatch(email) ? 'NOTIFICATIONS' : 'PEOPLE';
   }
 
   static String normalizeThreadKey(MailSummary m) {
@@ -546,13 +689,26 @@ class _MailShellState extends State<MailShell> {
         _filterLabelId != null
             ? (_labelResults ?? const <MailSummary>[])
             : (_fullTextResults ?? state.visibleMessages);
-    final filteringStatus = _unreadOnly || _starredOnly || _attachmentsOnly;
+    final filteringStatus =
+        _unreadOnly ||
+        _starredOnly ||
+        _attachmentsOnly ||
+        _triageFilter != null;
+    final convCategories = _triageFilter == null
+        ? const <String, String>{}
+        : {
+            for (final c in state.conversations)
+              c.contactEmail.trim().toLowerCase(): c.category,
+          };
     final messages = filteringStatus
         ? matchingText
               .where((message) {
                 return (!_unreadOnly || message.unread) &&
                     (!_starredOnly || message.starred) &&
-                    (!_attachmentsOnly || message.attachmentNames.isNotEmpty);
+                    (!_attachmentsOnly || message.attachmentNames.isNotEmpty) &&
+                    (_triageFilter == null ||
+                        _triageCategory(message, convCategories) ==
+                            _triageFilter);
               })
               .toList(growable: false)
         : matchingText;
@@ -973,6 +1129,15 @@ class _MailShellState extends State<MailShell> {
                                         ),
                                       ),
                                     ),
+                                    if (m.attachmentNames.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Icon(
+                                        Icons.attach_file,
+                                        size: 15,
+                                        color: mutedColor(context),
+                                        semanticLabel: '含附件',
+                                      ),
+                                    ],
                                     if (m.starred) ...[
                                       const SizedBox(width: 8),
                                       const Icon(
@@ -1210,6 +1375,12 @@ class _MailShellState extends State<MailShell> {
                       tooltip: '刷新邮箱',
                     ),
                   ),
+                  if (!sidebar)
+                    IconButton(
+                      onPressed: () => showSettings(context),
+                      icon: const Icon(Icons.tune_rounded),
+                      tooltip: '设置',
+                    ),
                   if (sidebar)
                     Padding(
                       padding: const EdgeInsets.only(left: 10),
@@ -1344,6 +1515,7 @@ class _MailShellState extends State<MailShell> {
       _unreadOnly = false;
       _starredOnly = false;
       _attachmentsOnly = false;
+      _triageFilter = null;
       _filterLabelId = null;
       _labelResults = null;
       _fullTextResults = null;
@@ -1404,79 +1576,122 @@ class _MailShellState extends State<MailShell> {
             isDense: true,
           ),
         ),
-        const SizedBox(height: 5),
-        Wrap(
-          spacing: 8,
-          children: [
-            FilterChip(
-              label: const Text('仅未读'),
-              selected: _unreadOnly,
-              onSelected: (enabled) => setState(() => _unreadOnly = enabled),
-            ),
-            FilterChip(
-              label: const Text('仅收藏'),
-              selected: _starredOnly,
-              onSelected: (enabled) => setState(() => _starredOnly = enabled),
-            ),
-            FilterChip(
-              label: const Text('含附件'),
-              selected: _attachmentsOnly,
-              onSelected: (enabled) =>
-                  setState(() => _attachmentsOnly = enabled),
-            ),
-            FilterChip(
-              label: const Text('按主题聚合'),
-              selected: _threadMode,
-              onSelected: (enabled) => setState(() => _threadMode = enabled),
-            ),
-            if (state.labels.isNotEmpty)
-              PopupMenuButton<String>(
-                tooltip: '按标签筛选',
-                onSelected: (value) => unawaited(
-                  _selectLabelFilter(state, value.isEmpty ? null : value),
+        const SizedBox(height: 8),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: const Text('人际', style: TextStyle(fontSize: 12)),
+                selected: _triageFilter == 'PEOPLE',
+                onSelected: (enabled) =>
+                    setState(() => _triageFilter = enabled ? 'PEOPLE' : null),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: const Text('通知', style: TextStyle(fontSize: 12)),
+                selected: _triageFilter == 'NOTIFICATIONS',
+                onSelected: (enabled) => setState(
+                  () => _triageFilter = enabled ? 'NOTIFICATIONS' : null,
                 ),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(value: '', child: Text('全部标签')),
-                  for (final l in state.labels)
-                    PopupMenuItem(
-                      value: l.id,
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 5,
-                            backgroundColor: parseHexColor(l.color),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(l.name),
-                        ],
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: const Text('仅未读', style: TextStyle(fontSize: 12)),
+                selected: _unreadOnly,
+                onSelected: (enabled) => setState(() => _unreadOnly = enabled),
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: const Text('仅收藏', style: TextStyle(fontSize: 12)),
+                selected: _starredOnly,
+                onSelected: (enabled) => setState(() => _starredOnly = enabled),
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: const Text('含附件', style: TextStyle(fontSize: 12)),
+                selected: _attachmentsOnly,
+                onSelected: (enabled) =>
+                    setState(() => _attachmentsOnly = enabled),
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: const Text('按主题聚合', style: TextStyle(fontSize: 12)),
+                selected: _threadMode,
+                onSelected: (enabled) => setState(() => _threadMode = enabled),
+              ),
+              if (state.labels.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                PopupMenuButton<String>(
+                  tooltip: '按标签筛选',
+                  onSelected: (value) => unawaited(
+                    _selectLabelFilter(state, value.isEmpty ? null : value),
+                  ),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: '', child: Text('全部标签')),
+                    for (final l in state.labels)
+                      PopupMenuItem(
+                        value: l.id,
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 5,
+                              backgroundColor: parseHexColor(l.color),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(l.name),
+                          ],
+                        ),
                       ),
+                  ],
+                  child: Chip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    avatar: const Icon(Icons.label_outline, size: 15),
+                    label: Text(
+                      _filterLabelId == null
+                          ? '标签'
+                          : state.labels
+                                .where((l) => l.id == _filterLabelId)
+                                .map((l) => l.name)
+                                .firstOrNull ??
+                            '标签',
+                      style: const TextStyle(fontSize: 12),
                     ),
-                ],
-                child: Chip(
-                  avatar: const Icon(Icons.label_outline, size: 15),
-                  label: Text(
-                    _filterLabelId == null
-                        ? '标签'
-                        : state.labels
-                              .where((l) => l.id == _filterLabelId)
-                              .map((l) => l.name)
-                              .firstOrNull ??
-                          '标签',
                   ),
                 ),
+              ],
+              const SizedBox(width: 6),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                avatar: Icon(
+                  _selecting ? Icons.check_box : Icons.checklist_outlined,
+                  size: 16,
+                ),
+                label: Text(
+                  _selecting ? '完成多选' : '多选',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                onPressed: () => setState(() {
+                  _selecting = !_selecting;
+                  if (!_selecting) _selectedIds.clear();
+                }),
               ),
-            ActionChip(
-              avatar: Icon(
-                _selecting ? Icons.check_box : Icons.checklist_outlined,
-                size: 16,
-              ),
-              label: Text(_selecting ? '完成多选' : '多选'),
-              onPressed: () => setState(() {
-                _selecting = !_selecting;
-                if (!_selecting) _selectedIds.clear();
-              }),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     ),

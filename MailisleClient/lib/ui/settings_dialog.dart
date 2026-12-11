@@ -143,16 +143,23 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final (:accounts, :serverUrl, :username, :themeMode, :localeCode) = context
-        .select(
-          (AppState state) => (
-            accounts: state.accounts,
-            serverUrl: state.serverUrl,
-            username: state.username,
-            themeMode: state.themeMode,
-            localeCode: state.localeCode,
-          ),
-        );
+    final (
+      :accounts,
+      :serverUrl,
+      :username,
+      :themeMode,
+      :localeCode,
+      :homeMode,
+    ) = context.select(
+      (AppState state) => (
+        accounts: state.accounts,
+        serverUrl: state.serverUrl,
+        username: state.username,
+        themeMode: state.themeMode,
+        localeCode: state.localeCode,
+        homeMode: state.homeMode,
+      ),
+    );
     final state = context.read<AppState>();
     return Dialog(
       child: ConstrainedBox(
@@ -281,6 +288,15 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     selected: {localeCode},
                     onSelectionChanged: (values) =>
                         state.setLocaleCode(values.first),
+                  ),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'mail', label: Text('收件箱视图')),
+                      ButtonSegment(value: 'chat', label: Text('旧对话视图')),
+                    ],
+                    selected: {homeMode},
+                    onSelectionChanged: (values) =>
+                        state.setHomeMode(values.first),
                   ),
                   OutlinedButton.icon(
                     onPressed: _showScheduledSends,

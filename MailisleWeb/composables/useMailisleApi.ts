@@ -7,6 +7,7 @@ import type {
   BatchMailResult,
   CachedMail,
   ChangesResponse,
+  ContactHistoryResponse,
   ContactSuggestion,
   ConversationSync,
   ConversationTimeline,
@@ -331,6 +332,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         body: query,
         timeoutMs: 60_000
       }),
+    getContactHistory: (email: string, subject?: string, limit = 50) => {
+      const sp = new URLSearchParams({ email, limit: String(limit) })
+      if (subject && subject.trim()) sp.set('subject', subject.trim())
+      return request<ContactHistoryResponse>(`/api/v1/contacts/history?${sp.toString()}`)
+    },
 
     // Mail view & Folders
     listMessages: (params: { accountId?: string | null; folder?: string; limit?: number } = {}) => {

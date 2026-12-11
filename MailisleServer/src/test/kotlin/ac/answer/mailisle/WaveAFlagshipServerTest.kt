@@ -317,6 +317,19 @@ class WaveAFlagshipServerTest {
 
             mvc.perform(delete("/api/v1/templates/$tplId").header("Authorization", "Bearer $token"))
                 .andExpect(status().isOk)
+
+            // 6. Contact history lookup (cross-mailbox sent + received + sameSubject matching)
+            val historyRes = mapper.readTree(
+                mvc.perform(
+                    get("/api/v1/contacts/history")
+                        .param("email", "alice@studio.test")
+                        .param("subject", "Re: Q1 Architecture Review")
+                        .header("Authorization", "Bearer $token"),
+                ).andExpect(status().isOk).andReturn().response.contentAsString,
+            )["data"]
+            assertThat(historyRes["email"].asText()).isEqualTo("alice@studio.test")
+            assertThat(historyRes["entries"].size()).isGreaterThanOrEqualTo(1)
+            assertThat(historyRes["entries"].any { it["sameSubject"].asBoolean() }).isTrue()
         } finally {
             server.stop(0)
         }

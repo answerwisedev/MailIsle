@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mailisle/api_client.dart';
 import 'package:mailisle/app_state.dart';
+import 'package:mailisle/main.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/ui/chat_link_text.dart';
 import 'package:mailisle/ui/mail_shell.dart';
@@ -338,6 +339,7 @@ void main() {
     expect(find.text('Re: 季度发布计划'), findsOneWidget);
     expect(find.text('回复：季度发布计划'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('按主题聚合'));
     await tester.tap(find.text('按主题聚合'));
     await tester.pumpAndSettle();
 
@@ -395,4 +397,149 @@ void main() {
 
     expect(find.text('重要客户'), findsOneWidget);
   });
+
+  testWidgets(
+    'MailIsleApp defaults to MailShell and MessageReader supports 往来历史 + quick reply',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sentPayloads = <Json>[];
+      final olderSummary = {
+        ...messageJson,
+        'id': 'older-1',
+        'subject': 'Re: 季度合作方案',
+        'receivedAt': 1710000000000,
+      };
+      final olderDetail = {
+        'summary': olderSummary,
+        'to': [
+          {'email': 'alice@example.test', 'name': 'Alice'},
+        ],
+        'cc': [],
+        'bodyText': '这是之前那一封历史往来邮件的正文。',
+        'bodyHtml': null,
+        'attachments': [],
+        'messageId': '<older@example.test>',
+        'contentVersion': 2,
+      };
+
+      final state = AppState(MemoryStorage())
+        ..starting = false
+        ..authenticated = true
+        ..accounts = [MailAccount.fromJson(accountJson)]
+        ..messages = [
+          MailSummary.fromJson({
+            ...messageJson,
+            'id': 'curr-1',
+            'subject': '季度合作方案',
+          }),
+        ]
+        ..api = ApiClient(
+          'https://mail.example.test',
+          client: MockClient((request) async {
+            final path = request.url.path;
+            if (request.method == 'GET' && path.endsWith('/contacts/history')) {
+              return jsonResponse({
+                'email': 'sender@example.test',
+                'conversationId': 'conv-1',
+                'totalCount': 2,
+                'accountIds': ['account'],
+                'entries': [
+                  {
+                    'id': 'curr-1',
+                    'summary': {
+                      ...messageJson,
+                      'id': 'curr-1',
+                      'subject': '季度合作方案',
+                    },
+                    'outgoing': false,
+                    'sameSubject': true,
+                  },
+                  {
+                    'id': 'older-1',
+                    'summary': olderSummary,
+                    'outgoing': true,
+                    'sameSubject': true,
+                  },
+                ],
+              });
+            }
+            if (request.method == 'GET' && path.endsWith('/messages/older-1')) {
+              return jsonResponse(olderDetail);
+            }
+            if (request.method == 'POST' && path.endsWith('/send')) {
+              sentPayloads.add(jsonDecode(request.body) as Json);
+              return jsonResponse({
+                'requestId': 'r-1',
+                'status': 'SENT',
+                'messageId': '<quick@test>',
+                'sentCopySaved': false,
+              });
+            }
+            return jsonResponse({});
+          }),
+        );
+      addTearDown(state.dispose);
+
+      // Default MailIsleApp home is MailShell (homeMode == 'mail')
+      expect(state.homeMode, 'mail');
+      await tester.pumpWidget(MailIsleApp(state: state, autoSync: false));
+      await tester.pumpAndSettle();
+      expect(find.byType(MailShell), findsOneWidget);
+
+      // Mount MessageReader directly and test 往来历史 + Quick Reply
+      final currentDetail = MailDetail(
+        state.messages.single,
+        const [SenderIdentity('alice@example.test', 'Alice')],
+        const [],
+        '当前邮件正文内容。',
+        null,
+        const [],
+        '<curr@example.test>',
+      );
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: state,
+          child: MaterialApp(
+            theme: darkMailTheme(),
+            home: Scaffold(
+              body: MessageReader(
+                future: Future.value(currentDetail),
+                initialDetail: currentDetail,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open 往来历史 sidebar on desktop
+      await tester.tap(find.text('往来历史'));
+      await tester.pumpAndSettle();
+      expect(find.text('往来历史 (2)'), findsOneWidget);
+      expect(find.text('Re: 季度合作方案'), findsOneWidget);
+
+      // Tap older email in history -> switches view + shows back banner
+      await tester.tap(find.text('Re: 季度合作方案'));
+      await tester.pumpAndSettle();
+      expect(find.text('这是之前那一封历史往来邮件的正文。'), findsOneWidget);
+      expect(find.textContaining('返回上一封：季度合作方案'), findsOneWidget);
+
+      // Tap back banner -> returns to original message
+      await tester.tap(find.textContaining('返回上一封：季度合作方案'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前邮件正文内容。'), findsOneWidget);
+
+      // Send a quick reply from bottom bar
+      await tester.enterText(find.byType(TextField).last, '收到，我马上跟进！');
+      await tester.tap(find.widgetWithText(FilledButton, '回复'));
+      await tester.pumpAndSettle();
+      expect(sentPayloads, hasLength(1));
+      expect(sentPayloads.single['subject'], 'Re: 季度合作方案');
+      expect(sentPayloads.single['bodyText'], contains('收到，我马上跟进！'));
+    },
+  );
 }

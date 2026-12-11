@@ -121,3 +121,18 @@ data class SendResult(val requestId: String, val status: String, val messageId: 
 data class TimelineCursor(val at: Long, val id: String)
 data class ConversationTimeline(val entries: List<CachedMail>, val next: TimelineCursor?, val replyTo: String? = null)
 data class TransportSendResult(val messageId: String, val sentCopySaved: Boolean)
+
+data class ContactHistoryItem(
+    val id: String,
+    val summary: MessageSummary,
+    val outgoing: Boolean,
+    val sameSubject: Boolean = false
+)
+
+data class ContactHistoryResponse(
+    val email: String,
+    val conversationId: String,
+    val totalCount: Int,
+    val entries: List<ContactHistoryItem>,
+    val accountIds: List<String>
+)

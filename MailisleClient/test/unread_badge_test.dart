@@ -787,6 +787,7 @@ void main() {
     var aborted = false;
     var entries = <Json>[{...incomingEntryJson, 'detail': null}];
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..authenticated = true
       ..starting = false
       ..accounts = [MailAccount.fromJson(accountJson)]
@@ -897,6 +898,7 @@ void main() {
       }),
     );
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..api = api
       ..authenticated = true
       ..starting = false
@@ -944,6 +946,7 @@ void main() {
     final requests = <String>[];
     var abandoned = false;
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..api = ApiClient(
         'https://mail.example.test',
         client: MockClient.streaming((request, _) async {

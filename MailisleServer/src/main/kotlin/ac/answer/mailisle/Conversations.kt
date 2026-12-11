@@ -909,6 +909,43 @@ class ConversationService(private val accounts: AccountRepository, private val g
         repo.setMuted(ownerId, conversationId, muted)
     }
 
+    private fun normalizeSubjectKey(subject: String?): String =
+        subject.orEmpty().trim()
+            .replace(Regex("^((re|fwd?|fw|回复|转发)\\s*[:：]\\s*)+", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .lowercase(java.util.Locale.ROOT)
+
+    fun contactHistory(ownerId: String, email: String, subject: String? = null, limit: Int = 50): ContactHistoryResponse {
+        val normalized = ConversationKeys.normalize(email)
+        if (normalized.isEmpty() || !normalized.contains("@")) {
+            throw ApiException(400, "请输入有效的联系人邮箱地址")
+        }
+        val capped = limit.coerceIn(1, 100)
+        val contactId = ConversationKeys.contact(normalized)
+        val own = ownAddresses(ownerId)
+        val subjectKey = normalizeSubjectKey(subject)
+        val entries = cache.collectContact(ownerId, contactId, capped) { entry ->
+            project(entry, own, contactId)
+        }
+        val items = entries.map { entry ->
+            val matchedSubject = subjectKey.isNotEmpty() && normalizeSubjectKey(entry.summary.subject) == subjectKey
+            ContactHistoryItem(
+                id = entry.id,
+                summary = entry.summary,
+                outgoing = entry.outgoing,
+                sameSubject = matchedSubject
+            )
+        }
+        val accountIds = items.map { it.summary.accountId }.distinct()
+        return ContactHistoryResponse(
+            email = normalized,
+            conversationId = contactId,
+            totalCount = items.size,
+            entries = items,
+            accountIds = accountIds
+        )
+    }
+
     fun contacts(ownerId: String, query: String? = null, limit: Int = 20): List<ContactSuggestion> {
         val capped = limit.coerceIn(1, 50)
         val filter = query?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()

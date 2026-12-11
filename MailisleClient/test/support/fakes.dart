@@ -419,7 +419,7 @@ AppState testState({
       return jsonResponse(true);
     }),
   ),
-);
+)..homeMode = 'chat';
 const accountJson = {
   'id': 'account',
   'name': '个人邮箱',

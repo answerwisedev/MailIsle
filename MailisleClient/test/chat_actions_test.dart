@@ -291,6 +291,7 @@ void main() {
     var historyAborted = false;
     var starRequests = 0;
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..starting = false
       ..authenticated = true
       ..accounts = [

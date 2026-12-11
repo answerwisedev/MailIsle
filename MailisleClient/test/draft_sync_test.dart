@@ -1163,6 +1163,7 @@ void main() {
     final release = Completer<void>();
     var opens = 0;
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..api = ApiClient(
         'https://mail.example.test',
         client: MockClient.streaming((request, _) async {

@@ -37,6 +37,7 @@
 | GET / POST / PUT / DELETE `/rules` | 管理自动过滤规则，`POST /rules/run` 对最近入站邮件批量执行规则 | 否 |
 | GET / POST / PUT / DELETE `/templates` | 管理常用回复模板 | 否 |
 | GET `/contacts` | 历史联系人自动补全（按交互频次与人际优先排序） | 否 |
+| GET `/contacts/history` | 按联系人邮箱查询跨邮箱收发往来历史（含同主题标注 `sameSubject`） | 否 |
 | PATCH `/conversations/{id}/snooze` | 设定或取消对话的稍后处理时间（Snooze） | 否 |
 | PATCH `/conversations/{id}/mute` | 静音或取消静音对话发件人 | 否 |
 | POST `/conversations/history` | 分批搜索所选邮箱的历史邮件 | 否 |

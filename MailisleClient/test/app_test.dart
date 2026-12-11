@@ -1098,6 +1098,7 @@ void main() {
       }),
     );
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..api = api
       ..authenticated = true
       ..starting = false
@@ -1181,6 +1182,7 @@ void main() {
       }),
     );
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..api = api
       ..authenticated = true
       ..starting = false

@@ -179,6 +179,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
     if (accounts.value.length > 0) {
       triggerBackgroundSync()
+      loadMailList(null, 'INBOX').catch(() => {})
     }
     startChangeLoop()
   }
@@ -1044,6 +1045,25 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     return await auth.api.getMessagesForLabel(labelId)
   }
 
+  async function getContactHistory(email: string, subject?: string, limit = 50) {
+    return await auth.api.getContactHistory(email, subject, limit)
+  }
+
+  async function openHistoryEntry(conversationId: string, id: string, summaryId: string): Promise<MessageDetail> {
+    if (!summaryId.startsWith('local:')) {
+      try {
+        const d = await auth.api.getMessageDetail(summaryId)
+        detailCache.value[summaryId] = d
+        return d
+      } catch {
+        // fall back to conversation cache detail (e.g. sent / local messages)
+      }
+    }
+    const d = await auth.api.getConversationDetail(conversationId, id, false)
+    detailCache.value[id] = d
+    return d
+  }
+
   async function refreshRules() {
     rules.value = await auth.api.listRules()
   }
@@ -1228,6 +1248,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     deleteLabel,
     setMessageLabels,
     getMessagesForLabel,
+    getContactHistory,
+    openHistoryEntry,
     refreshRules,
     createRule,
     toggleRule,

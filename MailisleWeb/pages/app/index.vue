@@ -19,7 +19,7 @@ const auth = useAuthStore()
 const mail = useMailStore()
 const ui = useUiPrefs()
 
-const workspaceMode = ref<'chat' | 'mail'>('chat')
+const workspaceMode = ref<'chat' | 'mail'>('mail')
 const accountFilter = ref<string>('')
 const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS' | 'SNOOZED' | 'MUTED'>('ALL')
 const unreadOnly = ref(false)
@@ -853,6 +853,7 @@ async function runRemoteHistorySearch(append = false) {
       @move="handleReaderMove"
       @trash="handleReaderTrash"
       @permanent-delete="handleReaderPermanentDelete"
+      @select-detail="(d) => { readerDetail = d }"
     />
 
     <AppComposeModal

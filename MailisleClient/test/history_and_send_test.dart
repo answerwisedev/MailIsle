@@ -225,6 +225,7 @@ void main() {
     var requests = 0;
     var aborted = false;
     final state = AppState(MemoryStorage())
+      ..homeMode = 'chat'
       ..starting = false
       ..authenticated = true
       ..accounts = [MailAccount.fromJson(accountJson)]

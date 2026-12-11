@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
-import type { AttachmentView, FolderView, MessageDetail } from '~/types/mailisle'
+import type { AttachmentView, ContactHistoryItem, ContactHistoryResponse, FolderView, MailAddress, MessageDetail } from '~/types/mailisle'
 import {
   extractVerificationCode,
   formatAddress,
@@ -33,6 +33,7 @@ const emit = defineEmits<{
   move: [detail: MessageDetail, targetFolder: string]
   trash: [detail: MessageDetail]
   permanentDelete: [detail: MessageDetail]
+  selectDetail: [detail: MessageDetail]
 }>()
 
 const auth = useAuthStore()
@@ -52,6 +53,207 @@ const unsubscribing = ref(false)
 const rsvpSending = ref(false)
 const rawSourceText = ref<string | null>(null)
 const loadingRaw = ref(false)
+
+// Contact history sidebar + quick reply
+const showHistorySidebar = ref(false)
+const historyFilter = ref<'ALL' | 'IN' | 'OUT' | 'ATTACH'>('ALL')
+const historyActiveEmail = ref('')
+const historyLoading = ref(false)
+const historyData = ref<ContactHistoryResponse | null>(null)
+const historyRemoteExtras = ref<ContactHistoryItem[]>([])
+const historySearchingRemote = ref(false)
+const historyBackStack = ref<MessageDetail[]>([])
+const quickReplyText = ref('')
+const quickReplySending = ref(false)
+const threadExpanded = ref(false)
+
+const historyParticipants = computed<MailAddress[]>(() => {
+  if (!props.detail) return []
+  const own = new Set(mail.allOwnAddresses().map(e => e.toLowerCase()))
+  const seen = new Set<string>()
+  const list: MailAddress[] = []
+  const add = (addr?: MailAddress | null) => {
+    if (!addr?.email) return
+    const e = addr.email.trim().toLowerCase()
+    if (!e.includes('@') || seen.has(e)) return
+    seen.add(e)
+    list.push({ name: addr.name || '', email: e })
+  }
+  const fromEmail = props.detail.summary.from.email.trim().toLowerCase()
+  if (!own.has(fromEmail)) {
+    add(props.detail.summary.from)
+    for (const r of props.detail.summary.replyTo || []) {
+      if (!own.has(r.email.toLowerCase())) add(r)
+    }
+  }
+  for (const r of props.detail.to || []) {
+    if (!own.has(r.email.toLowerCase())) add(r)
+  }
+  for (const r of props.detail.cc || []) {
+    if (!own.has(r.email.toLowerCase())) add(r)
+  }
+  if (list.length === 0) add(props.detail.summary.from)
+  return list
+})
+
+function normalizeSubjectKey(s: string): string {
+  return (s || '').trim().replace(/^((re|fwd?|fw|回复|转发)\s*[:：]\s*)+/gi, '').trim().toLowerCase()
+}
+
+const sameSubjectSiblings = computed(() => {
+  if (!props.detail) return []
+  const key = normalizeSubjectKey(props.detail.summary.subject)
+  if (!key) return []
+  return mail.mailMessages.filter(
+    m => m.id !== props.detail!.summary.id && normalizeSubjectKey(m.subject) === key
+  )
+})
+
+const mergedHistoryEntries = computed<ContactHistoryItem[]>(() => {
+  const base = historyData.value?.entries || []
+  const seen = new Set<string>()
+  const all: ContactHistoryItem[] = []
+  for (const item of [...base, ...historyRemoteExtras.value]) {
+    if (seen.has(item.summary.id)) continue
+    seen.add(item.summary.id)
+    all.push(item)
+  }
+  return all.sort((a, b) => b.summary.receivedAt - a.summary.receivedAt)
+})
+
+const filteredHistoryEntries = computed(() =>
+  mergedHistoryEntries.value.filter((item) => {
+    if (historyFilter.value === 'IN') return !item.outgoing
+    if (historyFilter.value === 'OUT') return item.outgoing
+    if (historyFilter.value === 'ATTACH') return (item.summary.attachmentNames || []).length > 0
+    return true
+  })
+)
+
+async function loadHistoryFor(email: string) {
+  const target = email.trim().toLowerCase()
+  if (!target) return
+  historyActiveEmail.value = target
+  historyLoading.value = true
+  historyRemoteExtras.value = []
+  try {
+    historyData.value = await mail.getContactHistory(target, props.detail?.summary.subject, 80)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '加载往来历史失败', 'error')
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function toggleHistorySidebar() {
+  showHistorySidebar.value = !showHistorySidebar.value
+  if (showHistorySidebar.value) {
+    const email = historyParticipants.value[0]?.email || props.detail?.summary.from.email || ''
+    if (email) loadHistoryFor(email)
+  }
+}
+
+async function openHistoryItem(item: ContactHistoryItem) {
+  if (!props.detail) return
+  try {
+    const prev = props.detail
+    const loaded = await mail.openHistoryEntry(historyData.value?.conversationId || '', item.id, item.summary.id)
+    historyBackStack.value.push(prev)
+    emit('selectDetail', loaded)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '打开历史邮件失败', 'error')
+  }
+}
+
+async function openThreadSibling(summaryId: string) {
+  if (!props.detail) return
+  try {
+    const prev = props.detail
+    const loaded = await auth.api.getMessageDetail(summaryId)
+    mail.detailCache[summaryId] = loaded
+    historyBackStack.value.push(prev)
+    threadExpanded.value = false
+    emit('selectDetail', loaded)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '打开同主题邮件失败', 'error')
+  }
+}
+
+function popHistoryBack() {
+  const prev = historyBackStack.value.pop()
+  if (prev) emit('selectDetail', prev)
+}
+
+async function searchRemoteOlderHistory() {
+  if (historySearchingRemote.value || !historyActiveEmail.value) return
+  historySearchingRemote.value = true
+  try {
+    const accountIds = (historyData.value?.accountIds?.length ? historyData.value.accountIds : mail.accounts.map(a => a.id))
+    const own = new Set(mail.allOwnAddresses().map(e => e.toLowerCase()))
+    const existing = new Set(mergedHistoryEntries.value.map(e => e.summary.id))
+    const found: ContactHistoryItem[] = []
+    for (const accountId of accountIds) {
+      try {
+        const res = await auth.api.searchHistory({ accountId, contact: historyActiveEmail.value })
+        for (const msg of res.messages || []) {
+          if (existing.has(msg.id)) continue
+          existing.add(msg.id)
+          found.push({
+            id: msg.id,
+            summary: msg,
+            outgoing: own.has((msg.from?.email || '').toLowerCase()),
+            sameSubject: Boolean(props.detail && normalizeSubjectKey(msg.subject) === normalizeSubjectKey(props.detail.summary.subject))
+          })
+        }
+      } catch {
+        // continue other accounts
+      }
+    }
+    historyRemoteExtras.value = [...historyRemoteExtras.value, ...found]
+    mail.showToast(found.length ? `已从远端拉取 ${found.length} 封更早邮件` : '暂未发现更多远端历史邮件', 'info')
+  } finally {
+    historySearchingRemote.value = false
+  }
+}
+
+async function sendQuickReply() {
+  const text = quickReplyText.value.trim()
+  if (!text || !props.detail || quickReplySending.value) return
+  const acc = mail.accounts.find(a => a.id === props.detail!.summary.accountId) || mail.accounts[0]
+  if (!acc) return
+  quickReplySending.value = true
+  try {
+    const own = new Set(mail.allOwnAddresses().map(e => e.toLowerCase()))
+    const isOut = own.has((props.detail.summary.from.email || '').toLowerCase())
+    const toEmail = isOut
+      ? (props.detail.to[0]?.email || props.detail.summary.from.email)
+      : (props.detail.summary.replyTo?.[0]?.email || props.detail.summary.from.email)
+    const rawSubj = (props.detail.summary.subject || '').trim()
+    const subject = /^(re|回复)\s*[:：]/i.test(rawSubj) ? rawSubj : `Re: ${rawSubj || '(无主题)'}`
+    const sig = mail.getSignatureForSender(acc.id, acc.email)
+    const quote = `\n\n—— 原始邮件 ——\n> ${(props.detail.bodyText || '').replace(/\n/g, '\n> ')}`
+    const bodyText = sig ? `${text}\n\n-- \n${sig}${quote}` : `${text}${quote}`
+    await mail.sendMailSafe({
+      accountId: acc.id,
+      from: acc.email,
+      to: [toEmail],
+      cc: [],
+      bcc: [],
+      subject,
+      bodyText,
+      inReplyTo: props.detail.messageId || props.detail.summary.messageId || null,
+      references: (props.detail.messageId || props.detail.summary.messageId) ? [props.detail.messageId || props.detail.summary.messageId!] : []
+    })
+    quickReplyText.value = ''
+    if (showHistorySidebar.value && historyActiveEmail.value) {
+      loadHistoryFor(historyActiveEmail.value)
+    }
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '快速回复失败', 'error')
+  } finally {
+    quickReplySending.value = false
+  }
+}
 
 const currentLabelIds = computed(() => {
   const id = props.detail?.summary.id
@@ -313,7 +515,24 @@ async function handlePreview(att: AttachmentView) {
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 sm:p-6"
     @click.self="emit('close')"
   >
-    <div class="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#d4ded5] bg-white shadow-2xl">
+    <div
+      class="flex max-h-[90vh] w-full overflow-hidden rounded-2xl border border-[#d4ded5] bg-white shadow-2xl transition-all"
+      :class="showHistorySidebar ? 'max-w-6xl' : 'max-w-4xl'"
+    >
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <!-- History Back Banner -->
+      <div
+        v-if="historyBackStack.length > 0"
+        class="flex items-center justify-between border-b border-[#bcd8c5] bg-[#eef8f1] px-5 py-2 text-xs text-[#145a46]"
+      >
+        <button
+          type="button"
+          class="font-semibold hover:underline"
+          @click="popHistoryBack"
+        >
+          ← 返回上一封：{{ historyBackStack[historyBackStack.length - 1]?.summary.subject || '(无主题)' }}
+        </button>
+      </div>
       <!-- Header -->
       <div class="flex items-start justify-between gap-4 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-4">
         <div class="min-w-0 flex-1">
@@ -369,6 +588,13 @@ async function handlePreview(att: AttachmentView) {
           @click="emit('reply', detail)"
         >
           回复
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#145a46] bg-[#eef8f1] px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#d9eadf]"
+          @click="toggleHistorySidebar"
+        >
+          {{ showHistorySidebar ? '收起往来历史' : '往来历史' }}
         </button>
         <button
           type="button"
@@ -637,6 +863,37 @@ async function handlePreview(att: AttachmentView) {
           {{ error }}
         </div>
         <template v-else-if="detail">
+          <!-- Same-Subject Thread Accordion -->
+          <div
+            v-if="sameSubjectSiblings.length > 0"
+            class="mb-4 overflow-hidden rounded-xl border border-[#d4ded5] bg-[#f6f8f2] text-xs"
+          >
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3.5 py-2.5 font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+              @click="threadExpanded = !threadExpanded"
+            >
+              <span>同主题往来 · 另有 {{ sameSubjectSiblings.length }} 封邮件</span>
+              <span class="text-[#52635c]">{{ threadExpanded ? '收起 ▲' : '展开 ▼' }}</span>
+            </button>
+            <div v-if="threadExpanded" class="divide-y divide-[#e6ede7] border-t border-[#d4ded5] bg-white">
+              <button
+                v-for="sib in sameSubjectSiblings"
+                :key="sib.id"
+                type="button"
+                class="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left hover:bg-[#f6f8f2]"
+                @click="openThreadSibling(sib.id)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="truncate font-semibold text-[#142e2a]">
+                    {{ sib.from?.name || sib.from?.email }}
+                  </div>
+                  <div class="truncate text-[#52635c]">{{ sib.subject }}</div>
+                </div>
+                <span class="shrink-0 text-[11px] text-[#52635c]">{{ formatMailTime(sib.receivedAt) }}</span>
+              </button>
+            </div>
+          </div>
           <div
             v-if="!preferPlainText && sanitized.html"
             class="mail-html-body overflow-x-auto text-sm leading-relaxed text-[#142e2a]"
@@ -727,6 +984,135 @@ async function handlePreview(att: AttachmentView) {
         </div>
         <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">{{ rawSourceText }}</pre>
       </div>
+      <!-- Bottom Quick-Reply Bar -->
+      <div
+        v-if="detail"
+        class="no-print flex items-end gap-2 border-t border-[#d4ded5] bg-[#f6f8f2] px-4 py-2.5"
+      >
+        <textarea
+          v-model="quickReplyText"
+          rows="1"
+          :placeholder="`快速回复给 ${detail.summary.from?.name || detail.summary.from?.email}… (⌘/Ctrl+Enter 发送)`"
+          class="max-h-28 flex-1 resize-none rounded-xl border border-[#c3d3c6] bg-white px-3 py-2 text-xs text-[#142e2a] outline-none focus:border-[#145a46]"
+          @keydown.meta.enter.prevent="sendQuickReply"
+          @keydown.ctrl.enter.prevent="sendQuickReply"
+        />
+        <button
+          type="button"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-2 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          title="展开完整写信器"
+          @click="emit('reply', detail)"
+        >
+          完整写信
+        </button>
+        <button
+          type="button"
+          :disabled="quickReplySending || !quickReplyText.trim()"
+          class="rounded-lg bg-[#145a46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#104b3b] disabled:opacity-50"
+          @click="sendQuickReply"
+        >
+          {{ quickReplySending ? '发送中…' : '回复' }}
+        </button>
+      </div>
+      </div>
+
+      <!-- Right-hand Contact History Sidebar -->
+      <aside
+        v-if="showHistorySidebar && detail"
+        class="no-print flex w-80 shrink-0 flex-col border-l border-[#d4ded5] bg-[#f6f8f2]"
+      >
+        <div class="flex items-center justify-between border-b border-[#d4ded5] px-4 py-3">
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-[#142e2a]">
+              往来历史 ({{ mergedHistoryEntries.length }})
+            </div>
+            <div class="truncate text-[11px] text-[#52635c]">
+              {{ historyActiveEmail }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="text-xs text-[#52635c] hover:text-[#142e2a]"
+            @click="showHistorySidebar = false"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div v-if="historyParticipants.length > 1" class="flex flex-wrap gap-1 border-b border-[#e6ede7] px-3 py-2">
+          <button
+            v-for="p in historyParticipants"
+            :key="p.email"
+            type="button"
+            class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+            :class="historyActiveEmail === p.email ? 'bg-[#145a46] text-white' : 'bg-white text-[#52635c] border border-[#d4ded5]'"
+            @click="loadHistoryFor(p.email)"
+          >
+            {{ p.name || p.email }}
+          </button>
+        </div>
+
+        <div class="flex gap-1 border-b border-[#e6ede7] px-3 py-2 text-[11px]">
+          <button
+            v-for="tab in [{ k: 'ALL', l: '全部' }, { k: 'IN', l: '收到' }, { k: 'OUT', l: '发出' }, { k: 'ATTACH', l: '含附件' }]"
+            :key="tab.k"
+            type="button"
+            class="rounded-md px-2 py-1 font-medium"
+            :class="historyFilter === tab.k ? 'bg-[#e8f3ea] text-[#145a46]' : 'text-[#52635c] hover:bg-white'"
+            @click="historyFilter = tab.k as any"
+          >
+            {{ tab.l }}
+          </button>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7] bg-white">
+          <div v-if="historyLoading" class="p-6 text-center text-xs text-[#52635c]">
+            正在加载往来历史…
+          </div>
+          <div v-else-if="filteredHistoryEntries.length === 0" class="p-6 text-center text-xs text-[#52635c]">
+            暂无匹配的往来邮件，可点击下方检索远端历史。
+          </div>
+          <button
+            v-for="item in filteredHistoryEntries"
+            :key="item.id"
+            type="button"
+            class="block w-full px-3.5 py-2.5 text-left transition hover:bg-[#f6f8f2]"
+            :class="item.summary.id === detail.summary.id ? 'bg-[#e8f3ea]' : ''"
+            @click="item.summary.id !== detail.summary.id && openHistoryItem(item)"
+          >
+            <div class="flex items-center justify-between gap-1 text-[10px]">
+              <div class="flex items-center gap-1">
+                <span
+                  class="rounded px-1.5 py-0.5 font-semibold"
+                  :class="item.outgoing ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#edf2ee] text-[#52635c]'"
+                >
+                  {{ item.outgoing ? '发出' : '收到' }}
+                </span>
+                <span v-if="item.summary.id === detail.summary.id" class="font-bold text-[#145a46]">当前</span>
+                <span v-else-if="item.sameSubject" class="text-[#145a46]">同主题</span>
+              </div>
+              <span class="text-[#52635c]">{{ formatMailTime(item.summary.receivedAt) }}</span>
+            </div>
+            <div class="mt-1 line-clamp-2 text-xs font-semibold text-[#142e2a]">
+              {{ item.summary.subject || '(无主题)' }}
+            </div>
+            <div class="mt-0.5 truncate text-[10px] text-[#52635c]">
+              {{ item.summary.accountName }}
+            </div>
+          </button>
+        </div>
+
+        <div class="border-t border-[#d4ded5] p-3">
+          <button
+            type="button"
+            :disabled="historySearchingRemote"
+            class="w-full rounded-lg border border-[#c3d3c6] bg-white px-3 py-1.5 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9] disabled:opacity-50"
+            @click="searchRemoteOlderHistory"
+          >
+            {{ historySearchingRemote ? '正在检索远端历史…' : '搜索远端更早历史' }}
+          </button>
+        </div>
+      </aside>
     </div>
   </div>
 </template>
