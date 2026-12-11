@@ -105,6 +105,31 @@ class MailService(private val accounts: AccountRepository, private val gateways:
             cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
         }
     }
+    fun batch(ownerId: String, input: BatchMailInput): BatchMailResult {
+        val action = input.action ?: throw ApiException(400,"缺少批量操作类型")
+        val targetFolder = input.folder?.trim().orEmpty()
+        if (action == BatchMailAction.MOVE && targetFolder.isEmpty()) {
+            throw ApiException(400,"移动操作需要指定目标文件夹")
+        }
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<BatchMailFailure>()
+        for (id in input.ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+            try {
+                when (action) {
+                    BatchMailAction.MARK_READ -> seen(ownerId,id,true)
+                    BatchMailAction.MARK_UNREAD -> seen(ownerId,id,false)
+                    BatchMailAction.ARCHIVE -> archive(ownerId,id)
+                    BatchMailAction.SPAM -> markSpam(ownerId,id)
+                    BatchMailAction.TRASH -> trash(ownerId,id)
+                    BatchMailAction.MOVE -> move(ownerId,id,targetFolder)
+                }
+                succeeded += id
+            } catch (e: ApiException) {
+                failed += BatchMailFailure(id,e.message)
+            }
+        }
+        return BatchMailResult(succeeded,failed)
+    }
 }
 
 @Service

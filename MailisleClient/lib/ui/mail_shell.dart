@@ -24,6 +24,10 @@ class _MailShellState extends State<MailShell> {
   final _rowIndices = Expando<Map<String, int>>();
   bool _unreadOnly = false;
   bool _starredOnly = false;
+  bool _attachmentsOnly = false;
+  bool _selecting = false;
+  bool _batchBusy = false;
+  final _selectedIds = <String>{};
   @override
   void dispose() {
     _cancelDetail?.call();
@@ -330,20 +334,212 @@ class _MailShellState extends State<MailShell> {
       ),
     ),
   );
+  void _toggleSelection(String id) {
+    setState(() {
+      if (!_selectedIds.add(id)) {
+        _selectedIds.remove(id);
+      }
+      if (_selectedIds.isEmpty) _selecting = false;
+    });
+  }
+
+  Future<void> _runBatch(
+    AppState state,
+    List<MailSummary> visible,
+    String action, {
+    String? folder,
+  }) async {
+    final targets = visible.where((m) => _selectedIds.contains(m.id)).toList();
+    if (targets.isEmpty || _batchBusy) return;
+    setState(() => _batchBusy = true);
+    try {
+      final result = await state.batchMailAction(
+        targets,
+        action,
+        folder: folder,
+      );
+      if (!mounted) return;
+      setState(() {
+        _selectedIds.clear();
+        _selecting = false;
+      });
+      final label = switch (action) {
+        'MARK_READ' => '标为已读',
+        'MARK_UNREAD' => '标为未读',
+        'ARCHIVE' => '归档',
+        'SPAM' => '标记垃圾邮件',
+        'TRASH' => '移入垃圾箱',
+        'MOVE' => '移动到 ${folder ?? '目标文件夹'}',
+        _ => '处理',
+      };
+      final text = result.failed.isEmpty
+          ? '已将 ${result.succeeded.length} 封邮件$label'
+          : '$label：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Future<void> _pickBatchMoveFolder(
+    AppState state,
+    List<MailSummary> visible,
+  ) async {
+    final targets = visible.where((m) => _selectedIds.contains(m.id)).toList();
+    if (targets.isEmpty) return;
+    final accountIds = targets.map((m) => m.accountId).toSet();
+    if (accountIds.length != 1) {
+      showError(context, '批量移动文件夹仅支持选择同一邮箱下的邮件');
+      return;
+    }
+    List<Json> folders;
+    try {
+      folders = await state.fetchAccountFolders(accountIds.first);
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return;
+    }
+    if (!mounted || folders.isEmpty) return;
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('批量移动到文件夹'),
+        children: [
+          for (final f in folders)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, f['path'] as String),
+              child: Text(
+                (f['name'] as String?)?.isNotEmpty == true
+                    ? f['name'] as String
+                    : f['path'] as String,
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    await _runBatch(state, visible, 'MOVE', folder: picked);
+  }
+
   Widget _list(AppState state, bool wide) {
     final matchingText = state.visibleMessages;
-    final filteringStatus = _unreadOnly || _starredOnly;
+    final filteringStatus = _unreadOnly || _starredOnly || _attachmentsOnly;
     final messages = filteringStatus
         ? matchingText
               .where((message) {
                 return (!_unreadOnly || message.unread) &&
-                    (!_starredOnly || message.starred);
+                    (!_starredOnly || message.starred) &&
+                    (!_attachmentsOnly || message.attachmentNames.isNotEmpty);
               })
               .toList(growable: false)
         : matchingText;
     final filtering = filteringStatus || state.filter.trim().isNotEmpty;
     return Column(
       children: [
+        if (_selecting)
+          Container(
+            width: double.infinity,
+            color: const Color(0xFFE8F3EA),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '已选 ${_selectedIds.length} 封',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: _batchBusy
+                      ? null
+                      : () => setState(() {
+                          if (_selectedIds.length == messages.length) {
+                            _selectedIds.clear();
+                          } else {
+                            _selectedIds
+                              ..clear()
+                              ..addAll(messages.take(50).map((m) => m.id));
+                          }
+                        }),
+                  child: Text(
+                    _selectedIds.length == messages.length ? '全不选' : '全选',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '标为已读',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _batchBusy || _selectedIds.isEmpty
+                      ? null
+                      : () => _runBatch(state, messages, 'MARK_READ'),
+                  icon: const Icon(Icons.mark_email_read_outlined, size: 18),
+                ),
+                IconButton(
+                  tooltip: '标为未读',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _batchBusy || _selectedIds.isEmpty
+                      ? null
+                      : () => _runBatch(state, messages, 'MARK_UNREAD'),
+                  icon: const Icon(Icons.mark_email_unread_outlined, size: 18),
+                ),
+                IconButton(
+                  tooltip: '批量归档',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _batchBusy || _selectedIds.isEmpty
+                      ? null
+                      : () => _runBatch(state, messages, 'ARCHIVE'),
+                  icon: const Icon(Icons.archive_outlined, size: 18),
+                ),
+                IconButton(
+                  tooltip: '批量标记垃圾邮件',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _batchBusy || _selectedIds.isEmpty
+                      ? null
+                      : () => _runBatch(state, messages, 'SPAM'),
+                  icon: const Icon(
+                    Icons.report_gmailerrorred_outlined,
+                    size: 18,
+                  ),
+                ),
+                IconButton(
+                  tooltip: '批量移动文件夹',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _batchBusy || _selectedIds.isEmpty
+                      ? null
+                      : () => _pickBatchMoveFolder(state, messages),
+                  icon: const Icon(Icons.drive_file_move_outline, size: 18),
+                ),
+                IconButton(
+                  tooltip: '批量移入垃圾箱',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _batchBusy || _selectedIds.isEmpty
+                      ? null
+                      : () => _runBatch(state, messages, 'TRASH'),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                ),
+                IconButton(
+                  tooltip: '退出多选',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() {
+                    _selecting = false;
+                    _selectedIds.clear();
+                  }),
+                  icon: const Icon(Icons.close, size: 18),
+                ),
+              ],
+            ),
+          ),
         Selector(
           selector: (_, AppState state) => (
             refreshing: state.refreshing,
@@ -431,13 +627,22 @@ class _MailShellState extends State<MailShell> {
                               date.day == now.day
                           ? '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}'
                           : '${date.month}/${date.day}';
+                      final selected = _selectedIds.contains(m.id);
                       return Material(
                         key: ValueKey(m.id),
-                        color: state.selectedMessageId == m.id
+                        color: selected || state.selectedMessageId == m.id
                             ? const Color(0xFFEDF3E9)
                             : Colors.white,
                         child: InkWell(
-                          onTap: () => _open(m, wide),
+                          onTap: () => _selecting
+                              ? _toggleSelection(m.id)
+                              : _open(m, wide),
+                          onLongPress: () {
+                            setState(() {
+                              _selecting = true;
+                              _selectedIds.add(m.id);
+                            });
+                          },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 22,
@@ -448,6 +653,19 @@ class _MailShellState extends State<MailShell> {
                               children: [
                                 Row(
                                   children: [
+                                    if (_selecting) ...[
+                                      SizedBox(
+                                        width: 22,
+                                        height: 22,
+                                        child: Checkbox(
+                                          value: selected,
+                                          visualDensity: VisualDensity.compact,
+                                          onChanged: (_) =>
+                                              _toggleSelection(m.id),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
                                     if (m.unread) ...[
                                       Container(
                                         width: 6,
@@ -717,6 +935,7 @@ class _MailShellState extends State<MailShell> {
     setState(() {
       _unreadOnly = false;
       _starredOnly = false;
+      _attachmentsOnly = false;
       _search.clear();
     });
     state.setFilter('');
@@ -759,6 +978,23 @@ class _MailShellState extends State<MailShell> {
               label: const Text('仅收藏'),
               selected: _starredOnly,
               onSelected: (enabled) => setState(() => _starredOnly = enabled),
+            ),
+            FilterChip(
+              label: const Text('含附件'),
+              selected: _attachmentsOnly,
+              onSelected: (enabled) =>
+                  setState(() => _attachmentsOnly = enabled),
+            ),
+            ActionChip(
+              avatar: Icon(
+                _selecting ? Icons.check_box : Icons.checklist_outlined,
+                size: 16,
+              ),
+              label: Text(_selecting ? '完成多选' : '多选'),
+              onPressed: () => setState(() {
+                _selecting = !_selecting;
+                if (!_selecting) _selectedIds.clear();
+              }),
             ),
           ],
         ),

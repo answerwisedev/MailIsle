@@ -190,8 +190,16 @@ AppState testState({
           path.endsWith('/trash') ||
           path.endsWith('/archive') ||
           path.endsWith('/spam') ||
-          path.endsWith('/move')) {
+          path.endsWith('/move') ||
+          path.endsWith('/messages/batch')) {
         if (onMailAction != null) return onMailAction(request);
+        if (path.endsWith('/messages/batch')) {
+          final body = jsonDecode(request.body) as Json;
+          return jsonResponse({
+            'succeeded': (body['ids'] as List? ?? []),
+            'failed': [],
+          });
+        }
         if (path.endsWith('/starred')) {
           return jsonResponse({
             ...messageJson,
@@ -210,6 +218,18 @@ AppState testState({
       }
       if (path.startsWith('/api/v1/messages/') && onInboxMessage != null) {
         return onInboxMessage(request);
+      }
+      if (path.endsWith('/contacts')) {
+        if (onMailAction != null) return onMailAction(request);
+        return jsonResponse([
+          {
+            'email': 'sender@example.test',
+            'name': '测试发件人',
+            'lastAt': 1700000000000,
+            'messageCount': 3,
+            'category': 'PEOPLE',
+          },
+        ]);
       }
       if (path.endsWith('/oauth/providers')) {
         return jsonResponse([

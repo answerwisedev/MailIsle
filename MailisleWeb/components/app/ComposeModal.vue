@@ -2,12 +2,14 @@
 import { MAX_SEND_ATTACHMENT_BYTES, MAX_SEND_ATTACHMENTS } from '~/composables/useMailisleApi'
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
-import type { DraftSummary, MessageDetail } from '~/types/mailisle'
+import type { ContactSuggestion, DraftSummary, MessageDetail } from '~/types/mailisle'
 import {
+  applyRecipientSuggestion,
   buildForwardBody,
   buildQuotedReplyBody,
   buildReplyAllRecipients,
   composeBodyWithSignature,
+  extractTrailingRecipientQuery,
   formatBytes,
   generateUuid,
   normalizeForwardSubject,
@@ -17,15 +19,29 @@ import {
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft'
 
+export interface RestoredComposeData {
+  accountId: string
+  fromEmail: string
+  toText: string
+  ccText: string
+  bccText: string
+  subject: string
+  bodyText: string
+  inReplyTo?: string | null
+  files?: File[]
+}
+
 const props = defineProps<{
   mode?: ComposeMode
   replyDetail?: MessageDetail | null
   initialDraft?: DraftSummary | null
+  restored?: RestoredComposeData | null
 }>()
 
 const emit = defineEmits<{
   close: []
   sent: []
+  undoRestore: [data: RestoredComposeData]
 }>()
 
 const auth = useAuthStore()
@@ -35,6 +51,8 @@ const accountId = ref<string>(mail.accounts[0]?.id || '')
 const fromEmail = ref<string>(mail.accounts[0]?.email || '')
 const toText = ref('')
 const ccText = ref('')
+const bccText = ref('')
+const showBcc = ref(false)
 const subject = ref('')
 const bodyText = ref('')
 const inReplyTo = ref<string | null>(null)
@@ -50,6 +68,37 @@ const draftHint = ref('')
 const errorMsg = ref<string | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const activeSignature = computed(() => mail.getSignatureForSender(accountId.value, fromEmail.value))
+
+// Recipient autocomplete state
+const activeRecipientField = ref<'to' | 'cc' | 'bcc' | null>(null)
+const contactSuggestions = ref<ContactSuggestion[]>([])
+let contactTimer: ReturnType<typeof setTimeout> | null = null
+
+function updateRecipientSuggestions(field: 'to' | 'cc' | 'bcc') {
+  activeRecipientField.value = field
+  const raw = field === 'to' ? toText.value : field === 'cc' ? ccText.value : bccText.value
+  const query = extractTrailingRecipientQuery(raw)
+  if (contactTimer) clearTimeout(contactTimer)
+  contactTimer = setTimeout(async () => {
+    contactSuggestions.value = await mail.searchContacts(query, 8)
+  }, 120)
+}
+
+function pickSuggestion(item: ContactSuggestion) {
+  const field = activeRecipientField.value
+  if (!field) return
+  if (field === 'to') toText.value = applyRecipientSuggestion(toText.value, item.email)
+  else if (field === 'cc') ccText.value = applyRecipientSuggestion(ccText.value, item.email)
+  else bccText.value = applyRecipientSuggestion(bccText.value, item.email)
+  contactSuggestions.value = []
+  activeRecipientField.value = null
+}
+
+function closeSuggestionsLater() {
+  setTimeout(() => {
+    activeRecipientField.value = null
+  }, 160)
+}
 
 const currentAccount = computed(() => mail.accounts.find(a => a.id === accountId.value) || null)
 
@@ -73,6 +122,21 @@ watch(accountId, () => {
 })
 
 async function initFromProps() {
+  if (props.restored) {
+    accountId.value = props.restored.accountId || mail.accounts[0]?.id || ''
+    fromEmail.value = props.restored.fromEmail || currentAccount.value?.email || ''
+    toText.value = props.restored.toText || ''
+    ccText.value = props.restored.ccText || ''
+    bccText.value = props.restored.bccText || ''
+    showBcc.value = Boolean(props.restored.bccText?.trim())
+    subject.value = props.restored.subject || ''
+    bodyText.value = props.restored.bodyText || ''
+    inReplyTo.value = props.restored.inReplyTo || null
+    files.value = [...(props.restored.files || [])]
+    draftHint.value = '已恢复撤销发送的邮件内容'
+    return
+  }
+
   if (props.initialDraft) {
     try {
       const full = await auth.api.getDraft(props.initialDraft.id)
@@ -82,6 +146,8 @@ async function initFromProps() {
       fromEmail.value = full.content.from || currentAccount.value?.email || ''
       toText.value = full.content.toText || ''
       ccText.value = full.content.ccText || ''
+      bccText.value = full.content.bccText || ''
+      showBcc.value = Boolean(full.content.bccText?.trim())
       subject.value = full.content.subject || ''
       bodyText.value = full.content.bodyText || ''
       inReplyTo.value = full.content.inReplyTo || null
@@ -206,6 +272,7 @@ async function handleSaveDraft() {
           from: fromEmail.value,
           toText: toText.value,
           ccText: ccText.value,
+          bccText: bccText.value,
           subject: subject.value,
           bodyText: bodyText.value,
           inReplyTo: inReplyTo.value
@@ -233,6 +300,7 @@ async function handleSend() {
   errorMsg.value = null
   const to = parseEmailList(toText.value)
   const cc = parseEmailList(ccText.value)
+  const bcc = parseEmailList(bccText.value)
   if (!accountId.value || !fromEmail.value) {
     errorMsg.value = '请先配置并选择发件邮箱'
     return
@@ -246,36 +314,52 @@ async function handleSend() {
     return
   }
 
-  sending.value = true
-  try {
-    const result = await mail.sendMailSafe(
-      {
-        requestId: draftRevision.value || generateUuid(),
-        accountId: accountId.value,
-        from: fromEmail.value,
-        to,
-        cc,
-        subject: subject.value.trim() || '(无主题)',
-        bodyText: bodyText.value,
-        inReplyTo: inReplyTo.value,
-        references: inReplyTo.value ? [inReplyTo.value] : [],
-        draftId: draftId.value
-      },
-      files.value
-    )
-    if (result.status === 'SENT') {
-      mail.showToast('邮件已提交发送', 'success')
-      emit('sent')
-      emit('close')
-    } else {
-      errorMsg.value = `提交状态：${result.status}，请勿重复发送，可稍后查询状态`
+  const snapshot: RestoredComposeData = {
+    accountId: accountId.value,
+    fromEmail: fromEmail.value,
+    toText: toText.value,
+    ccText: ccText.value,
+    bccText: bccText.value,
+    subject: subject.value,
+    bodyText: bodyText.value,
+    inReplyTo: inReplyTo.value,
+    files: [...files.value]
+  }
+
+  mail.queueSendWithUndo(
+    {
+      requestId: draftRevision.value || generateUuid(),
+      accountId: accountId.value,
+      from: fromEmail.value,
+      to,
+      cc,
+      bcc,
+      subject: subject.value.trim() || '(无主题)',
+      bodyText: bodyText.value,
+      inReplyTo: inReplyTo.value,
+      references: inReplyTo.value ? [inReplyTo.value] : [],
+      draftId: draftId.value
+    },
+    files.value,
+    {
+      delaySeconds: 5,
+      onUndo: () => emit('undoRestore', snapshot),
+      onSent: () => emit('sent')
     }
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '发送失败'
-  } finally {
-    sending.value = false
+  )
+  emit('close')
+}
+
+function onComposeKeydown(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault()
+    handleSend()
   }
 }
+
+onBeforeUnmount(() => {
+  if (contactTimer) clearTimeout(contactTimer)
+})
 </script>
 
 <template>
@@ -335,24 +419,106 @@ async function handleSend() {
           </div>
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-[#142e2a]">收件人（多个用逗号分隔）</label>
+        <div class="relative">
+          <div class="flex items-center justify-between">
+            <label class="block text-xs font-semibold text-[#142e2a]">收件人（多个用逗号分隔）</label>
+            <button
+              v-if="!showBcc"
+              type="button"
+              class="text-[11px] font-medium text-[#145a46] hover:underline"
+              @click="showBcc = true"
+            >
+              + 添加密送 (Bcc)
+            </button>
+          </div>
           <input
             v-model="toText"
             type="text"
-            placeholder="alice@example.com, bob@example.com"
+            placeholder="输入姓名或邮箱搜索历史联系人…"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] px-3 py-1.5 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+            @focus="updateRecipientSuggestions('to')"
+            @input="updateRecipientSuggestions('to')"
+            @blur="closeSuggestionsLater"
           >
+          <div
+            v-if="activeRecipientField === 'to' && contactSuggestions.length > 0"
+            class="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+          >
+            <button
+              v-for="item in contactSuggestions"
+              :key="item.email"
+              type="button"
+              class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs hover:bg-[#e8f3ea]"
+              @mousedown.prevent="pickSuggestion(item)"
+            >
+              <span class="truncate font-medium text-[#142e2a]">
+                {{ item.name ? `${item.name} <${item.email}>` : item.email }}
+              </span>
+              <span class="shrink-0 text-[10px] text-[#52635c]">
+                {{ item.category === 'PEOPLE' ? '联系人' : '通知' }}
+              </span>
+            </button>
+          </div>
         </div>
 
-        <div>
+        <div class="relative">
           <label class="block text-xs font-semibold text-[#142e2a]">抄送（可选）</label>
           <input
             v-model="ccText"
             type="text"
             placeholder="cc@example.com"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] px-3 py-1.5 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+            @focus="updateRecipientSuggestions('cc')"
+            @input="updateRecipientSuggestions('cc')"
+            @blur="closeSuggestionsLater"
           >
+          <div
+            v-if="activeRecipientField === 'cc' && contactSuggestions.length > 0"
+            class="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+          >
+            <button
+              v-for="item in contactSuggestions"
+              :key="item.email"
+              type="button"
+              class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs hover:bg-[#e8f3ea]"
+              @mousedown.prevent="pickSuggestion(item)"
+            >
+              <span class="truncate font-medium text-[#142e2a]">
+                {{ item.name ? `${item.name} <${item.email}>` : item.email }}
+              </span>
+              <span class="shrink-0 text-[10px] text-[#52635c]">{{ item.messageCount }} 封</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="showBcc" class="relative">
+          <label class="block text-xs font-semibold text-[#142e2a]">密送 Bcc（可选）</label>
+          <input
+            v-model="bccText"
+            type="text"
+            placeholder="bcc@example.com"
+            class="mt-1 w-full rounded-lg border border-[#b9cabd] px-3 py-1.5 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+            @focus="updateRecipientSuggestions('bcc')"
+            @input="updateRecipientSuggestions('bcc')"
+            @blur="closeSuggestionsLater"
+          >
+          <div
+            v-if="activeRecipientField === 'bcc' && contactSuggestions.length > 0"
+            class="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+          >
+            <button
+              v-for="item in contactSuggestions"
+              :key="item.email"
+              type="button"
+              class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs hover:bg-[#e8f3ea]"
+              @mousedown.prevent="pickSuggestion(item)"
+            >
+              <span class="truncate font-medium text-[#142e2a]">
+                {{ item.name ? `${item.name} <${item.email}>` : item.email }}
+              </span>
+              <span class="shrink-0 text-[10px] text-[#52635c]">{{ item.messageCount }} 封</span>
+            </button>
+          </div>
         </div>
 
         <div>
@@ -370,8 +536,9 @@ async function handleSend() {
           <textarea
             v-model="bodyText"
             rows="9"
-            placeholder="输入邮件内容…"
+            placeholder="输入邮件内容…（⌘/Ctrl + Enter 发送）"
             class="mt-1 w-full resize-y rounded-xl border border-[#b9cabd] px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+            @keydown="onComposeKeydown"
           />
         </div>
 

@@ -34,7 +34,69 @@ data class CachedMail(val id: String, val conversationId: String, val summary: M
 data class ConversationView(val id: String, val accountId: String, val accountName: String, val accountEmail: String,
     val participants: List<MailAddress>, val title: String, val lastSubject: String, val lastAt: Long,
     val unreadCount: Int, val messageCount: Int, val blindCopy: Boolean, val lastOutgoing: Boolean,
-    val accountIds: List<String> = listOf(accountId), val legacyConversationIds: Map<String,List<String>> = emptyMap())
+    val accountIds: List<String> = listOf(accountId), val legacyConversationIds: Map<String,List<String>> = emptyMap(),
+    val category: String = ContactClassifier.PEOPLE)
+
+object ContactClassifier {
+    const val PEOPLE = "PEOPLE"
+    const val NOTIFICATIONS = "NOTIFICATIONS"
+
+    private val automatedLocalTokens = setOf(
+        "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply",
+        "mailer-daemon", "postmaster", "notifications", "notification", "notify",
+        "newsletter", "newsletters", "digest", "updates", "update", "alerts", "alert",
+        "billing", "receipt", "receipts", "invoice", "invoices", "verify", "verification",
+        "security", "account", "accounts", "system", "automated", "auto", "bot", "daemon",
+        "bounce", "bounces", "support", "helpdesk", "service", "services", "marketing",
+        "promo", "promotions", "news", "events", "orders", "order", "shipping", "delivery",
+        "calendar-notification", "feedback", "survey", "mailer", "subscriptions",
+    )
+    private val automatedSubdomains = setOf(
+        "mail", "notify", "notifications", "news", "newsletter", "updates", "bounce", "bounces",
+        "em", "email", "e", "send", "mg", "sg", "transactional", "alerts", "mailer", "post",
+        "reply", "noreply",
+    )
+    private val automatedSubjectKeywords = listOf(
+        "验证码", "校验码", "动态码", "一次性密码", "登录验证", "安全验证", "密码重置",
+        "电子发票", "账单", "消费提醒", "订阅", "退订", "每周精选", "每日精选",
+        "verification code", "security code", "one-time password", "otp", "confirm your email",
+        "reset your password", "receipt for", "your invoice", "order confirmation",
+        "weekly digest", "daily digest", "unsubscribe",
+    )
+
+    fun classify(email: String, subject: String = "", hasOutgoing: Boolean = false): String {
+        if (hasOutgoing) return PEOPLE
+        val normalized = email.trim().lowercase(java.util.Locale.ROOT)
+        val at = normalized.indexOf('@')
+        if (at > 0) {
+            val local = normalized.substring(0, at)
+            val domain = normalized.substring(at + 1)
+            val baseLocal = local.substringBefore('+')
+            if (baseLocal in automatedLocalTokens ||
+                baseLocal.startsWith("noreply") ||
+                baseLocal.startsWith("no-reply") ||
+                baseLocal.startsWith("no_reply") ||
+                baseLocal.startsWith("donotreply") ||
+                baseLocal.startsWith("do-not-reply") ||
+                baseLocal.endsWith("-bot") ||
+                baseLocal.endsWith("_bot") ||
+                local.startsWith("reply+") ||
+                local.startsWith("notifications+")
+            ) {
+                return NOTIFICATIONS
+            }
+            val labels = domain.split('.')
+            if (labels.size >= 3 && labels.first() in automatedSubdomains) {
+                return NOTIFICATIONS
+            }
+        }
+        val lowerSubject = subject.trim().lowercase(java.util.Locale.ROOT)
+        if (lowerSubject.isNotEmpty() && automatedSubjectKeywords.any { lowerSubject.contains(it) }) {
+            return NOTIFICATIONS
+        }
+        return PEOPLE
+    }
+}
 data class ConversationSync(val failures: List<MailboxFailure>, val warnings: List<MailboxFailure>, val syncing: Boolean = false,
     val revision: Long? = null)
 data class MarkReadInput(val accountId: String? = null)
@@ -767,6 +829,32 @@ class ConversationService(private val accounts: AccountRepository, private val g
         return contacts.values.mapNotNull { it.view(summaries) }.sortedByDescending { it.lastAt }
     }
 
+    fun contacts(ownerId: String, query: String? = null, limit: Int = 20): List<ContactSuggestion> {
+        val capped = limit.coerceIn(1, 50)
+        val filter = query?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val own by lazy(LazyThreadSafetyMode.NONE) { ownAddresses(ownerId) }
+        val map = linkedMapOf<String, ContactPreview>()
+        cache.forEachContactGroup(ownerId) { entry ->
+            if (entry.inTrash) return@forEachContactGroup
+            for (person in ConversationKeys.contacts(if (entry.outgoing) own else emptySet(), entry.outgoing, entry.candidates)) {
+                map.getOrPut(person.email) { ContactPreview() }.add(entry, MailAddress(person.name, person.email))
+            }
+        }
+        return map.values
+            .map { it.suggestion() }
+            .filter { item ->
+                filter.isEmpty() ||
+                    item.email.lowercase(java.util.Locale.ROOT).contains(filter) ||
+                    item.name.lowercase(java.util.Locale.ROOT).contains(filter)
+            }
+            .sortedWith(
+                compareByDescending<ContactSuggestion> { it.category == ContactClassifier.PEOPLE }
+                    .thenByDescending { it.messageCount }
+                    .thenByDescending { it.lastAt }
+            )
+            .take(capped)
+    }
+
     private class ContactPreview {
         private var latest: MailCache.ContactGroup? = null
         private var latestPerson: MailAddress? = null
@@ -774,6 +862,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
         private var latestIncoming: MailCache.ContactGroup? = null
         private var unreadCount = 0
         private var messageCount = 0
+        private var hasOutgoing = false
         private var legacyIds: MutableMap<String,MutableSet<String>>? = null
 
         fun add(entry: MailCache.ContactGroup, person: MailAddress) {
@@ -783,7 +872,9 @@ class ConversationService(private val accounts: AccountRepository, private val g
                 latestPerson = person
             }
             if (namedPerson == null && person.name.isNotBlank()) namedPerson = person
-            if (!entry.outgoing) {
+            if (entry.outgoing) {
+                hasOutgoing = true
+            } else {
                 val incoming = latestIncoming
                 if (incoming == null || entry.receivedAt > incoming.receivedAt) latestIncoming = entry
                 if (entry.unread) unreadCount++
@@ -799,6 +890,13 @@ class ConversationService(private val accounts: AccountRepository, private val g
 
         fun summaryIds(): List<String> = listOfNotNull(latest?.cacheId,latestIncoming?.cacheId)
 
+        fun suggestion(): ContactSuggestion {
+            val newest = checkNotNull(latest)
+            val person = namedPerson ?: checkNotNull(latestPerson)
+            val category = ContactClassifier.classify(person.email, "", hasOutgoing)
+            return ContactSuggestion(person.email, person.name, newest.receivedAt, messageCount, category)
+        }
+
         fun view(summaries: Map<String,MessageSummary>): ConversationView? {
             val newest = checkNotNull(latest)
             // A row removed between the index scan and the summary read drops out until the next list.
@@ -806,12 +904,14 @@ class ConversationService(private val accounts: AccountRepository, private val g
             val preferred = latestIncoming?.let { summaries[it.cacheId] ?: return null } ?: newestSummary
             val person = namedPerson ?: checkNotNull(latestPerson)
             val ids = legacyIds
+            val category = ContactClassifier.classify(person.email, newestSummary.subject, hasOutgoing)
             return ConversationView(ConversationKeys.contact(person.email),preferred.accountId,preferred.accountName,
                 preferred.accountEmail,listOf(person),person.name.ifBlank { person.email },newestSummary.subject,
                 newest.receivedAt,unreadCount,messageCount,false,newest.outgoing,
                 ids?.keys?.toList() ?: listOf(newest.accountId),
                 ids?.mapValues { (_,values) -> values.toList() }
-                    ?: mapOf(newest.accountId to listOf(newest.conversationId)))
+                    ?: mapOf(newest.accountId to listOf(newest.conversationId)),
+                category)
         }
     }
 

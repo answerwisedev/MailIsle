@@ -1327,6 +1327,135 @@ class AppState extends ChangeNotifier {
     return target.signature.trim();
   }
 
+  Future<List<ContactSuggestion>> searchContacts({
+    String query = '',
+    int limit = 12,
+  }) async {
+    if (!authenticated) return const [];
+    final trimmed = query.trim();
+    try {
+      final data = await api.request(
+        'GET',
+        '/contacts',
+        query: {
+          'limit': '$limit',
+          if (trimmed.isNotEmpty) 'q': trimmed,
+        },
+      );
+      return (data as List)
+          .map((item) => ContactSuggestion.fromJson(item as Json))
+          .toList();
+    } catch (_) {
+      final lower = trimmed.toLowerCase();
+      return conversations
+          .map(
+            (c) => ContactSuggestion(
+              email: c.contactEmail,
+              name: c.participants.firstOrNull?.name ?? c.title,
+              lastAt: c.lastAt,
+              messageCount: c.messageCount,
+              category: c.category,
+            ),
+          )
+          .where(
+            (item) =>
+                item.email.isNotEmpty &&
+                (lower.isEmpty ||
+                    item.email.toLowerCase().contains(lower) ||
+                    item.name.toLowerCase().contains(lower)),
+          )
+          .take(limit)
+          .toList();
+    }
+  }
+
+  Future<BatchMailResult> batchMailAction(
+    List<MailSummary> targets,
+    String action, {
+    String? folder,
+  }) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final ids = targets.map((m) => m.id).toSet().toList();
+    if (ids.isEmpty) return const BatchMailResult([], []);
+    final key = inboxKey, version = _sessionVersion, currentScope = scope;
+    final data = await api.request(
+      'POST',
+      '/messages/batch',
+      body: {
+        'ids': ids,
+        'action': action,
+        if (folder != null && folder.isNotEmpty) 'folder': folder,
+      },
+    );
+    final result = BatchMailResult.fromJson(data as Json);
+    if (version != _sessionVersion) return result;
+
+    final ok = result.succeeded.toSet();
+    if (ok.isEmpty) return result;
+
+    final isReadToggle = action == 'MARK_READ' || action == 'MARK_UNREAD';
+    final nextUnread = action == 'MARK_UNREAD';
+    List<MailSummary> transform(List<MailSummary> items) {
+      if (isReadToggle) {
+        return items
+            .map((item) => ok.contains(item.id) ? item.withUnread(nextUnread) : item)
+            .toList();
+      }
+      return items.where((item) => !ok.contains(item.id)).toList();
+    }
+
+    if (!isReadToggle) {
+      for (final m in targets) {
+        if (ok.contains(m.id)) {
+          _messagePreviews.remove((m.accountId, m.id));
+        }
+      }
+      if (selectedMessageId != null && ok.contains(selectedMessageId)) {
+        cancelMessageLoad();
+        selectedMessageId = null;
+      }
+    }
+
+    final cached = <String, List<MailSummary>>{};
+    void discardValidator(String cacheKey, List<MailSummary> items) {
+      _inboxSnapshots[items] = (
+        version: version,
+        key: cacheKey,
+        rows: null,
+        etag: null,
+      );
+    }
+
+    _recentInboxes.updateAll((cacheKey, items) {
+      final next = transform(items);
+      discardValidator(cacheKey, next);
+      return cached[cacheKey] = next;
+    });
+    final displayedKey = inboxKey;
+    messages = cached[displayedKey] = transform(messages);
+    discardValidator(displayedKey, messages);
+    if (!isReadToggle) {
+      _generation++;
+      _cancelInboxRequest();
+      refreshing = false;
+    }
+    notifyListeners();
+    if (!isReadToggle && displayedKey == key) {
+      unawaited(loadInbox());
+    }
+    try {
+      await Future.wait([
+        for (final entry in cached.entries)
+          storage.cache(
+            currentScope,
+            entry.key,
+            entry.value.map((item) => item.toJson()).toList(),
+          ),
+      ]);
+    } catch (_) {}
+    return result;
+  }
+
   Future<void> markSeen(MailSummary summary, bool seen) =>
       _setMessageSeen(summary, seen);
 

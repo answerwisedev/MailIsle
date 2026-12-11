@@ -87,6 +87,15 @@ internal const val MAX_SEND_ATTACHMENT_BYTES = 10 * 1024 * 1024
 data class SeenInput(val seen: Boolean)
 data class StarredInput(@field:NotNull val starred: Boolean? = null)
 data class MoveInput(@field:NotBlank @field:Size(max = 512) val folder: String)
+enum class BatchMailAction { MARK_READ, MARK_UNREAD, ARCHIVE, SPAM, TRASH, MOVE }
+data class BatchMailInput(
+    @field:Size(min = 1, max = 50) val ids: List<String>,
+    @field:NotNull val action: BatchMailAction? = null,
+    @field:Size(max = 512) val folder: String? = null,
+)
+data class BatchMailFailure(val id: String, val message: String)
+data class BatchMailResult(val succeeded: List<String>, val failed: List<BatchMailFailure>)
+data class ContactSuggestion(val email: String, val name: String, val lastAt: Long, val messageCount: Int, val category: String)
 data class SendInput(
     @field:NotBlank val requestId: String,
     @field:NotBlank val accountId: String,

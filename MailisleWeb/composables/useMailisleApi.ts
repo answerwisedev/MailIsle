@@ -3,8 +3,11 @@ import type {
   AccountView,
   ApiResponse,
   AuthView,
+  BatchMailInput,
+  BatchMailResult,
   CachedMail,
   ChangesResponse,
+  ContactSuggestion,
   ConversationSync,
   ConversationTimeline,
   ConversationView,
@@ -210,8 +213,13 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     cancelOAuthFlow: (id: string) =>
       request<boolean>(`/api/v1/oauth/flows/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-    // Conversations (Chat view)
+    // Conversations (Chat view) & Contacts
     listConversations: () => request<ConversationView[]>('/api/v1/conversations'),
+    listContacts: (query?: string, limit = 20) => {
+      const sp = new URLSearchParams({ limit: String(limit) })
+      if (query && query.trim()) sp.set('q', query.trim())
+      return request<ContactSuggestion[]>(`/api/v1/contacts?${sp.toString()}`)
+    },
     pollChanges: (after?: number, signal?: AbortSignal) => {
       const qs = after !== undefined ? `?after=${encodeURIComponent(String(after))}` : ''
       return request<ChangesResponse>(`/api/v1/conversations/changes${qs}`, {
@@ -329,6 +337,12 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         method: 'POST',
         body: { folder },
         timeoutMs: 30_000
+      }),
+    batchMailAction: (input: BatchMailInput) =>
+      request<BatchMailResult>('/api/v1/messages/batch', {
+        method: 'POST',
+        body: input,
+        timeoutMs: 60_000
       }),
     permanentlyDeleteMessage: (id: string) =>
       request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}`, {

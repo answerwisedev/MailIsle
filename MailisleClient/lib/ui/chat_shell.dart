@@ -30,13 +30,14 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
   final _searchIndex = Expando<String>();
   final _rowIndices = Expando<Map<String, int>>();
   List<ChatConversation>? _filterSource;
-  final _filters = <(String?, bool, String), List<ChatConversation>>{};
+  final _filters = <(String?, bool, String?, String), List<ChatConversation>>{};
   ChatConversation? _selected;
   ChatEntry? _focused;
   DraftSummary? _draft;
   Completer<bool>? _openingTimeline;
   int _paneRevision = 0;
   String? _accountFilter;
+  String? _categoryFilter;
   bool _unreadOnly = false;
   bool _markingRead = false;
   bool _classicOpen = false;
@@ -388,10 +389,13 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
       _filterSource = conversations;
       _filters.clear();
     }
-    if (accountId == null && !_unreadOnly && keyword.isEmpty) {
+    if (accountId == null &&
+        !_unreadOnly &&
+        _categoryFilter == null &&
+        keyword.isEmpty) {
       return conversations;
     }
-    final key = (accountId, _unreadOnly, keyword);
+    final key = (accountId, _unreadOnly, _categoryFilter, keyword);
     final cached = _filters.remove(key);
     if (cached != null) {
       _filters[key] = cached;
@@ -399,10 +403,11 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     }
     var candidates = conversations;
     for (final entry in _filters.entries) {
-      final (account, unreadOnly, term) = entry.key;
+      final (account, unreadOnly, category, term) = entry.key;
       // A broader mailbox or read filter can still cover the current search.
       if ((account == null || account == accountId) &&
           (!unreadOnly || _unreadOnly) &&
+          (category == null || category == _categoryFilter) &&
           keyword.contains(term) &&
           entry.value.length <= candidates.length) {
         candidates = entry.value;
@@ -410,7 +415,9 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     }
     final matches = candidates.where((conversation) {
       if ((accountId != null && !conversation.includesAccount(accountId)) ||
-          (_unreadOnly && conversation.unreadCount <= 0)) {
+          (_unreadOnly && conversation.unreadCount <= 0) ||
+          (_categoryFilter != null &&
+              conversation.category != _categoryFilter)) {
         return false;
       }
       if (keyword.isEmpty) return true;
@@ -643,6 +650,31 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                   tooltip: '新建对话',
                   icon: const Icon(Icons.edit_square, size: 19),
                 ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+            child: Row(
+              children: [
+                for (final item in const [
+                  (label: '人际对话', value: 'PEOPLE'),
+                  (label: '系统通知', value: 'NOTIFICATIONS'),
+                ]) ...[
+                  ChoiceChip(
+                    label: Text(
+                      item.label,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selected: _categoryFilter == item.value,
+                    onSelected: (selected) => setState(
+                      () => _categoryFilter = selected ? item.value : null,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
               ],
             ),
           ),

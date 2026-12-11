@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../api_client.dart';
@@ -268,6 +269,7 @@ class _MessageReaderState extends State<MessageReader> {
       final plain = _html && mail.bodyHtml != null
           ? null
           : mailBodyDocument(mail).text;
+      final otp = extractVerificationCode(m.subject, mail.bodyText);
       final time = DateTime.fromMillisecondsSinceEpoch(m.receivedAt)
           .toLocal()
           .toString()
@@ -514,6 +516,43 @@ class _MessageReaderState extends State<MessageReader> {
               ),
             ),
             const Divider(),
+            if (otp != null)
+              Container(
+                width: double.infinity,
+                color: const Color(0xFFEEF8F1),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.key_outlined, size: 17, color: accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '检测到验证码：$otp',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () {
+                        unawaited(Clipboard.setData(ClipboardData(text: otp)));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('已复制验证码：$otp')),
+                        );
+                      },
+                      child: const Text('复制验证码'),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
               child: SelectionArea(
                 child: CustomScrollView(

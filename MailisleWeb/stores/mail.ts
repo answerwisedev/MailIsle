@@ -4,7 +4,10 @@ import { useAuthStore } from '~/stores/auth'
 import type {
   AccountInput,
   AccountView,
+  BatchMailAction,
+  BatchMailResult,
   CachedMail,
+  ContactSuggestion,
   ConversationView,
   DraftSummary,
   DraftView,
@@ -64,6 +67,23 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   // Pending sends (strictly preserves requestId across network ambiguity)
   const pendingSends = ref<PendingSendRecord[]>([])
+
+  // Contacts cache for recipient autocomplete
+  const contacts = ref<ContactSuggestion[]>([])
+
+  // Safe client-side 5s Undo Send queue (cancels strictly BEFORE any SMTP submission)
+  interface QueuedSendState {
+    id: string
+    input: SendInput
+    files: File[]
+    conversationId?: string | null
+    secondsLeft: number
+    toLabel: string
+    onUndo?: () => void
+    onSent?: (result: SendResult) => void
+  }
+  const queuedSend = ref<QueuedSendState | null>(null)
+  let undoCountdownTimer: ReturnType<typeof setInterval> | null = null
 
   // Remote history search
   const historyResults = ref<CachedMail[]>([])
@@ -737,6 +757,135 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  function clearUndoTimer() {
+    if (undoCountdownTimer) {
+      clearInterval(undoCountdownTimer)
+      undoCountdownTimer = null
+    }
+  }
+
+  async function flushQueuedSendNow(): Promise<SendResult | null> {
+    const item = queuedSend.value
+    if (!item) return null
+    clearUndoTimer()
+    queuedSend.value = null
+    try {
+      const res = await sendMailSafe(item.input, item.files, item.conversationId)
+      if (res.status === 'SENT') {
+        showToast('邮件已提交发送', 'success')
+      } else {
+        showToast(`发送状态：${res.status}，请勿重复发送，可稍后查询状态`, 'info')
+      }
+      item.onSent?.(res)
+      return res
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '发送失败', 'error')
+      return null
+    }
+  }
+
+  function queueSendWithUndo(
+    input: SendInput,
+    files: File[] = [],
+    options: {
+      conversationId?: string | null
+      delaySeconds?: number
+      onUndo?: () => void
+      onSent?: (result: SendResult) => void
+    } = {}
+  ) {
+    // If another send is already queued, dispatch it first so nothing is lost
+    if (queuedSend.value) {
+      void flushQueuedSendNow()
+    }
+    const seconds = Math.max(1, options.delaySeconds ?? 5)
+    queuedSend.value = {
+      id: input.requestId,
+      input,
+      files: [...files],
+      conversationId: options.conversationId,
+      secondsLeft: seconds,
+      toLabel: input.to.slice(0, 2).join(', ') + (input.to.length > 2 ? ` 等 ${input.to.length} 人` : ''),
+      onUndo: options.onUndo,
+      onSent: options.onSent
+    }
+    clearUndoTimer()
+    undoCountdownTimer = setInterval(() => {
+      if (!queuedSend.value) {
+        clearUndoTimer()
+        return
+      }
+      if (queuedSend.value.secondsLeft <= 1) {
+        void flushQueuedSendNow()
+      } else {
+        queuedSend.value = {
+          ...queuedSend.value,
+          secondsLeft: queuedSend.value.secondsLeft - 1
+        }
+      }
+    }, 1000)
+  }
+
+  function cancelQueuedSend() {
+    const item = queuedSend.value
+    if (!item) return
+    clearUndoTimer()
+    queuedSend.value = null
+    showToast('已撤销发送，内容已恢复', 'info')
+    item.onUndo?.()
+  }
+
+  async function searchContacts(query = '', limit = 12): Promise<ContactSuggestion[]> {
+    try {
+      const list = await auth.api.listContacts(query, limit)
+      if (!query.trim()) contacts.value = list
+      return list
+    } catch {
+      const q = query.trim().toLowerCase()
+      return conversations.value
+        .map(c => ({
+          email: c.participants?.[0]?.email || '',
+          name: c.participants?.[0]?.name || c.title || '',
+          lastAt: c.lastAt,
+          messageCount: c.messageCount,
+          category: c.category || 'PEOPLE'
+        }))
+        .filter(item => item.email && (!q || item.email.toLowerCase().includes(q) || item.name.toLowerCase().includes(q)))
+        .slice(0, limit)
+    }
+  }
+
+  async function batchMail(ids: string[], action: BatchMailAction, folder?: string | null): Promise<BatchMailResult> {
+    const result = await auth.api.batchMailAction({ ids, action, folder: folder ?? null })
+    const okSet = new Set(result.succeeded || [])
+    if (okSet.size > 0) {
+      if (action === 'MARK_READ' || action === 'MARK_UNREAD') {
+        const unread = action === 'MARK_UNREAD'
+        mailMessages.value = mailMessages.value.map(m => (okSet.has(m.id) ? { ...m, unread } : m))
+      } else {
+        mailMessages.value = mailMessages.value.filter(m => !okSet.has(m.id))
+        for (const id of okSet) delete detailCache.value[id]
+      }
+    }
+    const actionLabel: Record<BatchMailAction, string> = {
+      MARK_READ: '标为已读',
+      MARK_UNREAD: '标为未读',
+      ARCHIVE: '归档',
+      SPAM: '标记垃圾邮件',
+      TRASH: '移入垃圾箱',
+      MOVE: `移动到 ${folder || '目标文件夹'}`
+    }
+    if (result.failed.length > 0) {
+      showToast(
+        `${actionLabel[action]}：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封（${result.failed[0].message}）`,
+        result.succeeded.length > 0 ? 'info' : 'error'
+      )
+    } else if (result.succeeded.length > 0) {
+      showToast(`已将 ${result.succeeded.length} 封邮件${actionLabel[action]}`, 'success')
+    }
+    return result
+  }
+
   // Accounts management + real round-trip self-test
   async function saveAccount(input: AccountInput, existingId?: string): Promise<AccountView> {
     const saved = existingId
@@ -814,6 +963,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     drafts,
     loadingDrafts,
     pendingSends,
+    contacts,
+    queuedSend,
     historyResults,
     historyWarnings,
     historySearching,
@@ -848,6 +999,11 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     allOwnAddresses,
     permanentlyDeleteMail,
     sendMailSafe,
+    queueSendWithUndo,
+    cancelQueuedSend,
+    flushQueuedSendNow,
+    searchContacts,
+    batchMail,
     queryPendingSend,
     dismissPendingSend,
     refreshDrafts,

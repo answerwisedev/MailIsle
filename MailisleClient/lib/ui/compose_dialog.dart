@@ -148,12 +148,13 @@ class _ComposeDialogState extends State<ComposeDialog> {
   final _draftNotice = ValueNotifier<String?>(null);
   final _to = TextEditingController(),
       _cc = TextEditingController(),
+      _bcc = TextEditingController(),
       _subject = TextEditingController(),
       _body = TextEditingController();
   late AppState _state;
   late String _scope;
   late DraftSync _draftSync;
-  Timer? _saveTimer, _retryTimer;
+  Timer? _saveTimer, _retryTimer, _contactTimer, _undoTimer;
   AppLifecycleListener? _lifecycle;
   String? _accountId, _from, _error, _status, _inReplyTo;
   String _requestId = const Uuid().v4();
@@ -161,7 +162,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
       _bound = false,
       _restoring = false,
       _pickingAttachments = false,
-      _loadingForwardAttachments = false;
+      _loadingForwardAttachments = false,
+      _showBcc = false;
+  int _undoSecondsLeft = 0;
+  String? _activeRecipientField;
+  List<ContactSuggestion> _contactSuggestions = const [];
   Json? _submitted;
   List<DraftAttachment> _attachments = [];
   String? _defaultSignatureOnly;
@@ -285,6 +290,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
       }
       _to.text = saved['toText'] ?? '';
       _cc.text = saved['ccText'] ?? '';
+      _bcc.text = saved['bccText'] ?? '';
+      if (_bcc.text.trim().isNotEmpty) _showBcc = true;
       _subject.text = saved['subject'] ?? '';
       _body.text = saved['bodyText'] ?? '';
       previewing = false;
@@ -374,9 +381,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
     }
     _saveTimer?.cancel();
     _retryTimer?.cancel();
+    _contactTimer?.cancel();
+    _undoTimer?.cancel();
     _lifecycle?.dispose();
     _draftNotice.dispose();
-    for (final c in [_to, _cc, _subject, _body]) {
+    for (final c in [_to, _cc, _bcc, _subject, _body]) {
       c.dispose();
     }
     super.dispose();
@@ -392,6 +401,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
     'from': _from,
     'toText': _to.text,
     'ccText': _cc.text,
+    if (_bcc.text.trim().isNotEmpty) 'bccText': _bcc.text,
     'subject': _subject.text,
     'bodyText': _body.text,
     'requestId': _requestId,
@@ -399,6 +409,89 @@ class _ComposeDialogState extends State<ComposeDialog> {
     'submitted': _submitted,
     'inReplyTo': _inReplyTo,
   };
+
+  void _queryContacts(String field, String value) {
+    _activeRecipientField = field;
+    final parts = value.split(RegExp(r'[,，;；]'));
+    final trailing = parts.isEmpty ? '' : parts.last.trim();
+    _contactTimer?.cancel();
+    if (trailing.isEmpty) {
+      if (_contactSuggestions.isNotEmpty) {
+        setState(() => _contactSuggestions = const []);
+      }
+      return;
+    }
+    _contactTimer = Timer(const Duration(milliseconds: 140), () async {
+      final results = await _state.searchContacts(query: trailing, limit: 6);
+      if (!mounted || _activeRecipientField != field) return;
+      setState(() => _contactSuggestions = results);
+    });
+  }
+
+  void _pickContact(ContactSuggestion item) {
+    final controller = switch (_activeRecipientField) {
+      'cc' => _cc,
+      'bcc' => _bcc,
+      _ => _to,
+    };
+    final parts = controller.text.split(RegExp(r'[,，;；]'));
+    final prefix = parts
+        .take(parts.length > 1 ? parts.length - 1 : 0)
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (!prefix.any((e) => e.toLowerCase() == item.email.toLowerCase())) {
+      prefix.add(item.email);
+    }
+    controller.text = '${prefix.join(', ')}, ';
+    controller.selection = TextSelection.collapsed(
+      offset: controller.text.length,
+    );
+    setState(() {
+      _contactSuggestions = const [];
+      _activeRecipientField = null;
+    });
+    _scheduleSave();
+  }
+
+  Widget _contactSuggestionsList(String field) {
+    if (_activeRecipientField != field || _contactSuggestions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: const Color(0xFFF6F9F4),
+        shape: RoundedRectangleBorder(
+          side: const BorderSide(color: line),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          children: [
+            for (final item in _contactSuggestions)
+              ListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                title: Text(
+                  item.name.isNotEmpty
+                      ? '${item.name} <${item.email}>'
+                      : item.email,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: Text(
+                  item.category == 'PEOPLE' ? '联系人' : '通知',
+                  style: const TextStyle(fontSize: 10, color: muted),
+                ),
+                onTap: () => _pickContact(item),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> _persist({bool waitForLookup = true}) async {
     if (_state.scope != _scope || _state.account(_accountId ?? '') == null) {
@@ -417,6 +510,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
           [
             _to,
             _cc,
+            _bcc,
             _subject,
           ].any((controller) => controller.text.trim().isNotEmpty),
     );
@@ -517,31 +611,75 @@ class _ComposeDialogState extends State<ComposeDialog> {
     if (_busy ||
         _restoring ||
         _pickingAttachments ||
+        _undoSecondsLeft > 0 ||
         _status != null ||
         !_form.currentState!.validate()) {
       return;
     }
-    final confirm = await showDialog<bool>(
+    final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('发送这封邮件？'),
         content: Text(
           '发件人：$_from\n收件人：${_addresses(_to.text).join('，')}'
+          '${_addresses(_bcc.text).isEmpty ? '' : '\n密送：${_addresses(_bcc.text).join('，')}'}'
           '${_attachments.isEmpty ? '' : '\n附件：${_attachments.length} 个'}',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: const Text('继续编辑'),
           ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(context, 'undo'),
+            child: const Text('5秒后发送（可撤销）'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(context, 'now'),
             child: const Text('发送'),
           ),
         ],
       ),
     );
-    if (confirm != true || !mounted) return;
+    if (choice == null || !mounted) return;
+    if (choice == 'undo') {
+      _startUndoCountdown();
+      return;
+    }
+    await _dispatchSend();
+  }
+
+  void _startUndoCountdown() {
+    _undoTimer?.cancel();
+    setState(() {
+      _undoSecondsLeft = 5;
+      _error = null;
+    });
+    _undoTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_undoSecondsLeft <= 1) {
+        timer.cancel();
+        setState(() => _undoSecondsLeft = 0);
+        unawaited(_dispatchSend());
+      } else {
+        setState(() => _undoSecondsLeft--);
+      }
+    });
+  }
+
+  void _cancelUndoCountdown() {
+    _undoTimer?.cancel();
+    setState(() => _undoSecondsLeft = 0);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已撤销发送，可继续编辑')));
+  }
+
+  Future<void> _dispatchSend() async {
+    if (_busy || !mounted) return;
     final state = context.read<AppState>();
     final client = state.api, token = state.api.token;
     _saveTimer?.cancel();
@@ -551,6 +689,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
       'from': _from,
       'to': _addresses(_to.text),
       'cc': _addresses(_cc.text),
+      'bcc': _addresses(_bcc.text),
       'subject': _subject.text,
       'bodyText': _body.text,
       if (_inReplyTo != null &&
@@ -647,7 +786,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
       );
     }
     final waiting =
-        _busy || _restoring || _pickingAttachments || _loadingForwardAttachments;
+        _busy ||
+        _restoring ||
+        _pickingAttachments ||
+        _loadingForwardAttachments ||
+        _undoSecondsLeft > 0;
     final locked = _status != null || waiting;
     final height = MediaQuery.sizeOf(context).height;
     return PopScope(
@@ -744,24 +887,58 @@ class _ComposeDialogState extends State<ComposeDialog> {
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: _to,
-                          onChanged: (_) => _scheduleSave(),
+                          onChanged: (value) {
+                            _scheduleSave();
+                            _queryContacts('to', value);
+                          },
                           enabled: !locked,
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: '收件人',
-                            hintText: '多个地址用逗号分隔',
+                            hintText: '多个地址用逗号分隔，输入可匹配联系人',
+                            suffixIcon: _showBcc
+                                ? null
+                                : TextButton(
+                                    onPressed: locked
+                                        ? null
+                                        : () => setState(() => _showBcc = true),
+                                    child: const Text(
+                                      '+ 密送',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
                           ),
                           validator: (v) =>
                               _addresses(v ?? '').isEmpty ? '请填写收件人' : null,
                         ),
+                        _contactSuggestionsList('to'),
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: _cc,
-                          onChanged: (_) => _scheduleSave(),
+                          onChanged: (value) {
+                            _scheduleSave();
+                            _queryContacts('cc', value);
+                          },
                           enabled: !locked,
                           decoration: const InputDecoration(
                             labelText: '抄送（可选）',
                           ),
                         ),
+                        _contactSuggestionsList('cc'),
+                        if (_showBcc) ...[
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _bcc,
+                            onChanged: (value) {
+                              _scheduleSave();
+                              _queryContacts('bcc', value);
+                            },
+                            enabled: !locked,
+                            decoration: const InputDecoration(
+                              labelText: '密送 Bcc（可选）',
+                            ),
+                          ),
+                          _contactSuggestionsList('bcc'),
+                        ],
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: _subject,
@@ -864,6 +1041,42 @@ class _ComposeDialogState extends State<ComposeDialog> {
                   ),
                 ),
               ),
+              if (_undoSecondsLeft > 0)
+                Container(
+                  width: double.infinity,
+                  color: const Color(0xFFE8F3EA),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '将在 $_undoSecondsLeft 秒后发送（尚未提交发信服务器）',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: accent,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _cancelUndoCountdown,
+                        child: const Text('撤销发送'),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton(
+                        onPressed: () {
+                          _undoTimer?.cancel();
+                          setState(() => _undoSecondsLeft = 0);
+                          unawaited(_dispatchSend());
+                        },
+                        child: const Text('立即发送'),
+                      ),
+                    ],
+                  ),
+                ),
               const Divider(),
               Padding(
                 padding: const EdgeInsets.symmetric(

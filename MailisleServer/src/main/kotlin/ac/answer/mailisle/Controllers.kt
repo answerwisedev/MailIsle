@@ -77,6 +77,10 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "spam" to true,
         "moveFolder" to true,
         "signatures" to true,
+        "contacts" to true,
+        "smartTriage" to true,
+        "batchActions" to true,
+        "undoSend" to true,
         "pushNotifications" to false,
         "maxAttachmentBytes" to 10 * 1024 * 1024,
         "maxSendAttachmentBytes" to MAX_SEND_ATTACHMENT_BYTES,
@@ -179,6 +183,16 @@ class ConversationController(private val service: ConversationService, mapper: O
 }
 
 @RestController
+@RequestMapping("/api/v1/contacts")
+class ContactController(private val service: ConversationService) {
+    @GetMapping fun list(@RequestParam(required = false) q: String?, @RequestParam(defaultValue = "20") limit: Int,
+        request: HttpServletRequest): ApiResponse<List<ContactSuggestion>> {
+        if (limit !in 1..50) throw ApiException(400,"每次最多返回 50 条联系人建议")
+        return ApiResponse(data = service.contacts(owner(request).id,q,limit))
+    }
+}
+
+@RestController
 @RequestMapping("/api/v1/oauth")
 class OAuthController(private val providers: OAuthProviders, private val service: OAuthService) {
     @GetMapping("/providers") fun providers() = ApiResponse(data=providers.views())
@@ -253,6 +267,8 @@ class MailController(private val service: MailService, private val send: SendSer
     @PostMapping("/messages/{id}/move") fun move(@PathVariable id: String, @Valid @RequestBody input: MoveInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.move(owner(request).id,id,input.folder); return ApiResponse(data = true)
     }
+    @PostMapping("/messages/batch") fun batch(@Valid @RequestBody input: BatchMailInput, request: HttpServletRequest): ApiResponse<BatchMailResult> =
+        ApiResponse(data = service.batch(owner(request).id,input))
     @DeleteMapping("/messages/{id}") fun permanentlyDelete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.permanentlyDelete(owner(request).id,id)
         return ApiResponse(data = true)

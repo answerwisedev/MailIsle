@@ -3,6 +3,7 @@ import { MAX_SEND_ATTACHMENT_BYTES, MAX_SEND_ATTACHMENTS } from '~/composables/u
 import { useMailStore } from '~/stores/mail'
 import type { CachedMail, ConversationView } from '~/types/mailisle'
 import {
+  extractVerificationCode,
   formatBytes,
   formatDayDivider,
   formatMailTime,
@@ -196,41 +197,60 @@ async function handleSend() {
     .filter((id): id is string => Boolean(id))
     .slice(-20)
 
-  sending.value = true
-  try {
-    const res = await mail.sendMailSafe(
-      {
-        requestId: draftRevision.value || generateUuid(),
-        accountId: acc.id,
-        from: acc.email,
-        to: [recipientEmail.value],
-        subject: replySubject.value.trim() || '(无主题)',
-        bodyText: replyBody.value,
-        inReplyTo,
-        references,
-        draftId: draftId.value
+  const savedBody = replyBody.value
+  const savedFiles = [...replyFiles.value]
+  const savedSubject = replySubject.value
+  const savedDraftId = draftId.value
+  const savedDraftRev = draftRevision.value
+
+  replyBody.value = ''
+  replyFiles.value = []
+  draftId.value = null
+  draftRevision.value = null
+  draftStatusText.value = ''
+
+  mail.queueSendWithUndo(
+    {
+      requestId: savedDraftRev || generateUuid(),
+      accountId: acc.id,
+      from: acc.email,
+      to: [recipientEmail.value],
+      subject: savedSubject.trim() || '(无主题)',
+      bodyText: savedBody,
+      inReplyTo,
+      references,
+      draftId: savedDraftId
+    },
+    savedFiles,
+    {
+      conversationId: props.conversation.id,
+      delaySeconds: 5,
+      onUndo: () => {
+        replyBody.value = savedBody
+        replyFiles.value = savedFiles
+        replySubject.value = savedSubject
+        draftId.value = savedDraftId
+        draftRevision.value = savedDraftRev
       },
-      replyFiles.value,
-      props.conversation.id
-    )
-    if (res.status === 'SENT') {
-      replyBody.value = ''
-      replyFiles.value = []
-      draftId.value = null
-      draftRevision.value = null
-      draftStatusText.value = ''
-      mail.showToast('邮件已提交发送', 'success')
-      scrollToBottom()
-    } else {
-      mail.showToast(`发送状态：${res.status}，请勿重复发送，可点击上方查询状态`, 'info')
+      onSent: () => {
+        scrollToBottom()
+      }
     }
-  } catch (err) {
-    mail.showToast(
-      err instanceof Error ? `${err.message}（若状态不明，请勿更换内容重发，先查询原请求）` : '发送异常',
-      'error'
-    )
-  } finally {
-    sending.value = false
+  )
+}
+
+function entryOtp(entry: CachedMail): string | null {
+  if (entry.outgoing) return null
+  const cached = mail.detailCache[entry.id] || entry.detail
+  return extractVerificationCode(entry.summary.subject, cached?.bodyText)
+}
+
+async function copyEntryOtp(code: string) {
+  try {
+    await navigator.clipboard.writeText(code)
+    mail.showToast(`已复制验证码：${code}`, 'success')
+  } catch {
+    mail.showToast(`验证码：${code}`, 'info')
   }
 }
 
@@ -370,6 +390,17 @@ onBeforeUnmount(() => {
 
               <div class="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#1d3b36]">
                 {{ snippetText(row.entry) }}
+              </div>
+
+              <div v-if="entryOtp(row.entry)" class="mt-2">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-[#b9d8c4] bg-[#eef8f1] px-2.5 py-1 text-xs font-semibold text-[#145a46] hover:bg-[#def0e4]"
+                  @click="copyEntryOtp(entryOtp(row.entry)!)"
+                >
+                  <span>复制验证码</span>
+                  <span class="font-mono tracking-wider">{{ entryOtp(row.entry) }}</span>
+                </button>
               </div>
 
               <div

@@ -3,9 +3,12 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { createMailisleApiClient, MailisleApiError } from '../composables/useMailisleApi.ts'
 import {
+  applyRecipientSuggestion,
   buildForwardBody,
   buildReplyAllRecipients,
   composeBodyWithSignature,
+  extractTrailingRecipientQuery,
+  extractVerificationCode,
   formatBytes,
   isImageAttachment,
   isPdfAttachment,
@@ -96,6 +99,14 @@ test('format utilities parse addresses, normalize reply subjects, and detect att
   assert.equal(formatBytes(1536), '1.5 KB')
   assert.equal(isImageAttachment('image/png', 'pic.png'), true)
   assert.equal(isPdfAttachment('application/pdf', 'doc.pdf'), true)
+
+  assert.equal(extractVerificationCode('您的登录验证码', '本次安全验证码：482910，5分钟有效'), '482910')
+  assert.equal(extractVerificationCode('Your verification code is 739104', ''), '739104')
+  assert.equal(extractVerificationCode('2026 年 Q4 汇报', '预算 100000 元，请查收'), null)
+
+  assert.equal(extractTrailingRecipientQuery('alice@a.com, bo'), 'bo')
+  assert.equal(applyRecipientSuggestion('alice@a.com, bo', 'bob@b.com'), 'alice@a.com, bob@b.com, ')
+  assert.equal(applyRecipientSuggestion('alice@a.com, al', 'alice@a.com'), 'alice@a.com, ')
 })
 
 test('createMailisleApiClient sends Bearer token, handles 401, and enforces attachment limits', async () => {

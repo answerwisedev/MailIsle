@@ -233,8 +233,10 @@ class ChatConversation {
     this.legacyConversationIds = const {},
     this.draftTo = const [],
     this.draftCc = const [],
+    this.category = 'PEOPLE',
   });
   final String id, accountId, accountName, accountEmail, title, lastSubject;
+  final String category;
   final List<SenderIdentity> participants;
   final int lastAt, unreadCount, messageCount;
   final bool blindCopy, lastOutgoing;
@@ -269,6 +271,7 @@ class ChatConversation {
       legacyConversationIds: legacyConversationIds,
       draftTo: draftTo,
       draftCc: draftCc,
+      category: category,
     );
   }
 
@@ -291,6 +294,7 @@ class ChatConversation {
     legacyConversationIds: (j['legacyConversationIds'] as Map? ?? {}).map(
       (key, value) => MapEntry(key as String, (value as List).cast<String>()),
     ),
+    category: j['category'] as String? ?? 'PEOPLE',
   );
   Json toJson() => {
     'id': id,
@@ -307,7 +311,67 @@ class ChatConversation {
     'lastOutgoing': lastOutgoing,
     'accountIds': accountIds,
     'legacyConversationIds': legacyConversationIds,
+    if (category != 'PEOPLE') 'category': category,
   };
+}
+
+class ContactSuggestion {
+  const ContactSuggestion({
+    required this.email,
+    required this.name,
+    required this.lastAt,
+    required this.messageCount,
+    this.category = 'PEOPLE',
+  });
+  final String email, name, category;
+  final int lastAt, messageCount;
+  factory ContactSuggestion.fromJson(Json j) => ContactSuggestion(
+    email: j['email'] as String,
+    name: j['name'] as String? ?? '',
+    lastAt: j['lastAt'] as int? ?? 0,
+    messageCount: j['messageCount'] as int? ?? 0,
+    category: j['category'] as String? ?? 'PEOPLE',
+  );
+}
+
+class BatchMailFailure {
+  const BatchMailFailure(this.id, this.message);
+  final String id, message;
+  factory BatchMailFailure.fromJson(Json j) =>
+      BatchMailFailure(j['id'] as String, j['message'] as String? ?? '');
+}
+
+class BatchMailResult {
+  const BatchMailResult(this.succeeded, this.failed);
+  final List<String> succeeded;
+  final List<BatchMailFailure> failed;
+  factory BatchMailResult.fromJson(Json j) => BatchMailResult(
+    (j['succeeded'] as List? ?? []).cast<String>(),
+    (j['failed'] as List? ?? [])
+        .map((e) => BatchMailFailure.fromJson(e as Json))
+        .toList(),
+  );
+}
+
+final _otpContextPattern = RegExp(
+  r'(验证码|校验码|动态码|安全码|一次性密码|登录码|confirmation code|verification code|security code|passcode|one-time password|login code|\botp\b|\b2fa\b)',
+  caseSensitive: false,
+);
+final _otpTargetedPattern = RegExp(
+  r'(?:验证码|校验码|动态码|安全码|一次性密码|登录码|verification code|security code|confirmation code|passcode|login code|one-time password|\botp\b)[^0-9A-Za-z]{0,18}(\d{4,8})\b',
+  caseSensitive: false,
+);
+final _otpSubjectDigits = RegExp(r'\b(\d{4,8})\b');
+final _otpStandalone6 = RegExp(r'(?:^|\s)(\d{6})(?:\s|$|[。.!！,，])', multiLine: true);
+
+String? extractVerificationCode(String subject, [String? bodyText]) {
+  final combined = '$subject\n${bodyText ?? ''}';
+  if (!_otpContextPattern.hasMatch(combined)) return null;
+  final targeted = _otpTargetedPattern.firstMatch(combined);
+  if (targeted != null) return targeted.group(1);
+  final fromSubject = _otpSubjectDigits.firstMatch(subject);
+  if (fromSubject != null) return fromSubject.group(1);
+  return _otpStandalone6.firstMatch(bodyText ?? '')?.group(1);
 }
 
 class ChatEntry {

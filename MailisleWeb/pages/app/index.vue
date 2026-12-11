@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { RestoredComposeData } from '~/components/app/ComposeModal.vue'
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { CachedMail, DraftSummary, MessageDetail, MessageSummary } from '~/types/mailisle'
@@ -18,10 +19,13 @@ const mail = useMailStore()
 
 const workspaceMode = ref<'chat' | 'mail'>('chat')
 const accountFilter = ref<string>('')
+const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS'>('ALL')
 const unreadOnly = ref(false)
 const searchText = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
 const showHistorySearch = ref(false)
 const historyAttachmentOnly = ref(false)
+const showShortcutsHelp = ref(false)
 
 // Modals
 const showAccountsModal = ref(false)
@@ -30,6 +34,7 @@ const showComposeModal = ref(false)
 const composeMode = ref<'new' | 'reply' | 'replyAll' | 'forward' | 'draft'>('new')
 const composeReplyDetail = ref<MessageDetail | null>(null)
 const composeInitialDraft = ref<DraftSummary | null>(null)
+const composeRestored = ref<RestoredComposeData | null>(null)
 
 // Reader modal
 const readerOpen = ref(false)
@@ -38,10 +43,29 @@ const readerError = ref<string | null>(null)
 const readerDetail = ref<MessageDetail | null>(null)
 const readerContext = ref<{ kind: 'conversation'; conversationId: string; messageId: string } | { kind: 'mail'; messageId: string } | null>(null)
 
+const triageCounts = computed(() => {
+  let peopleUnread = 0
+  let notificationsUnread = 0
+  for (const conv of mail.conversations) {
+    if (accountFilter.value && !(conv.accountIds || [conv.accountId]).includes(accountFilter.value)) {
+      continue
+    }
+    if ((conv.category || 'PEOPLE') === 'NOTIFICATIONS') {
+      notificationsUnread += conv.unreadCount || 0
+    } else {
+      peopleUnread += conv.unreadCount || 0
+    }
+  }
+  return { peopleUnread, notificationsUnread }
+})
+
 const filteredConversations = computed(() => {
   const q = searchText.value.trim().toLowerCase()
   return mail.conversations.filter((conv) => {
     if (accountFilter.value && !(conv.accountIds || [conv.accountId]).includes(accountFilter.value)) {
+      return false
+    }
+    if (triageFilter.value !== 'ALL' && (conv.category || 'PEOPLE') !== triageFilter.value) {
       return false
     }
     if (unreadOnly.value && conv.unreadCount <= 0) {
@@ -60,7 +84,71 @@ const filteredConversations = computed(() => {
   })
 })
 
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (!auth.isAuthenticated) return
+  if (e.key === 'Escape') {
+    if (showShortcutsHelp.value) {
+      showShortcutsHelp.value = false
+    } else if (readerOpen.value) {
+      readerOpen.value = false
+    } else if (showComposeModal.value) {
+      showComposeModal.value = false
+    } else if (showDraftsModal.value) {
+      showDraftsModal.value = false
+    } else if (showAccountsModal.value) {
+      showAccountsModal.value = false
+    }
+    return
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return
+
+  if (e.key === '?') {
+    e.preventDefault()
+    showShortcutsHelp.value = !showShortcutsHelp.value
+    return
+  }
+  if (readerOpen.value && readerDetail.value) {
+    if (e.key === 'r') {
+      e.preventDefault()
+      openReplyCompose(readerDetail.value)
+    } else if (e.key === 'a') {
+      e.preventDefault()
+      openReplyAllCompose(readerDetail.value)
+    } else if (e.key === 'f') {
+      e.preventDefault()
+      openForwardCompose(readerDetail.value)
+    } else if (e.key === 'e' && !readerDetail.value.summary.inTrash) {
+      e.preventDefault()
+      handleReaderArchive(readerDetail.value)
+    }
+    return
+  }
+  if (showComposeModal.value || showAccountsModal.value || showDraftsModal.value) return
+
+  if (e.key === 'c') {
+    e.preventDefault()
+    openNewCompose()
+  } else if (e.key === '/') {
+    e.preventDefault()
+    searchInputRef.value?.focus()
+  } else if ((e.key === 'j' || e.key === 'k') && workspaceMode.value === 'chat') {
+    const list = filteredConversations.value
+    if (list.length === 0) return
+    e.preventDefault()
+    const idx = list.findIndex(c => c.id === mail.selectedConversationId)
+    const nextIdx = e.key === 'j' ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx <= 0 ? 0 : idx - 1)
+    mail.openConversation(list[nextIdx].id)
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', handleGlobalKeydown)
   await auth.hydrate()
   if (auth.isAuthenticated) {
     await mail.bootstrap()
@@ -79,6 +167,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown)
   mail.stopChangeLoop()
 })
 
@@ -92,6 +181,7 @@ function openNewCompose() {
   composeMode.value = 'new'
   composeReplyDetail.value = null
   composeInitialDraft.value = null
+  composeRestored.value = null
   showComposeModal.value = true
 }
 
@@ -100,6 +190,7 @@ function openReplyCompose(detail: MessageDetail) {
   composeMode.value = 'reply'
   composeReplyDetail.value = detail
   composeInitialDraft.value = null
+  composeRestored.value = null
   showComposeModal.value = true
 }
 
@@ -108,6 +199,7 @@ function openReplyAllCompose(detail: MessageDetail) {
   composeMode.value = 'replyAll'
   composeReplyDetail.value = detail
   composeInitialDraft.value = null
+  composeRestored.value = null
   showComposeModal.value = true
 }
 
@@ -116,6 +208,7 @@ function openForwardCompose(detail: MessageDetail) {
   composeMode.value = 'forward'
   composeReplyDetail.value = detail
   composeInitialDraft.value = null
+  composeRestored.value = null
   showComposeModal.value = true
 }
 
@@ -124,6 +217,15 @@ function openDraftInCompose(draft: DraftSummary) {
   composeMode.value = 'draft'
   composeReplyDetail.value = null
   composeInitialDraft.value = draft
+  composeRestored.value = null
+  showComposeModal.value = true
+}
+
+function handleComposeUndoRestore(data: RestoredComposeData) {
+  composeMode.value = 'new'
+  composeReplyDetail.value = null
+  composeInitialDraft.value = null
+  composeRestored.value = data
   showComposeModal.value = true
 }
 
@@ -344,6 +446,14 @@ async function runRemoteHistorySearch(append = false) {
         </button>
         <button
           type="button"
+          class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a] sm:inline-block"
+          title="键盘快捷键 (?)"
+          @click="showShortcutsHelp = true"
+        >
+          ?
+        </button>
+        <button
+          type="button"
           class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
           :title="`当前账号：${auth.owner?.username}`"
           @click="handleLogout"
@@ -402,11 +512,45 @@ async function runRemoteHistorySearch(append = false) {
               </button>
             </div>
 
+            <div class="grid grid-cols-3 gap-1 rounded-lg border border-[#d4ded5] bg-white p-0.5 text-[11px]">
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 font-semibold transition"
+                :class="triageFilter === 'ALL' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+                @click="triageFilter = 'ALL'"
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 font-semibold transition"
+                :class="triageFilter === 'PEOPLE' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+                @click="triageFilter = 'PEOPLE'"
+              >
+                人际
+                <span v-if="triageCounts.peopleUnread > 0" class="ml-0.5 text-[10px] opacity-85">
+                  ({{ triageCounts.peopleUnread }})
+                </span>
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 font-semibold transition"
+                :class="triageFilter === 'NOTIFICATIONS' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+                @click="triageFilter = 'NOTIFICATIONS'"
+              >
+                通知
+                <span v-if="triageCounts.notificationsUnread > 0" class="ml-0.5 text-[10px] opacity-85">
+                  ({{ triageCounts.notificationsUnread }})
+                </span>
+              </button>
+            </div>
+
             <div class="flex gap-1.5">
               <input
+                ref="searchInputRef"
                 v-model="searchText"
                 type="search"
-                placeholder="筛选联系人 / 主题，或搜历史邮件…"
+                placeholder="筛选联系人 / 主题，或搜历史邮件… (/)"
                 class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
                 @keyup.enter="showHistorySearch = true; runRemoteHistorySearch(false)"
               >
@@ -505,8 +649,16 @@ async function runRemoteHistorySearch(append = false) {
               </div>
               <div class="min-w-0 flex-1">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="truncate text-sm text-[#142e2a]" :class="conv.unreadCount > 0 ? 'font-bold' : 'font-medium'">
-                    {{ conv.title }}
+                  <span class="flex min-w-0 items-center gap-1.5">
+                    <span class="truncate text-sm text-[#142e2a]" :class="conv.unreadCount > 0 ? 'font-bold' : 'font-medium'">
+                      {{ conv.title }}
+                    </span>
+                    <span
+                      v-if="conv.category === 'NOTIFICATIONS'"
+                      class="shrink-0 rounded bg-[#edf2ee] px-1.5 py-0.5 text-[10px] font-medium text-[#52635c]"
+                    >
+                      通知
+                    </span>
                   </span>
                   <span class="shrink-0 text-[11px] text-[#52635c]">
                     {{ formatMailTime(conv.lastAt) }}
@@ -554,6 +706,30 @@ async function runRemoteHistorySearch(append = false) {
       />
     </div>
 
+    <!-- 5-second Undo Send countdown banner -->
+    <div
+      v-if="mail.queuedSend"
+      class="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-[#145a46] bg-[#142e2a] px-4 py-2.5 text-xs text-white shadow-2xl"
+    >
+      <span>
+        正在发送给 <strong>{{ mail.queuedSend.toLabel }}</strong>（{{ mail.queuedSend.secondsLeft }}s）…
+      </span>
+      <button
+        type="button"
+        class="rounded-lg bg-white px-2.5 py-1 font-semibold text-[#142e2a] hover:bg-[#e8f3ea]"
+        @click="mail.cancelQueuedSend()"
+      >
+        撤销发送
+      </button>
+      <button
+        type="button"
+        class="rounded-lg border border-white/30 px-2.5 py-1 font-medium text-white hover:bg-white/10"
+        @click="mail.flushQueuedSendNow()"
+      >
+        立即发送
+      </button>
+    </div>
+
     <!-- Global toast -->
     <div
       v-if="mail.toast"
@@ -595,8 +771,36 @@ async function runRemoteHistorySearch(append = false) {
       :mode="composeMode"
       :reply-detail="composeReplyDetail"
       :initial-draft="composeInitialDraft"
+      :restored="composeRestored"
       @close="showComposeModal = false"
+      @undo-restore="handleComposeUndoRestore"
     />
+
+    <!-- Keyboard shortcuts help modal -->
+    <div
+      v-if="showShortcutsHelp"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      @click.self="showShortcutsHelp = false"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-[#d4ded5] bg-white p-5 text-xs shadow-2xl">
+        <div class="flex items-center justify-between border-b border-[#e6ede7] pb-3">
+          <h3 class="text-sm font-bold text-[#142e2a]">键盘快捷键</h3>
+          <button type="button" class="text-[#52635c] hover:text-[#142e2a]" @click="showShortcutsHelp = false">
+            关闭 (Esc)
+          </button>
+        </div>
+        <div class="mt-3 grid grid-cols-2 gap-y-2 text-[#142e2a]">
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">c</kbd> 撰写新邮件</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">/</kbd> 聚焦搜索框</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">j</kbd> / <kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">k</kbd> 切换对话</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">r</kbd> 回复（阅读页）</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">a</kbd> 回复全部（阅读页）</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">f</kbd> 转发（阅读页）</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">e</kbd> 归档（阅读页）</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">⌘/Ctrl+↵</kbd> 发送邮件</div>
+        </div>
+      </div>
+    </div>
 
     <AppAccountsModal
       v-if="showAccountsModal"

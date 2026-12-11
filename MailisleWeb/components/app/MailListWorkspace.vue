@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useMailStore } from '~/stores/mail'
-import type { MessageSummary } from '~/types/mailisle'
+import type { BatchMailAction, MessageSummary } from '~/types/mailisle'
 import { formatAddress, formatMailTime } from '~/utils/format'
 
 const emit = defineEmits<{
@@ -11,7 +11,11 @@ const mail = useMailStore()
 
 const filterUnread = ref(false)
 const filterStarred = ref(false)
+const filterAttachments = ref(false)
 const quickSearch = ref('')
+const selectedIds = ref<string[]>([])
+const batchBusy = ref(false)
+const showBatchMoveMenu = ref(false)
 
 const currentFolders = computed(() => {
   if (!mail.selectedMailAccountId) return []
@@ -23,6 +27,7 @@ const filteredMessages = computed(() => {
   return mail.mailMessages.filter((msg) => {
     if (filterUnread.value && !msg.unread) return false
     if (filterStarred.value && !msg.starred) return false
+    if (filterAttachments.value && !(msg.attachmentNames && msg.attachmentNames.length > 0)) return false
     if (!q) return true
     const haystack = [
       msg.subject,
@@ -37,7 +42,51 @@ const filteredMessages = computed(() => {
   })
 })
 
+const selectedSet = computed(() => new Set(selectedIds.value))
+const allVisibleSelected = computed(
+  () => filteredMessages.value.length > 0 && filteredMessages.value.every(m => selectedSet.value.has(m.id))
+)
+
+watch(
+  () => mail.mailMessages,
+  (list) => {
+    const valid = new Set(list.map(m => m.id))
+    selectedIds.value = selectedIds.value.filter(id => valid.has(id))
+  }
+)
+
+function toggleSelect(id: string) {
+  if (selectedSet.value.has(id)) {
+    selectedIds.value = selectedIds.value.filter(item => item !== id)
+  } else {
+    selectedIds.value = [...selectedIds.value, id]
+  }
+}
+
+function toggleSelectAll() {
+  if (allVisibleSelected.value) {
+    selectedIds.value = []
+  } else {
+    selectedIds.value = filteredMessages.value.slice(0, 50).map(m => m.id)
+  }
+}
+
+async function runBatch(action: BatchMailAction, folder?: string) {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  showBatchMoveMenu.value = false
+  batchBusy.value = true
+  try {
+    await mail.batchMail(selectedIds.value, action, folder)
+    selectedIds.value = []
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '批量操作失败', 'error')
+  } finally {
+    batchBusy.value = false
+  }
+}
+
 async function onAccountChange(accountId: string) {
+  selectedIds.value = []
   const normalized = accountId || null
   if (normalized) {
     await mail.loadFolders(normalized).catch(() => {})
@@ -48,6 +97,7 @@ async function onAccountChange(accountId: string) {
 }
 
 async function onFolderChange(folderPath: string) {
+  selectedIds.value = []
   await mail.loadMailList(mail.selectedMailAccountId, folderPath)
 }
 
@@ -102,6 +152,15 @@ onMounted(() => {
         仅收藏
       </button>
 
+      <button
+        type="button"
+        class="rounded-lg border px-2.5 py-1.5 font-medium"
+        :class="filterAttachments ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+        @click="filterAttachments = !filterAttachments"
+      >
+        含附件
+      </button>
+
       <input
         v-model="quickSearch"
         type="search"
@@ -116,6 +175,91 @@ onMounted(() => {
         @click="mail.loadMailList()"
       >
         {{ mail.loadingMail ? '刷新中…' : '刷新' }}
+      </button>
+    </div>
+
+    <!-- Batch action toolbar -->
+    <div
+      v-if="selectedIds.length > 0"
+      class="flex flex-wrap items-center gap-2 border-b border-[#bcd8c5] bg-[#e8f3ea] px-4 py-2 text-xs text-[#142e2a]"
+    >
+      <label class="inline-flex cursor-pointer items-center gap-1.5 font-semibold">
+        <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll">
+        已选 {{ selectedIds.length }} 封
+      </label>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium hover:bg-[#f6f8f2]"
+          :disabled="batchBusy"
+          @click="runBatch('MARK_READ')"
+        >
+          标为已读
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium hover:bg-[#f6f8f2]"
+          :disabled="batchBusy"
+          @click="runBatch('MARK_UNREAD')"
+        >
+          标为未读
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium hover:bg-[#f6f8f2]"
+          :disabled="batchBusy"
+          @click="runBatch('ARCHIVE')"
+        >
+          归档
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+          :disabled="batchBusy"
+          @click="runBatch('SPAM')"
+        >
+          垃圾邮件
+        </button>
+        <div v-if="mail.selectedMailAccountId && currentFolders.length > 0" class="relative">
+          <button
+            type="button"
+            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 font-medium hover:bg-[#f6f8f2]"
+            :disabled="batchBusy"
+            @click="showBatchMoveMenu = !showBatchMoveMenu"
+          >
+            移动到 ▾
+          </button>
+          <div
+            v-if="showBatchMoveMenu"
+            class="absolute left-0 z-20 mt-1 max-h-56 w-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+          >
+            <button
+              v-for="folder in currentFolders"
+              :key="folder.path"
+              type="button"
+              class="block w-full truncate px-3 py-1.5 text-left text-xs text-[#142e2a] hover:bg-[#e8f3ea]"
+              :disabled="folder.path === mail.selectedFolder"
+              @click="runBatch('MOVE', folder.path)"
+            >
+              {{ folder.name }}
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+          :disabled="batchBusy"
+          @click="runBatch('TRASH')"
+        >
+          移入垃圾箱
+        </button>
+      </div>
+      <button
+        type="button"
+        class="ml-auto text-[#52635c] hover:text-[#142e2a]"
+        @click="selectedIds = []"
+      >
+        取消选择
       </button>
     </div>
 
@@ -139,30 +283,42 @@ onMounted(() => {
         当前文件夹下没有符合筛选条件的邮件。
       </div>
 
-      <button
+      <div
         v-for="msg in filteredMessages"
         :key="msg.id"
-        type="button"
-        class="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition hover:bg-[#f6f8f2]"
-        @click="emit('openMessage', msg)"
+        class="flex items-start gap-2.5 px-4 py-3 transition hover:bg-[#f6f8f2]"
+        :class="selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : ''"
       >
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
-            <span v-if="msg.unread" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" />
-            <span class="truncate text-sm text-[#142e2a]" :class="msg.unread ? 'font-bold' : 'font-medium'">
-              {{ msg.subject || '(无主题)' }}
-            </span>
-            <span v-if="msg.starred" class="text-xs text-[#b57c16]">★</span>
-            <span v-if="msg.inTrash" class="rounded bg-[#f3dfd3] px-1.5 py-0.5 text-[10px] text-[#8a3a26]">垃圾箱</span>
+        <input
+          type="checkbox"
+          class="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[#145a46]"
+          :checked="selectedSet.has(msg.id)"
+          @change="toggleSelect(msg.id)"
+        >
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
+          @click="emit('openMessage', msg)"
+        >
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2">
+              <span v-if="msg.unread" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" />
+              <span class="truncate text-sm text-[#142e2a]" :class="msg.unread ? 'font-bold' : 'font-medium'">
+                {{ msg.subject || '(无主题)' }}
+              </span>
+              <span v-if="msg.starred" class="text-xs text-[#b57c16]">★</span>
+              <span v-if="msg.attachmentNames?.length" class="text-[11px] text-[#52635c]">📎</span>
+              <span v-if="msg.inTrash" class="rounded bg-[#f3dfd3] px-1.5 py-0.5 text-[10px] text-[#8a3a26]">垃圾箱</span>
+            </div>
+            <div class="mt-0.5 truncate text-xs text-[#52635c]">
+              {{ formatAddress(msg.from) }} · {{ msg.accountName }}
+            </div>
           </div>
-          <div class="mt-0.5 truncate text-xs text-[#52635c]">
-            {{ formatAddress(msg.from) }} · {{ msg.accountName }}
+          <div class="shrink-0 text-xs text-[#52635c]">
+            {{ formatMailTime(msg.receivedAt) }}
           </div>
-        </div>
-        <div class="shrink-0 text-xs text-[#52635c]">
-          {{ formatMailTime(msg.receivedAt) }}
-        </div>
-      </button>
+        </button>
+      </div>
     </div>
   </div>
 </template>

@@ -30,6 +30,10 @@ export interface SystemCapabilities {
   spam?: boolean
   moveFolder?: boolean
   signatures?: boolean
+  contacts?: boolean
+  smartTriage?: boolean
+  batchActions?: boolean
+  undoSend?: boolean
   pushNotifications: boolean
   maxAttachmentBytes: number
   maxSendAttachmentBytes: number
@@ -205,6 +209,33 @@ export interface ConversationView {
   lastOutgoing: boolean
   accountIds: string[]
   legacyConversationIds?: Record<string, string[]>
+  category?: 'PEOPLE' | 'NOTIFICATIONS' | string
+}
+
+export interface ContactSuggestion {
+  email: string
+  name: string
+  lastAt: number
+  messageCount: number
+  category: 'PEOPLE' | 'NOTIFICATIONS' | string
+}
+
+export type BatchMailAction = 'MARK_READ' | 'MARK_UNREAD' | 'ARCHIVE' | 'SPAM' | 'TRASH' | 'MOVE'
+
+export interface BatchMailInput {
+  ids: string[]
+  action: BatchMailAction
+  folder?: string | null
+}
+
+export interface BatchMailFailure {
+  id: string
+  message: string
+}
+
+export interface BatchMailResult {
+  succeeded: string[]
+  failed: BatchMailFailure[]
 }
 
 export interface TimelineCursor {
@@ -313,6 +344,7 @@ export interface DraftContent {
   from?: string | null
   toText: string
   ccText: string
+  bccText?: string
   subject: string
   bodyText: string
   inReplyTo?: string | null

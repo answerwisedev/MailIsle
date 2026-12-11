@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../mail_media.dart';
 import '../models.dart';
@@ -200,6 +203,12 @@ class ChatBubbleState extends State<ChatBubble> {
                             }
                             final mail = snapshot.data!;
                             final body = _bodyFor(mail);
+                            final otp = own
+                                ? null
+                                : extractVerificationCode(
+                                    s.subject,
+                                    mail.bodyText,
+                                  );
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -214,6 +223,40 @@ class ChatBubbleState extends State<ChatBubble> {
                                     ),
                                   ),
                                 ChatMailMedia(mail: mail),
+                                if (otp != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: ActionChip(
+                                      avatar: const Icon(
+                                        Icons.key_outlined,
+                                        size: 15,
+                                        color: accent,
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        '复制验证码 $otp',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: accent,
+                                        ),
+                                      ),
+                                      onPressed: () {
+                                        unawaited(
+                                          Clipboard.setData(
+                                            ClipboardData(text: otp),
+                                          ),
+                                        );
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text('已复制验证码：$otp'),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
                               ],
                             );
                           },

@@ -2,7 +2,14 @@
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { AttachmentView, FolderView, MessageDetail } from '~/types/mailisle'
-import { formatAddress, formatBytes, formatMailTime, isImageAttachment, isPdfAttachment } from '~/utils/format'
+import {
+  extractVerificationCode,
+  formatAddress,
+  formatBytes,
+  formatMailTime,
+  isImageAttachment,
+  isPdfAttachment
+} from '~/utils/format'
 import { sanitizeMailHtml } from '~/utils/mailHtml'
 
 const props = defineProps<{
@@ -125,6 +132,20 @@ const downloadableAttachments = computed(() => {
   const list = props.detail?.attachments || []
   return list.filter(a => !(a.inline && a.contentId))
 })
+
+const detectedOtp = computed(() => {
+  if (!props.detail) return null
+  return extractVerificationCode(props.detail.summary.subject, props.detail.bodyText)
+})
+
+async function copyOtp(code: string) {
+  try {
+    await navigator.clipboard.writeText(code)
+    mail.showToast(`已复制验证码：${code}`, 'success')
+  } catch {
+    mail.showToast(`验证码：${code}`, 'info')
+  }
+}
 
 async function handleDownload(att: AttachmentView) {
   if (!props.detail) return
@@ -331,6 +352,21 @@ async function handlePreview(att: AttachmentView) {
             </div>
           </template>
         </div>
+      </div>
+
+      <!-- One-click OTP copy bar -->
+      <div
+        v-if="detail && detectedOtp"
+        class="flex items-center justify-between gap-3 border-b border-[#b9d8c4] bg-[#eef8f1] px-5 py-2 text-xs text-[#145a46]"
+      >
+        <span>检测到验证码：<strong class="font-mono text-sm tracking-wider">{{ detectedOtp }}</strong></span>
+        <button
+          type="button"
+          class="rounded-lg bg-[#145a46] px-3 py-1 font-semibold text-white hover:bg-[#104b3b]"
+          @click="copyOtp(detectedOtp)"
+        >
+          复制验证码
+        </button>
       </div>
 
       <!-- External image notice -->

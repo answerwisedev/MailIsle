@@ -24,8 +24,10 @@
 | POST `/messages/{id}/archive` | 归档到原邮箱归档文件夹 | 否 |
 | POST `/messages/{id}/spam` | 标记为垃圾邮件并移入垃圾邮件文件夹 | 否 |
 | POST `/messages/{id}/move` | 移动到同一邮箱的指定文件夹 | 否 |
+| POST `/messages/batch` | 批量执行已读/未读/归档/垃圾邮件/垃圾箱/移动文件夹（最多 50 封） | 否 |
 | DELETE `/messages/{id}` | 永久删除原邮箱垃圾箱中的一封邮件（IMAP 需 UIDPLUS） | 否 |
 | GET `/messages/{id}/attachments/{part}` | 下载附件，最多 10 MiB | 否 |
+| GET `/contacts` | 历史联系人自动补全（按交互频次与人际优先排序） | 否 |
 | POST `/conversations/history` | 分批搜索所选邮箱的历史邮件 | 否 |
 | POST `/send` | 提交一次发送请求 | 否 |
 | GET `/send/{requestId}` | 查询已持久化的提交状态 | 否 |
@@ -66,6 +68,8 @@
 
 `POST /messages/{id}/trash`、`POST /messages/{id}/archive`、`POST /messages/{id}/spam` 与 `POST /messages/{id}/move`（请求体 `{ "folder": "<目标文件夹路径>" }`）按原邮箱能力执行安全移动（IMAP 优先使用 `MOVE`，否则使用 `UIDPLUS` 复制校验后定向 `UID EXPUNGE`，绝不退化为整箱 `EXPUNGE`；JMAP 更新 `mailboxIds`），成功返回 `true`。目标文件夹无法唯一识别或服务器缺少安全移动能力时返回 `422`。
 
+`POST /messages/batch` 接受 `{ "ids": [...], "action": "MARK_READ" | "MARK_UNREAD" | "ARCHIVE" | "SPAM" | "TRASH" | "MOVE", "folder": "..." }`（单批 1–50 封，`MOVE` 时 `folder` 必填），返回 `{ "succeeded": [...], "failed": [{ "id", "message" }] }`，显式报告部分失败。
+
 `DELETE /messages/{id}` 只接受原邮箱垃圾箱中的邮件，否则返回 409；服务器不支持 UIDPLUS 或 `\Deleted` 时返回 422，不退化为整箱 EXPUNGE。按已校验的 UID 定向删除，结果不明时返回错误并保留本地记录。
 
 ## 发信
@@ -100,7 +104,8 @@
 
 ## 聊天对话
 
-- `GET /conversations`：联系人列表，`participants` 只有当前邮箱；`accountId/accountName/accountEmail` 为默认发件账户，`accountIds` 为所有来源账户，`legacyConversationIds` 为按账户分组的旧草稿引用。仍包括最后主题、时间、未读数；联系人级 `blindCopy` 固定 false。
+- `GET /conversations`：联系人列表，`participants` 只有当前邮箱；`accountId/accountName/accountEmail` 为默认发件账户，`accountIds` 为所有来源账户，`legacyConversationIds` 为按账户分组的旧草稿引用；`category` 返回智能分流结果（`PEOPLE` 人际对话 / `NOTIFICATIONS` 系统通知，凡有主动发信往来一律归为 `PEOPLE`）。仍包括最后主题、时间、未读数；联系人级 `blindCopy` 固定 false。
+- `GET /contacts?q=...&limit=20`：从当前 owner 的邮件联系人索引中检索并补全历史收件人（`limit` 为 1–50），返回 `{ email, name, lastAt, messageCount, category }`，人际联系人与高频往来优先。
 - `GET /conversations/changes?after=<revision>`：长轮询。缓存邮件或邮箱配置在 `after` 之后变化时返回，否则约 25 秒后返回，结果为 `{ revision, live }`。不传 `after` 时立即返回当前 revision。`live=true` 表示该 owner 的全部邮箱都在通过 IMAP IDLE 推送新邮件。revision 只用于比较是否变化，服务重启后会换成新的值。
 - `POST /conversations/sync`：读取各账户 INBOX 和已发送最近各 100 封，返回 `{ failures, warnings }`。同步互斥，重复进行中的调用返回 409。
 - `GET /conversations/{id}`：最近 100 条消息，按时间升序，包含 `summary`、`outgoing`、`blindCopy` 和可选的已缓存 `detail`。

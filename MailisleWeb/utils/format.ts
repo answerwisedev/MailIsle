@@ -166,3 +166,38 @@ export function isPdfAttachment(contentType: string, name: string): boolean {
   if (/^application\/pdf$/i.test(contentType || '')) return true
   return /\.pdf$/i.test(name || '')
 }
+
+export function extractVerificationCode(subject: string, bodyText?: string | null): string | null {
+  const combined = `${subject || ''}\n${bodyText || ''}`
+  const hasOtpContext =
+    /(验证码|校验码|动态码|安全码|一次性密码|登录码|confirmation code|verification code|security code|passcode|one-time password|login code|\botp\b|\b2fa\b)/i.test(
+      combined
+    )
+  if (!hasOtpContext) return null
+
+  const targeted = combined.match(
+    /(?:验证码|校验码|动态码|安全码|一次性密码|登录码|verification code|security code|confirmation code|passcode|login code|one-time password|\botp\b)[^0-9A-Za-z]{0,18}(\d{4,8})\b/i
+  )
+  if (targeted?.[1]) return targeted[1]
+
+  const standalone = (subject || '').match(/\b(\d{4,8})\b/) || (bodyText || '').match(/(?:^|\s)(\d{6})(?:\s|$|[。.!！,，])/m)
+  return standalone?.[1] || null
+}
+
+export function applyRecipientSuggestion(currentInput: string, email: string): string {
+  const parts = currentInput.split(/[,，;；]/)
+  const prefix = parts
+    .slice(0, -1)
+    .map(p => p.trim())
+    .filter(Boolean)
+  const lower = email.trim().toLowerCase()
+  if (!prefix.some(p => p.toLowerCase() === lower)) {
+    prefix.push(email.trim())
+  }
+  return `${prefix.join(', ')}, `
+}
+
+export function extractTrailingRecipientQuery(currentInput: string): string {
+  const parts = currentInput.split(/[,，;；]/)
+  return (parts[parts.length - 1] || '').trim()
+}
