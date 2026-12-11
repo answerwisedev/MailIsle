@@ -35,6 +35,12 @@
     ],
     "requestPermissions": [
       {"name" :  "ohos.permission.INTERNET"},
+    ],
+    "metadata": [
+      {
+        "name": "client_id",
+        "value": "6917624193747405801"
+      }
     ]
   }
 }
