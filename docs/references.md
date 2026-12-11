@@ -14,7 +14,7 @@
 | https://eclipse-ee4j.github.io/angus-mail/docs/api/org.eclipse.angus.mail/org/eclipse/angus/mail/imap/IMAPMessage.html | Angus Mail 官方 API | 字面邮件头与忽略错误 BODYSTRUCTURE part 大小的流式读取兼容处理 |
 | https://main.qcloudimg.com/raw/document/product/pdf/613_46019_cn.pdf | 腾讯云官方说明 | 腾讯企业邮箱 TLS IMAP/SMTP 端点配置；预设与个人 QQ 邮箱分开 |
 
-第三方依赖由 Gradle / pub 引入，版本见 `MailServer/build.gradle.kts`、`MailApp/pubspec.yaml` 与 `pubspec.lock`。原文阅读已改用 flutter_widget_from_html_core 0.17.4，替换原先缺少表格支持的 flutter_html。DOM 依赖沿用锁定的 html 0.15.6，本轮未混入其版本升级。
+第三方依赖由 Gradle / pub / npm 引入，版本见 `MailisleServer/build.gradle.kts`、`MailisleClient/pubspec.yaml`、`pubspec.lock` 与 `MailisleWeb/package.json`。原文阅读已改用 flutter_widget_from_html_core 0.17.4，替换原先缺少表格支持的 flutter_html。DOM 依赖沿用锁定的 html 0.15.6，本轮未混入其版本升级。
 
 - [flutter_widget_from_html_core 官方文档](https://pub.dev/packages/flutter_widget_from_html_core)：共享 Flutter 的表格、字体和段落渲染；项目自定义图片策略，默认不请求外部图片。嵌套表格、窄屏、CID 和数据图片均有回归检查。
 

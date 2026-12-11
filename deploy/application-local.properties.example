@@ -23,3 +23,10 @@ mailisle.allowed-jmap-hosts=api.fastmail.com
 # mailisle.oauth.microsoft.client-id=
 # mailisle.oauth.microsoft.client-secret=
 # mailisle.oauth.microsoft.redirect-uri=https://mail.example.com/api/v1/oauth/callback/microsoft
+
+# Optional background notifications. See docs/mobile-push.md.
+# mailisle.push.enabled=true
+# mailisle.push.url=https://push.example.com/push
+# mailisle.push.key=
+# mailisle.push.platforms=android,ios
+# mailisle.push.poll-ms=60000

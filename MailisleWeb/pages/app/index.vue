@@ -1,0 +1,537 @@
+<script setup lang="ts">
+import { useAuthStore } from '~/stores/auth'
+import { useMailStore } from '~/stores/mail'
+import type { CachedMail, DraftSummary, MessageDetail, MessageSummary } from '~/types/mailisle'
+import { extractAvatarChar, formatMailTime } from '~/utils/format'
+
+definePageMeta({
+  layout: false
+})
+
+useSeoMeta({
+  title: 'Web 客户端',
+  robots: 'noindex, nofollow'
+})
+
+const auth = useAuthStore()
+const mail = useMailStore()
+
+const workspaceMode = ref<'chat' | 'mail'>('chat')
+const accountFilter = ref<string>('')
+const unreadOnly = ref(false)
+const searchText = ref('')
+const showHistorySearch = ref(false)
+const historyAttachmentOnly = ref(false)
+
+// Modals
+const showAccountsModal = ref(false)
+const showDraftsModal = ref(false)
+const showComposeModal = ref(false)
+const composeReplyDetail = ref<MessageDetail | null>(null)
+const composeInitialDraft = ref<DraftSummary | null>(null)
+
+// Reader modal
+const readerOpen = ref(false)
+const readerLoading = ref(false)
+const readerError = ref<string | null>(null)
+const readerDetail = ref<MessageDetail | null>(null)
+const readerContext = ref<{ kind: 'conversation'; conversationId: string; messageId: string } | { kind: 'mail'; messageId: string } | null>(null)
+
+const filteredConversations = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  return mail.conversations.filter((conv) => {
+    if (accountFilter.value && !(conv.accountIds || [conv.accountId]).includes(accountFilter.value)) {
+      return false
+    }
+    if (unreadOnly.value && conv.unreadCount <= 0) {
+      return false
+    }
+    if (!q) return true
+    const haystack = [
+      conv.title,
+      conv.lastSubject,
+      conv.accountEmail,
+      ...(conv.participants || []).map(p => `${p.name} ${p.email}`)
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
+onMounted(async () => {
+  await auth.hydrate()
+  if (auth.isAuthenticated) {
+    await mail.bootstrap()
+  }
+})
+
+watch(
+  () => auth.isAuthenticated,
+  async (loggedIn) => {
+    if (loggedIn) {
+      await mail.bootstrap()
+    } else {
+      mail.resetAll()
+    }
+  }
+)
+
+onBeforeUnmount(() => {
+  mail.stopChangeLoop()
+})
+
+async function handleLogout() {
+  mail.stopChangeLoop()
+  await auth.logout()
+  mail.resetAll()
+}
+
+function openNewCompose() {
+  composeReplyDetail.value = null
+  composeInitialDraft.value = null
+  showComposeModal.value = true
+}
+
+function openReplyCompose(detail: MessageDetail) {
+  readerOpen.value = false
+  composeReplyDetail.value = detail
+  composeInitialDraft.value = null
+  showComposeModal.value = true
+}
+
+function openDraftInCompose(draft: DraftSummary) {
+  showDraftsModal.value = false
+  composeReplyDetail.value = null
+  composeInitialDraft.value = draft
+  showComposeModal.value = true
+}
+
+async function openConversationEntry(entry: CachedMail) {
+  readerOpen.value = true
+  readerLoading.value = true
+  readerError.value = null
+  readerDetail.value = mail.detailCache[entry.id] || entry.detail || null
+  readerContext.value = { kind: 'conversation', conversationId: entry.conversationId, messageId: entry.id }
+  try {
+    readerDetail.value = await mail.fetchConversationDetail(entry.conversationId, entry.id, true)
+  } catch (err) {
+    readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
+  } finally {
+    readerLoading.value = false
+  }
+}
+
+async function openMailSummary(summary: MessageSummary) {
+  readerOpen.value = true
+  readerLoading.value = true
+  readerError.value = null
+  readerDetail.value = mail.detailCache[summary.id] || null
+  readerContext.value = { kind: 'mail', messageId: summary.id }
+  try {
+    const detail = await auth.api.getMessageDetail(summary.id)
+    mail.detailCache[summary.id] = detail
+    readerDetail.value = detail
+  } catch (err) {
+    readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
+  } finally {
+    readerLoading.value = false
+  }
+}
+
+async function handleReaderToggleStar(detail: MessageDetail) {
+  if (readerContext.value?.kind === 'conversation') {
+    await mail.toggleStarred(
+      readerContext.value.conversationId,
+      readerContext.value.messageId,
+      !detail.summary.starred
+    )
+    if (readerDetail.value) {
+      readerDetail.value = {
+        ...readerDetail.value,
+        summary: { ...readerDetail.value.summary, starred: !detail.summary.starred }
+      }
+    }
+  } else {
+    mail.showToast('请在对话视图中切换星标收藏', 'info')
+  }
+}
+
+async function handleReaderToggleSeen(detail: MessageDetail) {
+  try {
+    const nextSeen = detail.summary.unread
+    await mail.setMailSeen(detail.summary.id, nextSeen)
+    if (readerDetail.value) {
+      readerDetail.value = {
+        ...readerDetail.value,
+        summary: { ...readerDetail.value.summary, unread: !nextSeen }
+      }
+    }
+    mail.showToast(nextSeen ? '已标为已读' : '已标为未读', 'success')
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '更新已读状态失败', 'error')
+  }
+}
+
+async function handleReaderTrash(detail: MessageDetail) {
+  if (readerContext.value?.kind === 'conversation') {
+    await mail.trashConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
+    readerOpen.value = false
+  }
+}
+
+async function handleReaderPermanentDelete(detail: MessageDetail) {
+  try {
+    await mail.permanentlyDeleteMail(detail.summary.id)
+    readerOpen.value = false
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '永久删除失败', 'error')
+  }
+}
+
+async function runRemoteHistorySearch(append = false) {
+  await mail.searchRemoteHistory({
+    keyword: searchText.value,
+    accountId: accountFilter.value || null,
+    attachmentName: historyAttachmentOnly.value,
+    append
+  })
+}
+</script>
+
+<template>
+  <AppAuthGate v-if="!auth.isAuthenticated" />
+
+  <div v-else class="flex h-screen flex-col overflow-hidden bg-[#f6f8f2] text-[#142e2a]">
+    <!-- App top navigation bar -->
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d4ded5] bg-white px-3.5 py-2.5">
+      <div class="flex items-center gap-3">
+        <NuxtLink to="/" class="inline-flex items-center gap-2 text-[#142e2a] no-underline">
+          <img src="/assets/mailisle.png" alt="信屿" width="28" height="28" class="rounded-[24%]">
+          <span class="text-base font-bold">信屿</span>
+        </NuxtLink>
+
+        <div class="flex rounded-lg border border-[#d4ded5] bg-[#f6f8f2] p-0.5 text-xs">
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 font-semibold transition"
+            :class="workspaceMode === 'chat' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+            @click="workspaceMode = 'chat'"
+          >
+            对话
+            <span v-if="mail.totalUnreadCount > 0" class="ml-1 rounded-full bg-black/15 px-1.5 text-[10px]">
+              {{ mail.totalUnreadCount }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 font-semibold transition"
+            :class="workspaceMode === 'mail' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+            @click="workspaceMode = 'mail'"
+          >
+            邮件与文件夹
+          </button>
+        </div>
+
+        <span
+          class="hidden items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] sm:inline-flex"
+          :class="mail.liveMode ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#f0f3ee] text-[#52635c]'"
+        >
+          <span class="h-1.5 w-1.5 rounded-full" :class="mail.liveMode ? 'bg-[#145a46]' : 'bg-[#7d9187]'" />
+          {{ mail.syncing ? '同步中…' : mail.liveMode ? 'IDLE 实时' : mail.fastPolling ? '轻量轮询' : '在线' }}
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <button
+          type="button"
+          class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b]"
+          @click="openNewCompose"
+        >
+          + 写邮件
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          :disabled="mail.syncing"
+          @click="mail.triggerBackgroundSync(true)"
+        >
+          {{ mail.syncing ? '同步中…' : '同步' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          @click="showDraftsModal = true"
+        >
+          同步草稿
+          <span v-if="mail.drafts.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.drafts.length }})</span>
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          @click="showAccountsModal = true"
+        >
+          邮箱管理 ({{ mail.accounts.length }})
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
+          :title="`当前账号：${auth.owner?.username}`"
+          @click="handleLogout"
+        >
+          退出 ({{ auth.owner?.username }})
+        </button>
+      </div>
+    </header>
+
+    <!-- Sync failure banner -->
+    <div
+      v-if="mail.syncFailures.length > 0"
+      class="shrink-0 border-b border-[#e3c4b8] bg-[#fdf5f2] px-4 py-1.5 text-xs text-[#8a3a26]"
+    >
+      <span v-for="fail in mail.syncFailures" :key="fail.accountId" class="mr-4">
+        <strong>{{ fail.accountName }}：</strong>{{ fail.message }}
+      </span>
+    </div>
+
+    <!-- Main workspace -->
+    <div class="min-h-0 flex-1 overflow-hidden">
+      <!-- Chat view: desktop dual-column, mobile single-column -->
+      <div v-if="workspaceMode === 'chat'" class="flex h-full min-h-0">
+        <!-- Left sidebar -->
+        <aside
+          class="flex h-full w-full shrink-0 flex-col border-r border-[#d4ded5] bg-white md:w-80 lg:w-96"
+          :class="mail.selectedConversation ? 'hidden md:flex' : 'flex'"
+        >
+          <div class="space-y-2 border-b border-[#d4ded5] bg-[#f6f8f2] p-3">
+            <div class="flex items-center gap-1.5">
+              <select
+                v-model="accountFilter"
+                class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 text-xs text-[#142e2a]"
+              >
+                <option value="">全部邮箱</option>
+                <option v-for="acc in mail.accounts" :key="acc.id" :value="acc.id">
+                  {{ acc.name }}
+                </option>
+              </select>
+              <button
+                type="button"
+                class="rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                :class="unreadOnly ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+                @click="unreadOnly = !unreadOnly"
+              >
+                未读
+              </button>
+              <button
+                v-if="mail.totalUnreadCount > 0"
+                type="button"
+                class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 text-xs text-[#52635c] hover:text-[#145a46]"
+                title="将全部未读标为已读"
+                @click="mail.markAllRead(accountFilter || null)"
+              >
+                全已读
+              </button>
+            </div>
+
+            <div class="flex gap-1.5">
+              <input
+                v-model="searchText"
+                type="search"
+                placeholder="筛选联系人 / 主题，或搜历史邮件…"
+                class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+                @keyup.enter="showHistorySearch = true; runRemoteHistorySearch(false)"
+              >
+              <button
+                v-if="searchText.trim()"
+                type="button"
+                class="rounded-lg border border-[#145a46] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
+                :disabled="mail.historySearching"
+                @click="showHistorySearch = true; runRemoteHistorySearch(false)"
+              >
+                {{ mail.historySearching ? '…' : '搜历史' }}
+              </button>
+            </div>
+
+            <div v-if="showHistorySearch" class="flex items-center justify-between text-[11px] text-[#52635c]">
+              <label class="inline-flex items-center gap-1">
+                <input v-model="historyAttachmentOnly" type="checkbox">
+                按附件名搜索
+              </label>
+              <button type="button" class="text-[#145a46] hover:underline" @click="showHistorySearch = false">
+                返回联系人列表
+              </button>
+            </div>
+          </div>
+
+          <!-- Remote history search results -->
+          <div v-if="showHistorySearch" class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7]">
+            <div v-if="mail.historyWarnings.length" class="bg-[#fbf8ee] px-3 py-2 text-[11px] text-[#6e5624]">
+              {{ mail.historyWarnings.join('；') }}
+            </div>
+            <div v-if="mail.historySearching && mail.historyResults.length === 0" class="py-10 text-center text-xs text-[#52635c]">
+              正在搜索服务器历史邮件…
+            </div>
+            <div v-else-if="mail.historyResults.length === 0" class="py-10 text-center text-xs text-[#52635c]">
+              未找到匹配的历史邮件。
+            </div>
+            <button
+              v-for="item in mail.historyResults"
+              :key="item.id"
+              type="button"
+              class="w-full px-3.5 py-2.5 text-left hover:bg-[#f6f8f2]"
+              @click="openConversationEntry(item)"
+            >
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="truncate font-semibold text-[#142e2a]">{{ item.summary.subject || '(无主题)' }}</span>
+                <span class="shrink-0 text-[11px] text-[#52635c]">{{ formatMailTime(item.summary.receivedAt) }}</span>
+              </div>
+              <div class="mt-0.5 truncate text-[11px] text-[#52635c]">
+                {{ item.summary.from.name || item.summary.from.email }} · {{ item.summary.accountName }}
+              </div>
+            </button>
+            <div v-if="mail.historyMore" class="p-3 text-center">
+              <button
+                type="button"
+                class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1 text-xs font-medium text-[#145a46]"
+                :disabled="mail.historySearching"
+                @click="runRemoteHistorySearch(true)"
+              >
+                {{ mail.historySearching ? '加载中…' : '继续加载更多历史' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Contact conversations list -->
+          <div v-else class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#edf2ee]">
+            <div v-if="mail.accounts.length === 0" class="p-6 text-center">
+              <p class="text-sm font-semibold text-[#142e2a]">还没有连接邮箱</p>
+              <p class="mt-1 text-xs text-[#52635c]">连接 QQ / 163 / Gmail / Outlook 或 JMAP 邮箱后即可开始聚合阅读。</p>
+              <button
+                type="button"
+                class="mt-3 rounded-lg bg-[#145a46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#104b3b]"
+                @click="showAccountsModal = true"
+              >
+                立即连接邮箱
+              </button>
+            </div>
+
+            <div v-else-if="filteredConversations.length === 0" class="p-6 text-center text-xs text-[#52635c]">
+              暂无符合条件的联系人对话。
+            </div>
+
+            <button
+              v-for="conv in filteredConversations"
+              :key="conv.id"
+              type="button"
+              class="flex w-full items-center gap-3 px-3.5 py-3 text-left transition"
+              :class="
+                mail.selectedConversationId === conv.id
+                  ? 'bg-[#e8f3ea]'
+                  : 'hover:bg-[#f6f8f2]'
+              "
+              @click="mail.openConversation(conv.id)"
+            >
+              <div class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#cce6d6] text-sm font-bold text-[#142e2a]">
+                {{ extractAvatarChar(conv.title, conv.participants?.[0]?.email) }}
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate text-sm text-[#142e2a]" :class="conv.unreadCount > 0 ? 'font-bold' : 'font-medium'">
+                    {{ conv.title }}
+                  </span>
+                  <span class="shrink-0 text-[11px] text-[#52635c]">
+                    {{ formatMailTime(conv.lastAt) }}
+                  </span>
+                </div>
+                <div class="mt-0.5 flex items-center justify-between gap-2">
+                  <span class="truncate text-xs text-[#52635c]">
+                    {{ conv.lastOutgoing ? '我：' : '' }}{{ conv.lastSubject || '(无主题)' }}
+                  </span>
+                  <span
+                    v-if="conv.unreadCount > 0"
+                    class="shrink-0 rounded-full bg-[#a84b34] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+                  >
+                    {{ conv.unreadCount }}
+                  </span>
+                </div>
+              </div>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Right chat pane -->
+        <section
+          class="min-w-0 flex-1"
+          :class="mail.selectedConversation ? 'block' : 'hidden md:flex md:items-center md:justify-center'"
+        >
+          <AppChatWorkspace
+            v-if="mail.selectedConversation"
+            :conversation="mail.selectedConversation"
+            @back="mail.selectedConversationId = null"
+            @open-message="openConversationEntry"
+          />
+          <div v-else class="px-6 text-center text-[#52635c]">
+            <img src="/assets/mailisle.png" alt="" width="48" height="48" class="mx-auto rounded-[24%] opacity-80">
+            <p class="mt-3 text-sm font-semibold text-[#142e2a]">选择一个联系人开始阅读或回复</p>
+            <p class="mt-1 text-xs">同一个联系人的跨邮箱往来会自动汇总在一条对话中。</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Mail & folders view -->
+      <AppMailListWorkspace
+        v-else
+        @open-message="openMailSummary"
+      />
+    </div>
+
+    <!-- Global toast -->
+    <div
+      v-if="mail.toast"
+      class="fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-lg"
+      :class="
+        mail.toast.kind === 'error'
+          ? 'border-[#e3c4b8] bg-[#fdf5f2] text-[#8a3a26]'
+          : mail.toast.kind === 'success'
+            ? 'border-[#b9d8c4] bg-[#eef8f1] text-[#145a46]'
+            : 'border-[#d4ded5] bg-white text-[#142e2a]'
+      "
+    >
+      {{ mail.toast.text }}
+    </div>
+
+    <!-- Modals -->
+    <AppMessageReaderModal
+      v-if="readerOpen"
+      :detail="readerDetail"
+      :loading="readerLoading"
+      :error="readerError"
+      :allow-trash="readerContext?.kind === 'conversation'"
+      :allow-permanent-delete="readerContext?.kind === 'mail'"
+      @close="readerOpen = false"
+      @reply="openReplyCompose"
+      @toggle-star="handleReaderToggleStar"
+      @toggle-seen="handleReaderToggleSeen"
+      @trash="handleReaderTrash"
+      @permanent-delete="handleReaderPermanentDelete"
+    />
+
+    <AppComposeModal
+      v-if="showComposeModal"
+      :reply-detail="composeReplyDetail"
+      :initial-draft="composeInitialDraft"
+      @close="showComposeModal = false"
+    />
+
+    <AppAccountsModal
+      v-if="showAccountsModal"
+      @close="showAccountsModal = false"
+    />
+
+    <AppDraftsModal
+      v-if="showDraftsModal"
+      @close="showDraftsModal = false"
+      @open-draft="openDraftInCompose"
+    />
+  </div>
+</template>

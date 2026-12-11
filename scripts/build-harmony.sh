@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-project="$root/MailApp/ohos"
+project="$root/MailisleClient/ohos"
 workspace="$project/.dart_tool"
 flutter_project="$workspace/flutter-project"
 sdk=${HARMONY_FLUTTER_SDK:-"$workspace/flutter-sdk"}
@@ -30,10 +30,10 @@ ln -sfn "$sdk/packages/flutter_tools/hvigor" "$project/node_modules/flutter-hvig
 
 for directory in lib assets; do
   if [[ ! -e "$flutter_project/$directory" ]]; then
-    ln -s "$root/MailApp/$directory" "$flutter_project/$directory"
+    ln -s "$root/MailisleClient/$directory" "$flutter_project/$directory"
   fi
 done
-cp "$root/MailApp/pubspec.lock" "$flutter_project/"
+cp "$root/MailisleClient/pubspec.lock" "$flutter_project/"
 # Flutter expects an `ohos` entry next to pubspec.yaml. It resolves to the
 # canonical DevEco project so Hvigor builds and signs that project directly.
 if [[ ! -e "$flutter_project/ohos" ]]; then
@@ -107,7 +107,7 @@ void main(List<String> args) async {
 }
 DART
 
-python3 - "$root/MailApp/pubspec.yaml" "$flutter_project/pubspec.yaml" <<'PY'
+python3 - "$root/MailisleClient/pubspec.yaml" "$flutter_project/pubspec.yaml" <<'PY'
 from pathlib import Path
 import sys
 

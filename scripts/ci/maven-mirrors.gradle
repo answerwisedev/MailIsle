@@ -1,5 +1,5 @@
 // CI-only public mirrors, following ConsoleServer's CNB routing.
-// No private artifacts or repository credentials are needed by MailServer.
+// No private artifacts or repository credentials are needed by MailisleServer.
 settingsEvaluated { settings ->
     settings.pluginManagement.repositories {
         maven { name = 'TencentPluginMirror'; url = 'https://mirrors.tencent.com/nexus/repository/maven-public/' }

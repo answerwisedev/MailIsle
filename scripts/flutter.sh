@@ -10,5 +10,5 @@ else
   echo 'Flutter 未安装。请安装 .fvmrc 指定版本，或将 SDK 根目录写入 .local/flutter-sdk-path。' >&2
   exit 1
 fi
-cd "$task_root/MailApp"
+cd "$task_root/MailisleClient"
 exec "$flutter_command" "$@"

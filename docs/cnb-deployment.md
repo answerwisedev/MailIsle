@@ -1,35 +1,63 @@
-# CNB 构建与自托管
+# CNB 构建与自托管部署
 
-`MailApp/` 和 `MailServer/` 共用一个 Git 仓库。推送到 `main` 时，CNB 会运行后端测试、Flutter 静态分析和测试，构建 Web，并为同一提交发布两个镜像。镜像地址由流水线的 CNB 仓库变量生成。
+`MailisleServer/`（Kotlin Spring Boot）、`MailisleWeb/`（Nuxt 3 SSR）和 `MailisleClient/`（Flutter 多端客户端）共用同一个 Git 仓库。推送到 `main` 时，CNB 流水线会运行后端测试与打包、Web 构建与 SSR 测试，并在冒烟测试通过后发布 `server-<rev>` / `server-latest` 与 `web-<rev>` / `web-latest` 镜像。
 
-## 用镜像运行
+## Coolify 双服务自托管架构
 
-1. 复制 `deploy/application-local.properties.example` 到同目录的 `application-local.properties`。为自己的域名和邮箱主机设置参数。
-2. 将 `MAILISLE_SERVER_IMAGE` 和 `MAILISLE_WEB_IMAGE` 设为同一次成功构建的两个完整镜像地址，使用该构建的提交号标签。私有制品需要先向镜像仓库认证。
-3. 使用 `docker compose -f deploy/compose.yml up -d` 启动。通过 HTTPS 反向代理把请求送到 Web 容器的 8080 端口。Web 容器将同源的 `/api/` 请求转发到后端。
+推荐使用前后端分离的两个独立 Docker Image Application，由反向代理（如 Coolify 内置 Traefik + Let's Encrypt）按域名路由并提供 HTTPS：
 
-Compose 默认只在容器网络里开放服务。部署平台应把反向代理接到该网络。本机调试可以使用仓库根目录的 [启动步骤](../README.md#本机启动)。
+- **`MailisleServer`**（后端 API）：
+  - 镜像：`<你的镜像仓库>:server-latest`（官方公开仓库示例：`docker.cnb.cool/answer/mailisle:server-latest`）
+  - 域名：`https://api.example.com`
+  - 端口：`8086`，健康检查：`/api/v1/system/status`
+  - 持久化挂载：`/data/mailisle/data` → `/app/data`（含 `mailisle.mv.db`、`credentials.key`、`setup-token`），`/data/mailisle/data/config` → `/app/config`（含私有 `application-local.properties`）。
+  - 使用本地嵌入式 H2 数据库时，建议在 Coolify 的 **Advanced** 中开启 **Consistent Container Name**（先停旧容器再启新容器），避免滚动更新时因 H2 文件锁冲突导致重启失败；若改用独立 MySQL 数据库则无此限制。
+  - 若服务器可直接访问 Google，无需配置 `mailisle.oauth.google-token-proxy` / `mailisle.gmail-mail-proxy`。
+- **`MailisleWeb`**（Nuxt 3 SSR 前端）：
+  - 镜像：`<你的镜像仓库>:web-latest`（官方公开仓库示例：`docker.cnb.cool/answer/mailisle:web-latest`）
+  - 域名：`https://mail.example.com,https://www.mail.example.com`
+  - 端口：`3000`，健康检查：`/healthz`
+  - 运行环境变量：
+    - `NUXT_PUBLIC_SITE_URL=https://mail.example.com`
+    - `NUXT_PUBLIC_API_BASE=https://api.example.com`
+    - `NUXT_API_SERVER_BASE=https://api.example.com`
 
-后端实例及其数据卷应一一对应。备份时保留数据库、加密密钥及私有配置，确保备份能够一致恢复。启用 OAuth 的实例应配置自己的应用和回调地址。 [OAuth 接入](oauth.md)
+## 可选：自动触发 Coolify 部署
 
-## 从源码构建并在本机运行
+公开仓库的 `.cnb.yml` 只负责测试、构建和发布镜像，不包含任何私有部署地址或凭据。自托管运维者可按需通过以下方式接入自动部署：
 
-需要 JDK 17、`MailApp/.fvmrc` 中指定的 Flutter，以及 Docker Compose。以下命令在仓库根目录执行。首次执行前创建自己的 `deploy/application-local.properties`。
+- 在镜像仓库/制品推送事件配置 Webhook，通知 Coolify 或你的私有运维流水线拉取最新镜像；
+- 或在私有运维环境中使用 [scripts/deploy-coolify.mjs](../scripts/deploy-coolify.mjs)，提供以下环境变量后调用 Coolify API 触发双应用部署：
+  - `COOLIFY_URL`（如 `https://coolify.example.com`）
+  - `COOLIFY_DEPLOY_TOKEN`（仅具部署权限的 Coolify API Token）
+  - `MAILISLE_COOLIFY_SERVER_UUID`
+  - `MAILISLE_COOLIFY_WEB_UUID`
+
+## 数据备份与迁移
+
+后端实例及其数据目录应一一对应。迁移或备份前先停止后端以保证 H2 数据库一致性，并同时保留 `mailisle.mv.db`、`credentials.key` 和 `application-local.properties`（文件属主为容器 UID `10001:10001`）。域名变更时需同步更新 `mailisle.cors-origins` 与 OAuth 回调地址（[OAuth 接入](oauth.md)）。
+
+## 使用预构建镜像快速启动（Docker Compose）
 
 ```sh
-(cd MailServer && ./gradlew bootJar)
-./scripts/flutter.sh pub get --enforce-lockfile
-./scripts/flutter.sh build web --release --no-pub --no-web-resources-cdn
-docker build -f MailServer/Dockerfile.release -t mailisle-server:local .
-docker build -f MailApp/Dockerfile.release -t mailisle-web:local .
+cp deploy/.env.example deploy/.env
+cp deploy/application-local.properties.example deploy/application-local.properties
+# 按需修改 deploy/.env 中的镜像标签与站点地址，以及 deploy/application-local.properties 中的 CORS 与 OAuth 配置
+docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.local.yml up -d
+```
+
+## 本地从源码构建并运行
+
+需要 JDK 17、Node 22 和 Docker Compose。首次执行前复制 `deploy/application-local.properties.example` 为 `deploy/application-local.properties`。
+
+```sh
+(cd MailisleServer && ./gradlew test bootJar)
+docker build -f MailisleServer/Dockerfile.release -t mailisle-server:local .
+docker build -f MailisleWeb/Dockerfile -t mailisle-web:local MailisleWeb
 
 export MAILISLE_SERVER_IMAGE=mailisle-server:local
 export MAILISLE_WEB_IMAGE=mailisle-web:local
 docker compose -f deploy/compose.yml -f deploy/compose.local.yml up -d
 ```
 
-打开 `http://127.0.0.1:8080`。首次创建管理员账号时，从后端容器的 `/app/data/setup-token` 读取初始化口令，并在本机填写。生产部署使用前面的 HTTPS 反向代理方式。
-
-## 官网与应用入口
-
-`website/` 是独立静态官网，可直接部署至 `mailisle.com`。官方应用规划使用 `app.mailisle.com`，Web 和 API 由同一 HTTPS 域名服务。配置新域名时先验证首页、隐私说明、应用健康和 Google 回调，再开放邀请入口。已有实例切换时，应保留原数据卷、加密密钥和私有配置。
+打开 `http://127.0.0.1:3000` 访问 Web，后端位于 `http://127.0.0.1:8086`。

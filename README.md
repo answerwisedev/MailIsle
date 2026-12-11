@@ -1,17 +1,23 @@
 # 信屿 · MailIsle
 
-一个 Flutter 客户端，集中管理多个邮箱与域名。手机和电脑共享界面与业务代码，现有邮箱继续负责邮件收投。
+可自托管的多邮箱聚合客户端与邮件应用网关：按联系人整理多个邮箱的往来邮件，跨手机与电脑同步草稿与阅读状态，现有邮箱继续负责邮件收投。
 
-源码仓库 [CNB / answer/MailIsle](https://cnb.cool/answer/MailIsle) · [自托管部署](docs/cnb-deployment.md) · [Apache-2.0](LICENSE) · [第三方许可](third-party/README.md)
+> **English Summary**: MailIsle is a self-hostable multi-mailbox email client and authenticated mail gateway (`MailisleServer` in Kotlin / Spring Boot, `MailisleWeb` in Nuxt 3 SSR, and `MailisleClient` in Flutter for mobile & desktop). It groups threads by contact, syncs drafts and attachments across devices, supports IMAP/SMTP, JMAP, and Gmail/Outlook OAuth with PKCE, and encrypts stored mailbox credentials with AES-GCM.
+
+源码仓库 [CNB / answer/MailIsle](https://cnb.cool/answer/MailIsle) · [自托管部署](docs/cnb-deployment.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [Apache-2.0](LICENSE) · [第三方许可](third-party/README.md)
 
 ## 项目结构
 
 ```text
-MailApp/       Flutter：Android / iOS / macOS / Windows / Linux / Web
-MailServer/    Kotlin + Spring Boot：身份、邮箱配置、IMAP/SMTP 接入、发信记录
-docs/          架构、API、自建邮件服务器接入、参考项目
-scripts/       启动与检查入口
+MailisleClient/  Flutter：Android / iOS / macOS / Windows / Linux / HarmonyOS（多端原生客户端）
+MailisleServer/  Kotlin + Spring Boot：身份、邮箱配置、IMAP/SMTP/JMAP 接入、发信记录
+MailisleWeb/     Nuxt 3 SSR：官网、隐私说明、SEO 与完整 Web 邮件客户端（`/app`）
+deploy/          Docker Compose、环境变量模板与生产配置示例
+docs/            架构、API、OAuth、移动推送、自托管与自建邮件服务器接入文档
+scripts/         本地启动、构建与三端一键检查脚本
 ```
+
+> **Web 端说明**：`MailisleWeb/` 采用 Nuxt 3 混合渲染架构：公开官网与隐私页使用 SSR，`/app` 为独立 CSR Web 邮件客户端（支持登录初始化、联系人对话、统一收件箱与文件夹、安全 HTML 阅读与附件预览、跨设备同步草稿、Gmail/Outlook OAuth 与 IMAP/SMTP/JMAP 邮箱管理）。
 
 ## 现在可以做什么
 
@@ -40,7 +46,9 @@ scripts/       启动与检查入口
 - 保存发信请求标识。网络中断时保留“待确认”状态，通过原请求查询，禁止自动重复投递。
 - 使用 SQLite 缓存最近邮件列表；断网时能看缓存列表，正文和附件仍需后端在线。
 
-历史搜索覆盖收件箱与已发送。移动后台推送、任意文件夹移动、聊天内永久删除、邮箱服务器部署与域名管理尚未实现。常规同步读取各账户最近收件和发件。对话默认显示未读邮件，可以向上分页查看历史；邮件视图的快速筛选作用于已经加载的列表。首次启动需要创建管理账号。
+历史搜索覆盖收件箱与已发送。任意文件夹移动、聊天内永久删除、邮箱服务器部署与域名管理尚未实现。常规同步读取各账户最近收件和发件。对话默认显示未读邮件，可以向上分页查看历史；邮件视图的快速筛选作用于已经加载的列表。首次启动需要创建管理账号。
+
+后台新邮件通知可选，默认关闭。公开版可独立构建和自托管，开启方式见 [移动推送](docs/mobile-push.md)。
 
 ## 先接 QQ / 163 跑通收发
 
@@ -54,7 +62,7 @@ scripts/       启动与检查入口
 
 ## 本机启动
 
-需要 Java 17+、Flutter 3.47.9。Gradle wrapper 已随项目提供，Flutter 版本记录在 `MailApp/.fvmrc`。
+需要 Java 17+、Node 22+、Flutter 3.47.9。Gradle wrapper 已随项目提供，Flutter 版本记录在 `MailisleClient/.fvmrc`。
 
 ```sh
 cd MailIsle
@@ -64,17 +72,28 @@ cd MailIsle
 后端默认监听 `http://127.0.0.1:8086`，首次启动会创建：
 
 ```text
-MailServer/data/setup-token       首次初始化口令
-MailServer/data/credentials.key   邮箱凭据加密密钥，必须与数据库一起备份
-MailServer/data/mailisle.mv.db    本地 H2 数据库
+MailisleServer/data/setup-token       首次初始化口令
+MailisleServer/data/credentials.key   邮箱凭据加密密钥，必须与数据库一起备份
+MailisleServer/data/mailisle.mv.db    本地 H2 数据库
 ```
 
-另一个终端启动客户端：
+另一个终端启动 Nuxt 3 Web 前端（`MailisleWeb/`）：
+
+```sh
+cd MailIsle/MailisleWeb
+cp .env.example .env
+npm install --legacy-peer-deps
+NUXT_TELEMETRY_DISABLED=1 npm run dev
+```
+
+`MailisleWeb` 默认运行在 `http://127.0.0.1:3000`，默认连接 `http://127.0.0.1:8086`。
+
+启动 Flutter 多端客户端（`MailisleClient/`）：
 
 ```sh
 cd MailIsle
 ./scripts/flutter.sh run -d macos --dart-define=MAILISLE_API_URL=http://127.0.0.1:8086
-# 或网页开发版（先生成 SQLite Web 资源）
+# 或 Flutter Web 邮件开发版（先生成 SQLite Web 资源）
 ./scripts/flutter.sh pub get
 ./scripts/flutter.sh pub run sqflite_common_ffi_web:setup
 ./scripts/flutter.sh run -d web-server --web-hostname=127.0.0.1 --web-port=7357 --dart-define=MAILISLE_API_URL=http://127.0.0.1:8086
@@ -88,9 +107,19 @@ Web 默认使用网页同源的 API。原生端默认使用 `http://127.0.0.1:80
 
 ## 配置与部署
 
-复制 `MailServer/config/application-local.properties.example` 为同目录的 `application-local.properties`，在私有配置文件中覆盖参数。默认使用独立的本地 H2，不连接其他项目的生产数据库。可改用一个新建的专属 MySQL 数据库。
+### Docker Compose 快速体验
 
-邮件主机必须加入 `mailisle.allowed-mail-hosts` 精确允许列表。生产环境通过 HTTPS 反向代理访问 API，配置明确的 `mailisle.cors-origins`。Docker 构建入口是 `MailServer/Dockerfile`；挂载 `/app/data` 与 `/app/config`，后端本身不需要开放 SMTP 25 端口。
+```sh
+cp deploy/.env.example deploy/.env
+cp deploy/application-local.properties.example deploy/application-local.properties
+docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.local.yml up -d
+```
+
+启动后访问 `http://127.0.0.1:3000`（Web）与 `http://127.0.0.1:8086`（API）。生产 HTTPS 双服务部署与源码构建镜像见 [自托管部署](docs/cnb-deployment.md)。
+
+复制 `MailisleServer/config/application-local.properties.example` 为同目录的 `application-local.properties`，在私有配置文件中覆盖参数。默认使用独立的本地 H2，不连接其他项目的生产数据库。可改用一个新建的专属 MySQL 数据库。
+
+邮件主机必须加入 `mailisle.allowed-mail-hosts` 精确允许列表。生产环境通过 HTTPS 反向代理访问 API，配置明确的 `mailisle.cors-origins`。Docker 构建入口是 `MailisleServer/Dockerfile`；挂载 `/app/data` 与 `/app/config`，后端本身不需要开放 SMTP 25 端口。
 
 邮箱授权码、OAuth 访问令牌和刷新令牌由后端以 AES-GCM 加密存储；客户端不缓存邮箱密码。通过浏览器授权的账户会自动刷新令牌；手动粘贴的访问令牌仍需要自行更新。本机和服务端数据库以明文保存草稿和附件，邮件头及后端正文缓存也应按个人数据保护设备和备份。
 

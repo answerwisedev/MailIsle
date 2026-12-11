@@ -18,7 +18,7 @@
 **/Flutter/.last_build_id
 **/ios/Flutter/Generated.xcconfig
 **/GeneratedPluginRegistrant.*
-/MailServer/data/
+/MailisleServer/data/
 **/config/application-local.properties
 **/config/application-production.properties
 **/*.jks
@@ -39,4 +39,12 @@ work/
 # Deployment files with real values stay outside version control.
 .env
 .env.*
+!**/.env.example
 /deploy/application-local.properties
+**/google-services.json
+/MailisleClient/ios/Flutter/MobilePush.local.xcconfig
+**/node_modules/
+**/.nuxt/
+**/.output/
+**/.nitro/
+**/.cache/

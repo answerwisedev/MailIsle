@@ -1,4 +1,7 @@
 services:
+  mailisle-server:
+    ports:
+      - "127.0.0.1:8086:8086"
   mailisle-web:
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:3000:3000"

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 
 
-APP = Path(__file__).resolve().parents[1] / "MailApp"
+APP = Path(__file__).resolve().parents[1] / "MailisleClient"
 SOURCE = APP / "assets/brand/mailisle.svg"
 SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG_NS)

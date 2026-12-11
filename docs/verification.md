@@ -1,6 +1,6 @@
 # 验证
 
-在仓库根目录运行 `./scripts/check.sh`，需要 Java 17+ 和 `MailApp/.fvmrc` 锁定的 Flutter 版本。
+在仓库根目录运行 `./scripts/check.sh`，需要 Java 17+、Node 22+ 和 `MailisleClient/.fvmrc` 锁定的 Flutter 版本。
 
 - 服务端使用本机的隔离邮箱服务与 HTTP 替身，验证邮件协议、附件、同步、授权和缓存。
 - Flutter 使用隔离数据验证登录、对话、未读与历史分页、草稿和附件。

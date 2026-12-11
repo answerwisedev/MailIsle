@@ -1,0 +1,348 @@
+export interface ApiResponse<T> {
+  code: number
+  data: T
+  msg: string
+}
+
+export interface SystemStatus {
+  initialized: boolean
+}
+
+export interface OAuthProviderView {
+  id: string
+  name: string
+  configured: boolean
+}
+
+export interface SystemCapabilities {
+  mailProtocols: string[]
+  mailServerMode: string
+  selfHostedImapSmtp: boolean
+  jmap: boolean
+  accountSync: boolean
+  draftSync: boolean
+  mailServerProvisioning: boolean
+  interactiveOAuth: boolean
+  oauthProviders: OAuthProviderView[]
+  conversationView: boolean
+  conversationReadConfirmation: boolean
+  pushNotifications: boolean
+  maxAttachmentBytes: number
+  maxSendAttachmentBytes: number
+  maxSendAttachments: number
+}
+
+export interface Owner {
+  id: string
+  username: string
+}
+
+export interface AuthView {
+  token: string
+  expiresAt: number
+  owner: Owner
+}
+
+export type MailProtocol = 'IMAP_SMTP' | 'JMAP'
+export type TransportSecurity = 'TLS' | 'STARTTLS' | 'NONE'
+export type MailAuthType = 'PASSWORD' | 'OAUTH2'
+
+export interface Endpoint {
+  host: string
+  port: number
+  security: TransportSecurity
+}
+
+export interface Identity {
+  email: string
+  name: string
+}
+
+export interface AccountInput {
+  name: string
+  email: string
+  providerId: string
+  protocol: MailProtocol
+  imap: Endpoint
+  smtp: Endpoint
+  username: string
+  authType: MailAuthType
+  secret?: string | null
+  identities: Identity[]
+  verifyConnection: boolean
+  saveSentCopy: boolean
+  jmapUrl?: string | null
+}
+
+export interface AccountView {
+  id: string
+  name: string
+  email: string
+  providerId: string
+  protocol: MailProtocol
+  imap: Endpoint
+  smtp: Endpoint
+  username: string
+  authType: MailAuthType
+  identities: Identity[]
+  hasSecret: boolean
+  updatedAt: number
+  saveSentCopy: boolean
+  jmapUrl?: string | null
+}
+
+export interface ProviderPreset {
+  id: string
+  name: string
+  imap: Endpoint | null
+  smtp: Endpoint | null
+  hint: string
+  protocol: MailProtocol
+  jmapUrl?: string | null
+}
+
+export interface MailboxConfiguration {
+  provider: ProviderPreset | null
+  source: 'DOMAIN' | 'MX' | 'MANUAL' | string
+}
+
+export interface FolderView {
+  path: string
+  name: string
+  inTrash: boolean
+}
+
+export interface MailAddress {
+  name: string
+  email: string
+}
+
+export interface MessageSummary {
+  id: string
+  accountId: string
+  accountName: string
+  accountEmail: string
+  folder: string
+  subject: string
+  from: MailAddress
+  receivedAt: number
+  unread: boolean
+  to: MailAddress[]
+  cc: MailAddress[]
+  messageId?: string | null
+  inReplyTo?: string | null
+  replyTo?: MailAddress[]
+  bcc?: MailAddress[]
+  outgoing?: boolean
+  clientRequestId?: string | null
+  starred?: boolean
+  inTrash?: boolean
+  attachmentNames?: string[] | null
+}
+
+export interface AttachmentView {
+  part: string
+  name: string
+  contentType: string
+  size: number
+  contentId?: string | null
+  inline?: boolean
+  downloadMessageId?: string | null
+}
+
+export interface MessageDetail {
+  summary: MessageSummary
+  to: MailAddress[]
+  cc: MailAddress[]
+  bodyText: string
+  bodyHtml: string | null
+  attachments: AttachmentView[]
+  messageId?: string | null
+  contentVersion: number
+}
+
+export interface MailboxFailure {
+  accountId: string
+  accountName: string
+  message: string
+}
+
+export interface InboxView {
+  messages: MessageSummary[]
+  failures: MailboxFailure[]
+}
+
+export interface CachedMail {
+  id: string
+  conversationId: string
+  summary: MessageSummary
+  outgoing: boolean
+  participants: MailAddress[]
+  blindCopy: boolean
+  detail?: MessageDetail | null
+}
+
+export interface ConversationView {
+  id: string
+  accountId: string
+  accountName: string
+  accountEmail: string
+  participants: MailAddress[]
+  title: string
+  lastSubject: string
+  lastAt: number
+  unreadCount: number
+  messageCount: number
+  blindCopy: boolean
+  lastOutgoing: boolean
+  accountIds: string[]
+  legacyConversationIds?: Record<string, string[]>
+}
+
+export interface TimelineCursor {
+  at: number
+  id: string
+}
+
+export interface ConversationTimeline {
+  entries: CachedMail[]
+  next: TimelineCursor | null
+  replyTo?: string | null
+}
+
+export interface ConversationSync {
+  failures: MailboxFailure[]
+  warnings: MailboxFailure[]
+  syncing: boolean
+  revision?: number | null
+}
+
+export interface ChangesResponse {
+  revision: number
+  live: boolean
+  fastPolling?: boolean
+}
+
+export interface MarkReadResult {
+  marked: number
+  remaining: number
+  failures: MailboxFailure[]
+}
+
+export interface HistoryQuery {
+  accountId: string
+  keyword?: string
+  attachmentName?: boolean
+  contact?: string | null
+  since?: number | null
+  before?: number | null
+  cursor?: Record<string, string>
+}
+
+export interface HistoryResult {
+  messages: CachedMail[]
+  cursor: Record<string, string>
+  more: boolean
+  warnings: string[]
+}
+
+export interface SendInput {
+  requestId: string
+  accountId: string
+  from: string
+  to: string[]
+  cc?: string[]
+  bcc?: string[]
+  subject: string
+  bodyText: string
+  inReplyTo?: string | null
+  references?: string[]
+  draftId?: string | null
+}
+
+export interface SendResult {
+  requestId: string
+  status: 'SENT' | 'PENDING' | 'FAILED' | 'UNKNOWN' | string
+  messageId?: string | null
+  sentCopySaved: boolean
+}
+
+export interface PendingSendRecord {
+  requestId: string
+  accountId: string
+  from: string
+  to: string[]
+  subject: string
+  bodyText: string
+  createdAt: number
+  conversationId?: string | null
+  status: string
+  lastError?: string
+}
+
+export interface OAuthStartInput {
+  provider: string
+  email: string
+  name?: string
+  accountId?: string | null
+}
+
+export interface OAuthStartView {
+  id: string
+  authorizationUrl: string
+  expiresAt: number
+}
+
+export interface OAuthFlowView {
+  id: string
+  status: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'EXPIRED' | string
+  accountId?: string | null
+  message?: string | null
+}
+
+export interface DraftContent {
+  accountId: string
+  from?: string | null
+  toText: string
+  ccText: string
+  subject: string
+  bodyText: string
+  inReplyTo?: string | null
+  contactEmail?: string | null
+}
+
+export interface DraftWrite {
+  slot: string
+  revision: string
+  expectedRevision?: string | null
+  content: DraftContent
+  fileIds?: string[]
+  reuseFiles?: boolean
+}
+
+export interface DraftFile {
+  id: string
+  name: string
+  size: number
+  sha256?: string | null
+}
+
+export interface DraftSummary {
+  id: string
+  slot: string
+  revision: string
+  accountId: string
+  subject: string
+  recipient: string
+  contactEmail?: string | null
+  preview: string
+  updatedAt: number
+  status?: string | null
+}
+
+export interface DraftView {
+  summary: DraftSummary
+  content: DraftContent
+  files: DraftFile[]
+  fileRevalidation?: boolean
+}

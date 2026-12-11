@@ -1,0 +1,371 @@
+import type {
+  AccountInput,
+  AccountView,
+  ApiResponse,
+  AuthView,
+  CachedMail,
+  ChangesResponse,
+  ConversationSync,
+  ConversationTimeline,
+  ConversationView,
+  DraftSummary,
+  DraftView,
+  DraftWrite,
+  FolderView,
+  HistoryQuery,
+  HistoryResult,
+  InboxView,
+  MailboxConfiguration,
+  MarkReadResult,
+  MessageDetail,
+  MessageSummary,
+  OAuthFlowView,
+  OAuthProviderView,
+  OAuthStartInput,
+  OAuthStartView,
+  Owner,
+  ProviderPreset,
+  SendInput,
+  SendResult,
+  SystemCapabilities,
+  SystemStatus
+} from '../types/mailisle'
+
+export const MAX_SEND_ATTACHMENTS = 8
+export const MAX_SEND_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+export class MailisleApiError extends Error {
+  status: number
+  code: number
+
+  constructor(status: number, message: string, code = status) {
+    super(message)
+    this.name = 'MailisleApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export interface ApiClientConfig {
+  getBaseUrl: () => string
+  getToken: () => string | null
+  onUnauthorized?: () => void
+}
+
+export function createMailisleApiClient(cfg: ApiClientConfig) {
+  function resolveUrl(path: string): string {
+    const base = cfg.getBaseUrl().replace(/\/+$/, '')
+    const normalized = path.startsWith('/') ? path : `/${path}`
+    return `${base}${normalized}`
+  }
+
+  async function request<T>(
+    path: string,
+    options: {
+      method?: string
+      body?: unknown
+      formData?: FormData
+      auth?: boolean
+      signal?: AbortSignal
+      timeoutMs?: number
+    } = {}
+  ): Promise<T> {
+    const { method = 'GET', body, formData, auth = true, signal, timeoutMs = 30_000 } = options
+    const headers: Record<string, string> = {
+      Accept: 'application/json'
+    }
+    if (auth) {
+      const token = cfg.getToken()
+      if (token) headers.Authorization = `Bearer ${token}`
+    }
+    let fetchBody: BodyInit | undefined
+    if (formData) {
+      fetchBody = formData
+    } else if (body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      fetchBody = JSON.stringify(body)
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const onExternalAbort = () => controller.abort()
+    signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+    try {
+      const res = await fetch(resolveUrl(path), {
+        method,
+        headers,
+        body: fetchBody,
+        signal: controller.signal
+      })
+
+      if (res.status === 401 && auth) {
+        cfg.onUnauthorized?.()
+      }
+
+      const text = await res.text()
+      let parsed: ApiResponse<T> | null = null
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as ApiResponse<T>
+        } catch {
+          parsed = null
+        }
+      }
+
+      if (!res.ok) {
+        const msg = parsed?.msg || `请求失败（HTTP ${res.status}）`
+        throw new MailisleApiError(res.status, msg, parsed?.code ?? res.status)
+      }
+      if (!parsed) {
+        throw new MailisleApiError(res.status, '服务端返回了无法解析的响应')
+      }
+      if (parsed.code !== 0) {
+        throw new MailisleApiError(res.status, parsed.msg || '操作未成功', parsed.code)
+      }
+      return parsed.data
+    } catch (err) {
+      if (err instanceof MailisleApiError) throw err
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new MailisleApiError(0, signal?.aborted ? '请求已取消' : '请求超时，请检查网络连接')
+      }
+      throw new MailisleApiError(0, err instanceof Error ? err.message : '网络连接失败')
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onExternalAbort)
+    }
+  }
+
+  async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const headers: Record<string, string> = {}
+    const token = cfg.getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+
+    const res = await fetch(resolveUrl(path), { headers, signal })
+    if (res.status === 401) {
+      cfg.onUnauthorized?.()
+      throw new MailisleApiError(401, '登录已过期，请重新登录')
+    }
+    if (!res.ok) {
+      throw new MailisleApiError(res.status, `附件加载失败（HTTP ${res.status}）`)
+    }
+    return await res.blob()
+  }
+
+  return {
+    // System & Auth
+    getStatus: () => request<SystemStatus>('/api/v1/system/status', { auth: false, timeoutMs: 10_000 }),
+    getCapabilities: () => request<SystemCapabilities>('/api/v1/system/capabilities'),
+    setup: (username: string, password: string, setupToken: string) =>
+      request<AuthView>('/api/v1/auth/setup', {
+        method: 'POST',
+        auth: false,
+        body: { username, password, setupToken }
+      }),
+    login: (username: string, password: string) =>
+      request<AuthView>('/api/v1/auth/login', {
+        method: 'POST',
+        auth: false,
+        body: { username, password }
+      }),
+    me: () => request<Owner>('/api/v1/auth/me'),
+    logout: () => request<boolean>('/api/v1/auth/logout', { method: 'POST' }),
+
+    // Providers & Discovery
+    listProviders: () => request<ProviderPreset[]>('/api/v1/providers'),
+    discoverMailbox: (email: string) =>
+      request<MailboxConfiguration>('/api/v1/providers/discover', {
+        method: 'POST',
+        body: { email }
+      }),
+
+    // Accounts
+    listAccounts: () => request<AccountView[]>('/api/v1/accounts'),
+    createAccount: (input: AccountInput) =>
+      request<AccountView>('/api/v1/accounts', { method: 'POST', body: input, timeoutMs: 45_000 }),
+    updateAccount: (id: string, input: AccountInput) =>
+      request<AccountView>(`/api/v1/accounts/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: input,
+        timeoutMs: 45_000
+      }),
+    deleteAccount: (id: string) =>
+      request<boolean>(`/api/v1/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    checkAccount: (id: string) =>
+      request<boolean>(`/api/v1/accounts/${encodeURIComponent(id)}/check`, {
+        method: 'POST',
+        timeoutMs: 45_000
+      }),
+    listFolders: (accountId: string) =>
+      request<FolderView[]>(`/api/v1/accounts/${encodeURIComponent(accountId)}/folders`, {
+        timeoutMs: 30_000
+      }),
+
+    // OAuth
+    listOAuthProviders: () => request<OAuthProviderView[]>('/api/v1/oauth/providers'),
+    startOAuthFlow: (input: OAuthStartInput) =>
+      request<OAuthStartView>('/api/v1/oauth/flows', { method: 'POST', body: input }),
+    getOAuthFlowStatus: (id: string) =>
+      request<OAuthFlowView>(`/api/v1/oauth/flows/${encodeURIComponent(id)}`),
+    cancelOAuthFlow: (id: string) =>
+      request<boolean>(`/api/v1/oauth/flows/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+    // Conversations (Chat view)
+    listConversations: () => request<ConversationView[]>('/api/v1/conversations'),
+    pollChanges: (after?: number, signal?: AbortSignal) => {
+      const qs = after !== undefined ? `?after=${encodeURIComponent(String(after))}` : ''
+      return request<ChangesResponse>(`/api/v1/conversations/changes${qs}`, {
+        signal,
+        timeoutMs: 35_000
+      })
+    },
+    syncConversations: (background = true) =>
+      request<ConversationSync>(`/api/v1/conversations/sync?background=${background ? 'true' : 'false'}`, {
+        method: 'POST',
+        timeoutMs: background ? 15_000 : 120_000
+      }),
+    getSyncStatus: () => request<ConversationSync>('/api/v1/conversations/sync'),
+    markAllRead: (accountId?: string | null) =>
+      request<MarkReadResult>('/api/v1/conversations/seen', {
+        method: 'POST',
+        body: { accountId: accountId ?? null },
+        timeoutMs: 45_000
+      }),
+    markConversationRead: (id: string) =>
+      request<MarkReadResult>(`/api/v1/conversations/${encodeURIComponent(id)}/seen`, {
+        method: 'POST',
+        timeoutMs: 45_000
+      }),
+    getConversationMessages: (id: string) =>
+      request<CachedMail[]>(`/api/v1/conversations/${encodeURIComponent(id)}`),
+    getConversationTimeline: (
+      id: string,
+      params: { view: 'unread' | 'earlier'; beforeAt?: number; beforeId?: string; replyAccount?: string }
+    ) => {
+      const sp = new URLSearchParams({ view: params.view })
+      if (params.beforeAt !== undefined && params.beforeId) {
+        sp.set('beforeAt', String(params.beforeAt))
+        sp.set('beforeId', params.beforeId)
+      }
+      if (params.replyAccount) {
+        sp.set('replyAccount', params.replyAccount)
+      }
+      return request<ConversationTimeline>(`/api/v1/conversations/${encodeURIComponent(id)}?${sp.toString()}`)
+    },
+    getConversationDetail: (conversationId: string, messageId: string, markSeen = true) =>
+      request<MessageDetail>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}?markSeen=${markSeen ? 'true' : 'false'}`,
+        { timeoutMs: 45_000 }
+      ),
+    markConversationMessageSeen: (conversationId: string, messageId: string) =>
+      request<boolean>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/seen`,
+        { method: 'PATCH' }
+      ),
+    setStarred: (conversationId: string, messageId: string, starred: boolean) =>
+      request<MessageSummary>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/starred`,
+        { method: 'PATCH', body: { starred } }
+      ),
+    trashConversationMessage: (conversationId: string, messageId: string) =>
+      request<boolean>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/trash`,
+        { method: 'POST', timeoutMs: 30_000 }
+      ),
+    searchHistory: (query: HistoryQuery) =>
+      request<HistoryResult>('/api/v1/conversations/history', {
+        method: 'POST',
+        body: query,
+        timeoutMs: 60_000
+      }),
+
+    // Mail view & Folders
+    listMessages: (params: { accountId?: string | null; folder?: string; limit?: number } = {}) => {
+      const sp = new URLSearchParams()
+      if (params.accountId) sp.set('accountId', params.accountId)
+      sp.set('folder', params.folder || 'INBOX')
+      sp.set('limit', String(params.limit || 50))
+      return request<InboxView>(`/api/v1/messages?${sp.toString()}`, { timeoutMs: 45_000 })
+    },
+    getMessageDetail: (id: string) =>
+      request<MessageDetail>(`/api/v1/messages/${encodeURIComponent(id)}`, { timeoutMs: 45_000 }),
+    setMessageSeen: (id: string, seen: boolean) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/seen`, {
+        method: 'PATCH',
+        body: { seen }
+      }),
+    permanentlyDeleteMessage: (id: string) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        timeoutMs: 30_000
+      }),
+    downloadAttachmentBlob: (messageId: string, part: string, signal?: AbortSignal) =>
+      fetchBlob(`/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part)}`, signal),
+
+    // Send (non-idempotent safe: caller supplies stable UUID requestId)
+    sendMail: (input: SendInput, files: File[] = []) => {
+      if (files.length > MAX_SEND_ATTACHMENTS) {
+        return Promise.reject(new MailisleApiError(413, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`))
+      }
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
+      if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
+        return Promise.reject(new MailisleApiError(413, '附件合计不能超过 10 MB'))
+      }
+      if (files.length === 0) {
+        return request<SendResult>('/api/v1/send', {
+          method: 'POST',
+          body: input,
+          timeoutMs: 60_000
+        })
+      }
+      const formData = new FormData()
+      formData.append('message', new Blob([JSON.stringify(input)], { type: 'application/json' }))
+      for (const file of files) {
+        formData.append('attachments', file, file.name)
+      }
+      return request<SendResult>('/api/v1/send', {
+        method: 'POST',
+        formData,
+        timeoutMs: 90_000
+      })
+    },
+    getSendStatus: (requestId: string) =>
+      request<SendResult>(`/api/v1/send/${encodeURIComponent(requestId)}`),
+
+    // Synced Drafts
+    listDrafts: (slot?: string) => {
+      const qs = slot ? `?slot=${encodeURIComponent(slot)}` : ''
+      return request<{ drafts: DraftSummary[] }>(`/api/v1/drafts${qs}`)
+    },
+    getDraft: (id: string) => request<DraftView>(`/api/v1/drafts/${encodeURIComponent(id)}`),
+    saveDraft: (id: string, payload: DraftWrite, files: File[] = []) => {
+      if (files.length === 0) {
+        return request<DraftView>(`/api/v1/drafts/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: payload
+        })
+      }
+      const formData = new FormData()
+      formData.append('message', new Blob([JSON.stringify(payload)], { type: 'application/json' }))
+      for (const file of files) {
+        formData.append('attachments', file, file.name)
+      }
+      return request<DraftView>(`/api/v1/drafts/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        formData,
+        timeoutMs: 60_000
+      })
+    },
+    deleteDraft: (id: string, revision: string) =>
+      request<boolean>(
+        `/api/v1/drafts/${encodeURIComponent(id)}?revision=${encodeURIComponent(revision)}`,
+        { method: 'DELETE' }
+      ),
+    downloadDraftFileBlob: (id: string, fileId: string, revision: string) =>
+      fetchBlob(
+        `/api/v1/drafts/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}?revision=${encodeURIComponent(revision)}`
+      )
+  }
+}
+
+export type MailisleApiClient = ReturnType<typeof createMailisleApiClient>

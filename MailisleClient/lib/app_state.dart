@@ -1,0 +1,2781 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
+
+import 'api_client.dart';
+import 'mail_media.dart';
+import 'models.dart';
+import 'storage/client_storage.dart';
+
+typedef _AccountRead = ({Object? result, String? etag});
+typedef _StartupRefresh = ({Future<void> cache, Future<_AccountRead> accounts});
+typedef _ConversationRow = ({Json data, ChatConversation conversation});
+typedef _ConversationSnapshot = ({
+  int version,
+  Map<String, _ConversationRow> Function() rows,
+  String? etag,
+});
+typedef _ConversationPublication = ({
+  Future<void> cache,
+  List<ChatConversation> list,
+});
+typedef _InboxRow = ({Json data, MailSummary summary});
+typedef _ConversationBodyReader = ({
+  ChatEntry entry,
+  bool Function()? shouldLoad,
+});
+
+bool _sameJson(Object? previous, Object? current) {
+  if (identical(previous, current)) return true;
+  if (previous is List && current is List) {
+    if (previous.length != current.length) return false;
+    for (var i = 0; i < current.length; i++) {
+      if (!_sameJson(previous[i], current[i])) return false;
+    }
+    return true;
+  }
+  if (previous is Map && current is Map) {
+    if (previous.length != current.length) return false;
+    for (final entry in current.entries) {
+      final value = previous[entry.key];
+      if (!_sameJson(value, entry.value) ||
+          (value == null && !previous.containsKey(entry.key))) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return previous is String && previous == current;
+}
+
+String defaultServerUrl() {
+  const configured = String.fromEnvironment('MAILISLE_API_URL');
+  if (configured.isNotEmpty) return configured;
+  return kIsWeb ? Uri.base.origin : 'http://127.0.0.1:8086';
+}
+
+class AppState extends ChangeNotifier {
+  AppState(this.storage, {ApiClient Function(String)? apiFactory})
+    : _apiFactory = apiFactory ?? ((url) => ApiClient(url));
+  final ClientStorage storage;
+  final ApiClient Function(String) _apiFactory;
+  late ApiClient api;
+  bool starting = true,
+      authenticated = false,
+      initialized = true,
+      refreshing = false,
+      offline = false;
+  String serverUrl = defaultServerUrl(),
+      username = '',
+      ownerId = '',
+      filter = '',
+      folder = 'INBOX';
+  String? error, selectedAccountId, selectedMessageId;
+  List<MailAccount> accounts = [];
+  int _accountMutationRevision = 0;
+  final _accountSnapshots =
+      Expando<({int version, String? payload, String? etag})>();
+  List<MailSummary> messages = [];
+  final _inboxSnapshots =
+      Expando<
+        ({
+          int version,
+          String key,
+          Map<(String, String), _InboxRow>? rows,
+          String? etag,
+        })
+      >();
+  final _inboxFilters = Expando<Map<String, List<MailSummary>>>();
+  final _inboxSearchText = Expando<String>();
+  final _recentInboxes = <String, List<MailSummary>>{};
+  List<ProviderPreset> providers = [];
+  List<Json> folders = [];
+  final _folderSnapshots =
+      Expando<({int version, List<Json> folders, Stopwatch age})>();
+  List<String> mailboxWarnings = [];
+  List<ChatConversation> conversations = [];
+  final _openingConversationReads =
+      <String, ({Object operation, ChatConversation snapshot})>{};
+  List<ChatConversation>? _visibleConversationSource, _visibleConversations;
+
+  // Only the card is optimistic. Keep persisted unread counts authoritative.
+  List<ChatConversation> get visibleConversations {
+    if (_openingConversationReads.isEmpty) return conversations;
+    if (identical(_visibleConversationSource, conversations) &&
+        _visibleConversations != null) {
+      return _visibleConversations!;
+    }
+    _visibleConversationSource = conversations;
+    return _visibleConversations = [
+      for (final conversation in conversations)
+        if (_openingConversationReads[conversation.id] case final opening?
+            when opening.snapshot.lastAt == conversation.lastAt &&
+                opening.snapshot.messageCount == conversation.messageCount &&
+                conversation.unreadCount <= opening.snapshot.unreadCount)
+          ChatConversation.fromJson({
+            ...conversation.toJson(),
+            'unreadCount': 0,
+          })
+        else
+          conversation,
+    ];
+  }
+
+  final _conversationIndex = Expando<Map<String, ChatConversation>>();
+  final _conversationSnapshots = Expando<_ConversationSnapshot>();
+  bool syncingChats = false;
+  // Only a sync the user asked for, or one filling an empty list, shows
+  // progress. Periodic, pushed and resume refreshes stay silent.
+  bool _syncWatched = false;
+  bool get showsSyncProgress =>
+      syncingChats && (_syncWatched || conversations.isEmpty);
+
+  /// Shows progress for the sync already running, as if the user started it.
+  void watchRunningSync() {
+    if (!syncingChats || _syncWatched) return;
+    _syncWatched = true;
+    notifyListeners();
+  }
+
+  int syncRevision = 0;
+  final _bodyQueues = <(int, String), Future<void>>{};
+  final _conversationLoads =
+      <
+        (int, String, String),
+        ({
+          Future<MailDetail> future,
+          Completer<MailDetail> replacement,
+          Completer<void> abort,
+          List<_ConversationBodyReader> readers,
+        })
+      >{};
+  ({String id, Completer<void> abort, Future<MailDetail> future})? _messageLoad;
+  final _messagePreviews =
+      <(String, String), ({MailDetail detail, String? etag})>{};
+  final _conversationPreviews =
+      <String, ({List<ChatEntry> entries, String? etag, bool unreadOnly})>{};
+  final _timelinePreviewRows = Expando<Map<(String, String), ChatEntry>>();
+  final _timelineEntryData = Expando<Json>();
+  ({String id, Object revision})? _conversationStarUpdate;
+  final _pendingConversationMailActions = <String>{};
+  static const _conversationBodyPreviewLimit = 4;
+  final _conversationBodyPreviews = Map<ChatEntry, MailDetail>.identity();
+  final _detailsWithSummary = Expando<MailDetail>();
+  final _seenTasks = <(int, String), Future<void>>{};
+  final _queuedConversationReads =
+      <(int, String), List<_ConversationBodyReader>>{};
+  final _pendingConversationReads = <(int, String)>{};
+  final _mediaSessions = Expando<({int version, MailMediaSession session})>();
+  final _attachmentRequests =
+      <
+        ({int version, String accountId, String messageId, String part}),
+        MailAttachmentRequest
+      >{};
+  int _generation = 0;
+  ({
+    String key,
+    bool showCached,
+    Completer<void> abort,
+    Future<void> future,
+    Map<(String, String), bool> readUpdates,
+  })?
+  _inboxLoad;
+  ({Completer<void> abort, Future<List<Json>> future})? _folderLoad;
+  int _mailboxSelection = 0;
+  int _sessionVersion = 0;
+  int? _presetsVersion, _loadingPresetsVersion;
+  int? _legacyReadVersion;
+  Future<bool>? _legacyReadCheck;
+  String? _verifiedLoginServer;
+  int _conversationListRequest = 0, _readCountRevision = 0;
+  int _conversationRefresh = 0;
+  int _conversationCacheRevision = 0;
+  Future<void> _conversationCacheWrites = Future.value();
+  Completer<void>? _conversationListAbort;
+  Future<void>? _refreshTask;
+  Future<void>? _readCountTask;
+  final _sessionRequestAborts = <Completer<void>, String?>{};
+  int get sessionVersion => _sessionVersion;
+  String get scope => '$serverUrl|$ownerId';
+  String get inboxKey => 'inbox:${selectedAccountId ?? "all"}:$folder';
+  bool isTrashMessage(MailSummary summary) =>
+      summary.inTrash &&
+      selectedAccountId == summary.accountId &&
+      folders.any((item) => item['path'] == folder && item['inTrash'] == true);
+  String get title => selectedAccountId == null
+      ? '统一收件箱'
+      : folder == 'INBOX'
+      ? '收件箱'
+      : folder;
+  List<MailSummary> get visibleMessages {
+    final q = filter.trim().toLowerCase();
+    final entries = messages;
+    if (q.isEmpty) return entries;
+    final filters = _inboxFilters[entries] ??= {};
+    final cached = filters.remove(q);
+    if (cached != null) {
+      filters[q] = cached;
+      return cached;
+    }
+    var candidates = entries;
+    for (final previous in filters.entries) {
+      if (q.contains(previous.key) &&
+          previous.value.length <= candidates.length) {
+        candidates = previous.value;
+      }
+    }
+    final matches = List<MailSummary>.unmodifiable(
+      candidates.where((message) {
+        final text = _inboxSearchText[message] ??= [
+          message.subject,
+          message.from.name,
+          message.from.email,
+          message.accountName,
+          for (final person in message.to) ...[person.name, person.email],
+          for (final person in message.cc) ...[person.name, person.email],
+        ].join(' ').toLowerCase();
+        return text.contains(q);
+      }),
+    );
+    filters[q] = matches;
+    // Keep recent queries for backspacing without retaining every keystroke.
+    if (filters.length > 3) filters.remove(filters.keys.first);
+    return matches;
+  }
+
+  MailAccount? account(String id) =>
+      accounts.where((a) => a.id == id).firstOrNull;
+
+  ChatConversation? conversation(String id) {
+    final entries = conversations;
+    final byId = _conversationIndex[entries] ??= {
+      for (final entry in entries.reversed) entry.id: entry,
+    };
+    return byId[id];
+  }
+
+  MailMediaSession mediaSession(MailDetail mail, {MailDetail? previousMail}) {
+    final version = _sessionVersion;
+    final saved = _mediaSessions[mail];
+    if (saved != null && saved.version == version) return saved.session;
+    final previous = previousMail == null ? null : _mediaSessions[previousMail];
+    final previousSession = previous != null && previous.version == version
+        ? previous.session
+        : null;
+    if (previousSession != null && previousSession.matchesMedia(mail)) {
+      _mediaSessions[mail] = previous;
+      return previousSession;
+    }
+    final client = api;
+    void checkSession() {
+      if (!authenticated || version != _sessionVersion) {
+        throw const ApiFailure('登录状态已改变');
+      }
+    }
+
+    final session = MailMediaSession.withAttachmentRequests(mail, (file) {
+      final messageId = file.downloadMessageId ?? mail.summary.id;
+      final key = (
+        version: version,
+        accountId: mail.summary.accountId,
+        messageId: messageId,
+        part: file.part,
+      );
+      final existing = _attachmentRequests[key];
+      if (existing != null && !existing.cancelled) return existing;
+      late final MailAttachmentRequest request;
+      request = MailAttachmentRequest(
+        (abort) =>
+            Future.sync(() {
+              checkSession();
+              return client.attachment(
+                messageId,
+                file.part,
+                abortTrigger: abort,
+                rejectFileSize: (size) => request.rejectPreviewSize(size),
+              );
+            }).whenComplete(() {
+              if (identical(_attachmentRequests[key], request)) {
+                _attachmentRequests.remove(key);
+              }
+              checkSession();
+            }),
+      );
+      _attachmentRequests[key] = request;
+      return request;
+    });
+    if (previousSession != null) {
+      session.reusePreviewsFrom(previousSession);
+    }
+    _mediaSessions[mail] = (version: version, session: session);
+    return session;
+  }
+
+  Future<void> start() async {
+    try {
+      serverUrl = await storage.preference('serverUrl') ?? defaultServerUrl();
+      api = _apiFactory(serverUrl);
+      final session = await Future.wait([
+        storage.token(serverUrl),
+        storage.preference('owner:$serverUrl'),
+      ]);
+      api.token = session[0];
+      final savedOwner = session[1];
+      if (api.token != null && savedOwner != null) {
+        final saved = jsonDecode(savedOwner) as Json;
+        if ((saved['expiresAt'] as int) >
+            DateTime.now().millisecondsSinceEpoch) {
+          username = saved['username'];
+          ownerId = saved['id'];
+          authenticated = true;
+        } else {
+          await storage.setToken(serverUrl, null);
+          api.token = null;
+        }
+      }
+      if (authenticated) {
+        final version = _sessionVersion;
+        final cache = _readAccountCache();
+        final verification = api.request('GET', '/auth/me');
+        final accountAbort = Completer<void>();
+        final accountRequest = _requestAccounts(
+          api,
+          abortTrigger: accountAbort.future,
+        )..ignore();
+        try {
+          final Json owner;
+          try {
+            owner = await verification as Json;
+          } catch (error) {
+            // The cached view is still useful when the server is unreachable.
+            if (error is! ApiFailure || error.status != 401) await cache;
+            rethrow;
+          }
+          if (!authenticated || version != _sessionVersion) return;
+          if (owner['id'] != ownerId) {
+            throw const ApiFailure('登录状态已改变', 401);
+          }
+          initialized = true;
+          await _startRefresh(
+            sync: true,
+            startup: (
+              accounts: accountRequest,
+              cache: _publishAccountCache(cache),
+            ),
+          );
+        } finally {
+          accountAbort.complete();
+        }
+      } else {
+        initialized = await _serverInitialized(api);
+      }
+    } catch (e) {
+      error = e.toString();
+      offline = true;
+      if (e is ApiFailure && e.status == 401) {
+        final savedSession = authenticated;
+        await logout(remote: false);
+        if (savedSession) {
+          try {
+            initialized = await _serverInitialized(api);
+          } catch (_) {
+            // Keep the original session error if the setup status is unavailable.
+          }
+        }
+      }
+    } finally {
+      starting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> _serverInitialized(ApiClient client) async {
+    if (_verifiedLoginServer == client.baseUrl) _verifiedLoginServer = null;
+    final status = await client.request('GET', '/system/status') as Json;
+    final ready = status['initialized'] as bool;
+    if (ready) _verifiedLoginServer = client.baseUrl;
+    return ready;
+  }
+
+  bool canReuseLoginServer(String value) {
+    final normalized = normalizeServerUrl(value);
+    return initialized &&
+        !offline &&
+        api.baseUrl == normalized &&
+        _verifiedLoginServer == normalized;
+  }
+
+  Future<void> connect(String value) async {
+    final normalized = normalizeServerUrl(value);
+    final next = _apiFactory(normalized);
+    final bool initializedOnServer;
+    try {
+      initializedOnServer = await _serverInitialized(next);
+    } catch (_) {
+      next.close();
+      rethrow;
+    }
+    _invalidateSessionReads();
+    _refreshTask = null;
+    _readCountTask = null;
+    _generation++;
+    syncingChats = false;
+    _syncWatched = false;
+    api.close();
+    api = next;
+    serverUrl = normalized;
+    initialized = initializedOnServer;
+    await storage.setPreference('serverUrl', serverUrl);
+    error = null;
+    offline = false;
+    notifyListeners();
+  }
+
+  Future<void> authenticate(
+    String name,
+    String password, {
+    String? setupToken,
+  }) async {
+    final data = await api.request(
+      'POST',
+      initialized ? '/auth/login' : '/auth/setup',
+      body: {
+        'username': name.trim(),
+        'password': password,
+        if (!initialized) 'setupToken': setupToken ?? '',
+      },
+    ) as Json;
+    final owner = data['owner'] as Json;
+    _invalidateSessionReads();
+    _readCountTask = null;
+    syncingChats = false;
+    _syncWatched = false;
+    api.token = data['token'];
+    username = owner['username'];
+    ownerId = owner['id'];
+    await storage.setToken(serverUrl, api.token);
+    await storage.setPreference(
+      'owner:$serverUrl',
+      jsonEncode({...owner, 'expiresAt': data['expiresAt']}),
+    );
+    authenticated = true;
+    initialized = true;
+    error = null;
+    offline = false;
+    final cache = _publishAccountCache(_readAccountCache(), allowEmpty: true);
+    await _startRefresh(
+      sync: true,
+      startup: (accounts: _requestAccounts(api), cache: cache),
+    );
+  }
+
+  Future<void> _publishAccountCache(
+    Future<void> cache, {
+    bool allowEmpty = false,
+  }) async {
+    final version = _sessionVersion;
+    await cache;
+    if (authenticated &&
+        version == _sessionVersion &&
+        (allowEmpty || accounts.isNotEmpty)) {
+      starting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _readAccountCache() async {
+    final version = _sessionVersion;
+    final initialAccounts = accounts, initialConversations = conversations;
+    final entries = await storage
+        .cachedEntries(scope, ['accounts', conversationCacheKey])
+        .catchError((Object _) => <String, dynamic>{});
+    if (version != _sessionVersion) return;
+    List<T>? decode<T>(Object? data, T Function(Json) fromJson) {
+      if (data is! List) return null;
+      try {
+        return List<T>.unmodifiable(data.map((item) => fromJson(item as Json)));
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // A live response may have arrived while the cache was being read.
+    final useCachedAccounts = identical(accounts, initialAccounts);
+    if (useCachedAccounts) {
+      final saved = decode(entries['accounts'], MailAccount.fromJson);
+      accounts = saved ?? [];
+      if (saved != null) {
+        _accountSnapshots[accounts] = (
+          version: version,
+          payload: null,
+          etag: null,
+        );
+      }
+      messages = [];
+    }
+    if (!identical(conversations, initialConversations)) return;
+    final cached = entries[conversationCacheKey];
+    final cachedItems = cached is Map ? cached['items'] : cached;
+    final chats = decode(cachedItems, ChatConversation.fromJson);
+    if (!useCachedAccounts && chats != null) {
+      final ids = accounts.map((account) => account.id).toSet();
+      final active = chats
+          .where((chat) => chat.accountIds.any(ids.contains))
+          .toList();
+      if (active.length != chats.length) {
+        conversations = List.unmodifiable(active);
+        return;
+      }
+    }
+    conversations = chats ?? [];
+    if (chats != null) {
+      final items = (cachedItems as List).cast<Json>();
+      final validator = cached is Map ? cached['etag'] : null;
+      // A 304 can keep the cached list without indexing its rows.
+      late final rows = {
+        for (final (index, chat) in chats.indexed)
+          chat.id: (data: items[index], conversation: chat),
+      };
+      _conversationSnapshots[chats] = (
+        version: version,
+        rows: () => rows,
+        etag: validator is String ? _conversationETag(validator) : null,
+      );
+    }
+  }
+
+  List<MailSummary> _decodeInbox(dynamic value) =>
+      (value as List?)?.map((e) => MailSummary.fromJson(e)).toList() ?? [];
+
+  Future<List<MailSummary>?> _cachedInbox(String scope, String key) async {
+    try {
+      return _decodeInbox(await storage.cached(scope, key));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> refresh({
+    bool sync = true,
+    bool force = false,
+    bool watched = false,
+  }) {
+    if (!authenticated) return Future.value();
+    if (watched) {
+      _syncWatched = true;
+      if (syncingChats) notifyListeners();
+    }
+    if (_refreshTask != null) {
+      if (!force) return _refreshTask!;
+      final version = _sessionVersion;
+      return _refreshTask!.then((_) {
+        if (authenticated && version == _sessionVersion) {
+          return refresh(sync: sync);
+        }
+      });
+    }
+    return _startRefresh(sync: sync);
+  }
+
+  Future<void> _startRefresh({required bool sync, _StartupRefresh? startup}) {
+    late final Future<void> task;
+    task = _refresh(sync: sync, startup: startup).whenComplete(() {
+      if (identical(_refreshTask, task)) _refreshTask = null;
+      // A requested refresh that never reached a sync must not mark the next one.
+      if (!syncingChats) _syncWatched = false;
+    });
+    _refreshTask = task;
+    return task;
+  }
+
+  Future<_AccountRead> _requestAccounts(
+    ApiClient client, {
+    String? ifNoneMatch,
+    Future<void>? abortTrigger,
+  }) async {
+    String? etag;
+    final result = await _sessionRequest(
+      (abort) => client.request(
+        'GET',
+        '/accounts',
+        ifNoneMatch: ifNoneMatch,
+        abortTrigger: abort,
+        onETag: (value) {
+          if (value?.startsWith('W/"mailisle-accounts-') == true) etag = value;
+        },
+      ),
+      abortTrigger: abortTrigger,
+    );
+    return (result: result, etag: etag);
+  }
+
+  Future<void> _refresh({required bool sync, _StartupRefresh? startup}) async {
+    final version = _sessionVersion, currentScope = scope;
+    final accountRevision = _accountMutationRevision;
+    final client = api;
+    bool current() => authenticated && version == _sessionVersion;
+    try {
+      final known = _accountSnapshots[accounts];
+      final request =
+          startup?.accounts ??
+          _requestAccounts(
+            client,
+            ifNoneMatch: known?.version == version ? known?.etag : null,
+          );
+      final (:result, :etag) = await request;
+      if (!current() || accountRevision != _accountMutationRevision) return;
+      final data = identical(result, ApiClient.notModified)
+          ? null
+          : result as List;
+      final snapshot = data == null
+          ? null
+          : (version: version, payload: jsonEncode(data), etag: etag);
+      final previous = _accountSnapshots[accounts];
+      final sameResponse =
+          snapshot == null ||
+          (previous?.version == version &&
+              previous?.payload == snapshot.payload);
+      final fetched = sameResponse
+          ? accounts
+          : List<MailAccount>.unmodifiable(
+              data!.map((e) => MailAccount.fromJson(e)),
+            );
+      final cacheData = sameResponse
+          ? null
+          : fetched.map((a) => a.toJson()).toList();
+      // The disk cache contains client fields only, unlike the full API response.
+      final unchanged =
+          sameResponse ||
+          (previous?.version == version &&
+              previous?.payload == null &&
+              jsonEncode(cacheData) ==
+                  jsonEncode(accounts.map((a) => a.toJson()).toList()));
+      final next = unchanged ? accounts : fetched;
+      final accountIds = next.map((a) => a.id).toSet();
+      final removed = accounts
+          .where((a) => !accountIds.contains(a.id))
+          .map((a) => a.id)
+          .toList();
+      final cleanup = removed.isEmpty
+          ? null
+          : Future.wait([
+              for (final id in removed)
+                _clearAccountCache(currentScope, id, version),
+            ]);
+      if (removed.isNotEmpty) _conversationPreviews.clear();
+      accounts = next;
+      for (final id in removed) {
+        _cancelAccountRequests(id);
+      }
+      if (unchanged && snapshot != null) _accountSnapshots[next] = snapshot;
+      _messagePreviews.removeWhere((key, _) => !accountIds.contains(key.$1));
+      _conversationBodyPreviews.removeWhere(
+        (entry, _) => !accountIds.contains(entry.summary.accountId),
+      );
+      bool activeMessage(MailSummary mail) =>
+          accountIds.contains(mail.accountId);
+      bool activeConversation(ChatConversation chat) =>
+          chat.accountIds.any(accountIds.contains);
+      if (!messages.every(activeMessage)) {
+        messages = messages.where(activeMessage).toList();
+      }
+      if (!conversations.every(activeConversation)) {
+        conversations = conversations.where(activeConversation).toList();
+      }
+      final selectedId = selectedAccountId;
+      if (selectedId != null && !accountIds.contains(selectedId)) {
+        _cancelAccountRequests(selectedId);
+      }
+      starting = false;
+      notifyListeners();
+      if (cleanup != null) await cleanup;
+      if (!current()) return;
+      await Future.wait([
+        loadConversations(sync: sync),
+        if (!unchanged)
+          storage.cache(currentScope, 'accounts', cacheData!).then((_) {
+            _accountSnapshots[next] = snapshot;
+          }),
+      ]);
+    } catch (e) {
+      if (current() &&
+          startup != null &&
+          starting &&
+          (e is! ApiFailure || e.status != 401)) {
+        await startup.cache;
+      }
+      if (current()) await reportFailure(e);
+    }
+    if (current()) notifyListeners();
+  }
+
+  Future<void> loadProviderPresets() async {
+    final version = _sessionVersion;
+    if (!authenticated ||
+        _loadingPresetsVersion == version ||
+        _presetsVersion == version) {
+      return;
+    }
+    _loadingPresetsVersion = version;
+    try {
+      final data = await api.request('GET', '/providers') as List;
+      if (!authenticated || version != _sessionVersion) return;
+      providers = data.map((e) => ProviderPreset.fromJson(e)).toList();
+      _presetsVersion = version;
+      notifyListeners();
+    } catch (_) {
+      // These presets only assist account setup. Keep the last usable list.
+    } finally {
+      if (_loadingPresetsVersion == version) _loadingPresetsVersion = null;
+    }
+  }
+
+  Future<void> selectMailbox(
+    String? id, [
+    String selectedFolder = 'INBOX',
+  ]) async {
+    if (!authenticated) return;
+    final version = _sessionVersion, selection = ++_mailboxSelection;
+    final previousKey = inboxKey;
+    final changingAccount = selectedAccountId != id;
+    final target = id == null ? null : account(id);
+    final knownFolders = target == null ? null : _folderSnapshots[target];
+    bool current() =>
+        authenticated &&
+        version == _sessionVersion &&
+        selection == _mailboxSelection &&
+        selectedAccountId == id;
+    if (changingAccount) {
+      _cancelFolderRequest();
+      folders = knownFolders?.version == version ? knownFolders!.folders : [];
+    }
+    selectedAccountId = id;
+    folder = selectedFolder;
+    filter = '';
+    final nextKey = inboxKey;
+    if (nextKey != previousKey) {
+      cancelMessageLoad();
+      selectedMessageId = null;
+      final saved = _recentInboxes.remove(nextKey);
+      final displayed = _inboxSnapshots[messages];
+      if (displayed?.version == version && displayed?.key == previousKey) {
+        _recentInboxes.remove(previousKey);
+        _recentInboxes[previousKey] = messages;
+        if (_recentInboxes.length > 2) {
+          _recentInboxes.remove(_recentInboxes.keys.first);
+        }
+      }
+      final snapshot = saved == null ? null : _inboxSnapshots[saved];
+      messages =
+          saved != null &&
+              snapshot?.version == version &&
+              snapshot?.key == nextKey &&
+              saved.every((mail) => account(mail.accountId) != null)
+          ? saved
+          : [];
+    }
+    final inbox = loadInbox(showCached: true);
+    Object? folderFailure;
+    try {
+      if (!current() || id == null) return;
+      final reselectingInbox =
+          selectedFolder == 'INBOX' && nextKey == previousKey;
+      if (!reselectingInbox &&
+          knownFolders != null &&
+          knownFolders.version == version &&
+          _folderLoad == null &&
+          (!changingAccount ||
+              knownFolders.age.elapsed < const Duration(seconds: 30))) {
+        return;
+      }
+      final result = await _loadFolders(id);
+      if (!current()) return;
+      folders = result;
+      if (target != null) {
+        _folderSnapshots[target] = (
+          version: version,
+          folders: result,
+          age: Stopwatch()..start(),
+        );
+      }
+      notifyListeners();
+    } catch (e) {
+      folderFailure = e;
+    } finally {
+      await inbox;
+    }
+    if (folderFailure != null && current()) await reportFailure(folderFailure);
+  }
+
+  void closeMailView() {
+    _generation++;
+    _mailboxSelection++;
+    _cancelMailboxRequests(clearPreviews: false);
+    for (final preview in _messagePreviews.values) {
+      _mediaSessions[preview.detail] = null;
+    }
+    // The closing view can keep its last frame during the exit transition.
+    refreshing = false;
+  }
+
+  Future<List<Json>> _loadFolders(String id) {
+    final pending = _folderLoad;
+    if (pending != null) return pending.future;
+    final abort = Completer<void>();
+    final future = api
+        .request('GET', '/accounts/$id/folders', abortTrigger: abort.future)
+        .then((data) => (data as List).cast<Json>())
+        .whenComplete(() {
+          if (identical(_folderLoad?.abort, abort)) _folderLoad = null;
+        });
+    _folderLoad = (abort: abort, future: future);
+    return future;
+  }
+
+  void _cancelFolderRequest() {
+    final pending = _folderLoad;
+    _folderLoad = null;
+    pending?.abort.complete();
+  }
+
+  void _cancelMailboxRequests({bool clearPreviews = true}) {
+    _cancelInboxRequest();
+    _cancelFolderRequest();
+    cancelMessageLoad();
+    if (clearPreviews) {
+      _recentInboxes.clear();
+      _messagePreviews.clear();
+    }
+  }
+
+  void _invalidateSessionReads() {
+    _sessionVersion++;
+    _openingConversationReads.clear();
+    _visibleConversations = null;
+    _legacyReadCheck = null;
+    for (final abort in _sessionRequestAborts.keys) {
+      abort.complete();
+    }
+    _sessionRequestAborts.clear();
+    _cancelMailboxRequests();
+    _cancelAttachmentRequests();
+    _conversationPreviews.clear();
+    _conversationStarUpdate = null;
+    _pendingConversationMailActions.clear();
+    _conversationBodyPreviews.clear();
+    for (final request in _conversationLoads.values) {
+      if (!request.abort.isCompleted) request.abort.complete();
+    }
+    _conversationLoads.clear();
+    _queuedConversationReads.clear();
+    _bodyQueues.clear();
+  }
+
+  void _cancelAccountRequests(String id) {
+    if (_inboxLoad != null &&
+        (selectedAccountId == null || selectedAccountId == id)) {
+      // An in-flight unified inbox can still include the removed mailbox.
+      _generation++;
+      _cancelInboxRequest();
+      refreshing = false;
+    }
+    if (selectedAccountId == id) {
+      _cancelFolderRequest();
+      cancelMessageLoad();
+      selectedMessageId = null;
+      selectedAccountId = null;
+      folder = 'INBOX';
+      folders = [];
+    }
+    _recentInboxes.removeWhere(
+      (key, rows) =>
+          key.startsWith('inbox:$id:') ||
+          rows.any((mail) => mail.accountId == id),
+    );
+    _sessionRequestAborts.removeWhere((abort, accountId) {
+      if (accountId != id) return false;
+      abort.complete();
+      return true;
+    });
+    _cancelAttachmentRequests(accountId: id);
+    for (final request in _conversationLoads.values) {
+      if (!request.abort.isCompleted &&
+          request.readers.first.entry.summary.accountId == id) {
+        request.abort.complete();
+      }
+    }
+  }
+
+  Future<T> _sessionRequest<T>(
+    Future<T> Function(Future<void>) send, {
+    Future<void>? abortTrigger,
+    String? accountId,
+  }) async {
+    final abort = Completer<void>();
+    _sessionRequestAborts[abort] = accountId;
+    try {
+      return await send(
+        abortTrigger == null
+            ? abort.future
+            : Future.any<void>([abort.future, abortTrigger]),
+      );
+    } finally {
+      _sessionRequestAborts.remove(abort);
+    }
+  }
+
+  /// Long-polls the server's change feed. Returns once mail or accounts
+  /// change after [after] (or after the server's wait ends) with the current
+  /// revision and whether every mailbox has server-side monitoring.
+  /// Returns null when signed out or the server has no change feed.
+  Future<({int revision, bool live, bool fastPolling})?> waitForChanges(
+    int? after, {
+    Future<void>? abortTrigger,
+  }) async {
+    if (!authenticated) return null;
+    final client = api;
+    try {
+      final data = await _sessionRequest(
+        (abort) => client.request(
+          'GET',
+          '/conversations/changes',
+          query: {if (after != null) 'after': '$after'},
+          timeout: const Duration(seconds: 40),
+          abortTrigger: abort,
+        ),
+        abortTrigger: abortTrigger,
+      ) as Json;
+      return (
+        revision: (data['revision'] as num).toInt(),
+        live: data['live'] == true,
+        fastPolling: data['fastPolling'] == true,
+      );
+    } on ApiFailure catch (error) {
+      // An older server without the feed keeps periodic sync only.
+      if (error.status == 404 || error.status == 501) return null;
+      rethrow;
+    }
+  }
+
+  void _cancelAttachmentRequests({String? accountId}) {
+    final reason = accountId == null
+        ? const ApiFailure('登录状态已改变')
+        : const ApiFailure('此邮箱连接已移除');
+    _attachmentRequests.removeWhere((key, request) {
+      if (accountId != null && key.accountId != accountId) return false;
+      request.cancel(reason: reason);
+      return true;
+    });
+  }
+
+  void _cancelInboxRequest() {
+    final pending = _inboxLoad;
+    _inboxLoad = null;
+    pending?.abort.complete();
+  }
+
+  Future<void> loadInbox({bool showCached = false}) {
+    final key = inboxKey;
+    final known = _inboxSnapshots[messages];
+    final needsPreview =
+        showCached && (known?.version != _sessionVersion || known?.key != key);
+    final pending = _inboxLoad;
+    if (refreshing &&
+        pending != null &&
+        pending.key == key &&
+        (!needsPreview || pending.showCached)) {
+      return pending.future;
+    }
+    _cancelInboxRequest();
+    final abort = Completer<void>(), result = Completer<void>();
+    final readUpdates = <(String, String), bool>{};
+    _inboxLoad = (
+      key: key,
+      showCached: needsPreview,
+      abort: abort,
+      future: result.future,
+      readUpdates: readUpdates,
+    );
+    result.complete(
+      _loadInbox(
+        showCached: needsPreview,
+        abort: abort,
+        readUpdates: readUpdates,
+      ).whenComplete(() {
+        if (identical(_inboxLoad?.abort, abort)) _inboxLoad = null;
+      }),
+    );
+    return result.future;
+  }
+
+  Future<void> _loadInbox({
+    required bool showCached,
+    required Completer<void> abort,
+    required Map<(String, String), bool> readUpdates,
+  }) async {
+    const limit = 50;
+    final generation = ++_generation, version = _sessionVersion;
+    final key = inboxKey, currentScope = scope;
+    final accountId = selectedAccountId, currentFolder = folder, client = api;
+    bool current() =>
+        authenticated &&
+        generation == _generation &&
+        version == _sessionVersion &&
+        inboxKey == key;
+    List<MailSummary> applyReadUpdates(List<MailSummary> list) {
+      if (readUpdates.isEmpty) return list;
+      List<MailSummary>? updated;
+      for (final (index, mail) in list.indexed) {
+        final unread = readUpdates[(mail.accountId, mail.id)];
+        if (unread != null && unread != mail.unread) {
+          (updated ??= List.of(list))[index] = mail.withUnread(unread);
+        }
+      }
+      return updated ?? list;
+    }
+
+    refreshing = true;
+    error = null;
+    mailboxWarnings = [];
+    notifyListeners();
+    var publishedFresh = false;
+    final known = _inboxSnapshots[messages];
+    final hasSavedList = known?.version == version && known?.key == key;
+    final preview = showCached && !hasSavedList
+        ? _cachedInbox(currentScope, key).then((saved) {
+            if (current() &&
+                !publishedFresh &&
+                saved != null &&
+                saved.isNotEmpty) {
+              messages = applyReadUpdates(saved);
+              notifyListeners();
+            }
+            return saved;
+          })
+        : null;
+    try {
+      String? etag;
+      final result = await client.request(
+        'GET',
+        '/messages',
+        query: {
+          'accountId': ?accountId,
+          'folder': currentFolder,
+          'limit': '$limit',
+        },
+        abortTrigger: abort.future,
+        ifNoneMatch: hasSavedList ? known?.etag : null,
+        onETag: (value) {
+          if (value?.startsWith('W/"mailisle-inbox-') == true) etag = value;
+        },
+      );
+      if (!current()) return;
+      if (identical(result, ApiClient.notModified)) {
+        offline = false;
+        return;
+      }
+      final data = result as Json;
+      final rawMessages = data['messages'] as List;
+      final failures = (data['failures'] as List).cast<Json>();
+      publishedFresh = true;
+      mailboxWarnings = failures
+          .map((e) => '${e["accountName"]}：${e["message"]}')
+          .toList();
+      offline = false;
+      final previous = _inboxSnapshots[messages];
+      final previousRows = previous?.version == version && previous?.key == key
+          ? previous?.rows
+          : null;
+      final rows = <(String, String), _InboxRow>{};
+      final fresh = <MailSummary>[];
+      for (final row in rawMessages.cast<Json>()) {
+        final id = (row['accountId'] as String, row['id'] as String);
+        final saved = previousRows?[id];
+        final entry = saved != null && _sameJson(saved.data, row)
+            ? saved
+            : (data: row, summary: MailSummary.fromJson(row));
+        rows[id] = entry;
+        fresh.add(entry.summary);
+      }
+      var next = fresh.length <= limit ? fresh : fresh.take(limit).toList();
+      final snapshot = (
+        version: version,
+        key: key,
+        rows: rows,
+        // Always check whether the unavailable mailboxes have recovered.
+        etag: failures.isEmpty ? etag : null,
+      );
+      if (failures.isNotEmpty) {
+        final failedIds = failures.map((e) => e['accountId']).toSet();
+        final freshIds = fresh.map((m) => (m.accountId, m.id)).toSet();
+        List<MailSummary> merge(List<MailSummary> fallback) {
+          final combined = [
+            ...fresh,
+            for (final mail in fallback)
+              if (failedIds.contains(mail.accountId) &&
+                  account(mail.accountId) != null &&
+                  !freshIds.contains((mail.accountId, mail.id)))
+                mail,
+          ]..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
+          return combined.take(limit).toList();
+        }
+
+        next = merge(messages);
+        // A validated list already has the fallback rows for this inbox.
+        if (!hasSavedList) {
+          final pendingCache = preview ?? _cachedInbox(currentScope, key);
+          messages = applyReadUpdates(next);
+          // Keep the usable mail and refresh button available during cache fallback.
+          if (messages.isNotEmpty) refreshing = false;
+          notifyListeners();
+          final cached = await pendingCache;
+          if (!current()) return;
+          if (cached == null) {
+            // Keep the provisional list and avoid overwriting unreadable rows.
+            mailboxWarnings = [...mailboxWarnings, '本机缓存暂不可读'];
+            refreshing = false;
+            notifyListeners();
+            return;
+          }
+          next = merge(cached);
+        }
+      }
+      final published = applyReadUpdates(next);
+      if (hasSavedList &&
+          previousRows != null &&
+          listEquals(messages, published)) {
+        _inboxSnapshots[messages] = snapshot;
+        return;
+      }
+      messages = published;
+      refreshing = false;
+      _inboxSnapshots[published] = identical(next, published)
+          ? snapshot
+          : (version: version, key: key, rows: null, etag: null);
+      try {
+        final saving = storage.cache(
+          currentScope,
+          key,
+          published.map((m) => m.toJson()).toList(),
+        );
+        notifyListeners();
+        await saving;
+      } catch (_) {
+        _inboxSnapshots[published] = null;
+        rethrow;
+      }
+    } catch (e) {
+      if (current()) {
+        await reportFailure(e);
+        await preview;
+      }
+    } finally {
+      if (generation == _generation &&
+          version == _sessionVersion &&
+          refreshing) {
+        refreshing = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void cancelMessageLoad([Future<MailDetail>? future]) {
+    final request = _messageLoad;
+    if (request == null ||
+        (future != null && !identical(request.future, future))) {
+      return;
+    }
+    _messageLoad = null;
+    request.abort.complete();
+  }
+
+  Future<MailDetail> openMessage(MailSummary summary) {
+    final pending = _messageLoad;
+    if (pending != null && pending.id == summary.id) return pending.future;
+    cancelMessageLoad();
+    final abort = Completer<void>();
+    final future = _loadMessage(summary, _sessionVersion, abort).whenComplete(
+      () {
+        if (identical(_messageLoad?.abort, abort)) _messageLoad = null;
+      },
+    );
+    // Navigation can close before the reader subscribes to this future.
+    future.ignore();
+    _messageLoad = (id: summary.id, abort: abort, future: future);
+    if (selectedMessageId != summary.id) {
+      selectedMessageId = summary.id;
+      notifyListeners();
+    }
+    return future;
+  }
+
+  MailDetail? messagePreview(MailSummary summary) =>
+      authenticated && account(summary.accountId) != null
+      ? _messagePreviews[(summary.accountId, summary.id)]?.detail
+      : null;
+
+  Future<MailDetail> _loadMessage(
+    MailSummary summary,
+    int version,
+    Completer<void> abort,
+  ) async {
+    final key = (summary.accountId, summary.id);
+    final cached = _messagePreviews.remove(key);
+    // The reader already uses this preview even if revalidation fails.
+    if (cached != null) _messagePreviews[key] = cached;
+    bool current() =>
+        !abort.isCompleted && authenticated && version == _sessionVersion;
+    final MailDetail detail;
+    var etag = cached?.etag;
+    try {
+      final result = await api.request(
+        'GET',
+        '/messages/${Uri.encodeComponent(summary.id)}',
+        abortTrigger: abort.future,
+        ifNoneMatch: etag,
+        onETag: (value) => etag =
+            value?.startsWith('W/"mailisle-message-') == true ? value : null,
+      );
+      detail = identical(result, ApiClient.notModified)
+          ? cached!.detail
+          : MailDetail.fromJson(result);
+    } on ApiFailure catch (error) {
+      if (current() && const [404, 409, 410].contains(error.status)) {
+        _messagePreviews.remove(key);
+      }
+      rethrow;
+    }
+    if (!current()) return detail;
+    if (account(summary.accountId) != null) {
+      final previous = cached?.detail;
+      if (previous != null &&
+          !identical(previous, detail) &&
+          _mediaSessions[previous] != null) {
+        mediaSession(detail, previousMail: previous);
+      }
+      _messagePreviews[key] = (detail: detail, etag: etag);
+      if (_messagePreviews.length > 4) {
+        _messagePreviews.remove(_messagePreviews.keys.first);
+      }
+    }
+    if (summary.unread) {
+      unawaited(
+        _setMessageSeen(
+          summary,
+          true,
+          confirmedByDetail: !detail.summary.unread,
+        ).catchError((Object e) {
+          if (version != _sessionVersion || selectedMessageId != summary.id) {
+            return;
+          }
+          error = '邮件已加载，但已读状态未同步：$e';
+          notifyListeners();
+        }),
+      );
+    }
+    return detail;
+  }
+
+  Future<void> markSeen(MailSummary summary, bool seen) =>
+      _setMessageSeen(summary, seen);
+
+  Future<void> permanentlyDelete(MailSummary summary) async {
+    if (!authenticated || !isTrashMessage(summary)) {
+      throw const ApiFailure('请从原邮箱的垃圾箱打开这封邮件');
+    }
+    final key = inboxKey, version = _sessionVersion, currentScope = scope;
+    final result = await api.request(
+      'DELETE',
+      '/messages/${Uri.encodeComponent(summary.id)}',
+    );
+    if (result != true) {
+      throw const ApiFailure('永久删除结果待确认，请刷新并检查原邮箱');
+    }
+    if (version != _sessionVersion || account(summary.accountId) == null) {
+      return;
+    }
+
+    List<MailSummary> withoutMessage(List<MailSummary> items) => items
+        .where(
+          (item) =>
+              item.accountId != summary.accountId || item.id != summary.id,
+        )
+        .toList();
+
+    _messagePreviews.remove((summary.accountId, summary.id));
+    if (selectedMessageId == summary.id) {
+      cancelMessageLoad();
+      selectedMessageId = null;
+    }
+    final cached = <String, List<MailSummary>>{};
+    void discardValidator(String key, List<MailSummary> items) {
+      _inboxSnapshots[items] = (
+        version: version,
+        key: key,
+        rows: null,
+        etag: null,
+      );
+    }
+
+    _recentInboxes.updateAll((key, items) {
+      final next = withoutMessage(items);
+      if (next.length == items.length) return items;
+      discardValidator(key, next);
+      return cached[key] = next;
+    });
+    final displayedKey = inboxKey;
+    final next = withoutMessage(messages);
+    final reload = displayedKey == key || next.length != messages.length;
+    if (reload) {
+      // A refresh started before deletion can still contain the old row.
+      _generation++;
+      _cancelInboxRequest();
+      refreshing = false;
+      messages = cached[displayedKey] = next;
+      discardValidator(displayedKey, next);
+    }
+    final writes = [
+      for (final entry in cached.entries)
+        storage.cache(
+          currentScope,
+          entry.key,
+          entry.value.map((item) => item.toJson()).toList(),
+        ),
+      if (!cached.containsKey(key) && !_recentInboxes.containsKey(key))
+        storage.cache(currentScope, key, null),
+    ];
+    notifyListeners();
+    if (reload) unawaited(loadInbox());
+    try {
+      await Future.wait(writes);
+    } catch (_) {
+      // The provider confirmed deletion even if writing the local preview fails.
+    }
+  }
+
+  Future<void> _setMessageSeen(
+    MailSummary summary,
+    bool seen, {
+    bool confirmedByDetail = false,
+  }) async {
+    final client = api, version = _sessionVersion;
+    final taskKey = (version, summary.id);
+    final currentScope = scope;
+    final previous = _seenTasks[taskKey];
+    // A pending mutation may be newer than the status returned with the body.
+    if (confirmedByDetail && previous != null) return;
+    final task = () async {
+      // An explicit "mark unread" must follow an in-flight automatic read.
+      try {
+        await previous;
+      } catch (_) {}
+      if (!authenticated || version != _sessionVersion) return;
+      if (!confirmedByDetail) {
+        await client.request(
+          'PATCH',
+          '/messages/${Uri.encodeComponent(summary.id)}/seen',
+          body: {'seen': seen},
+        );
+      }
+      if (!authenticated || version != _sessionVersion) return;
+      List<MailSummary> update(String key, List<MailSummary> list) {
+        final index = list.indexWhere(
+          (mail) =>
+              mail.accountId == summary.accountId &&
+              mail.id == summary.id &&
+              mail.unread == seen,
+        );
+        if (index < 0) return list;
+        final next = List.of(list);
+        next[index] = next[index].withUnread(!seen);
+        final snapshot = _inboxSnapshots[list];
+        if (snapshot?.version == version && snapshot?.key == key) {
+          // Keep the preview, but discard the validator for its old flags.
+          _inboxSnapshots[next] = (
+            version: version,
+            key: key,
+            rows: null,
+            etag: null,
+          );
+        }
+        return next;
+      }
+
+      _recentInboxes.updateAll(update);
+      final key = inboxKey;
+      final loading = _inboxLoad;
+      if (loading != null && loading.key == key) {
+        // This refresh may still have the flags from before the confirmation.
+        loading.readUpdates[(summary.accountId, summary.id)] = !seen;
+      }
+      final displayed = messages;
+      final next = update(key, displayed);
+      if (identical(next, displayed)) return;
+      final pending = _inboxSnapshots[next];
+      messages = next;
+      final saving = storage.cache(
+        currentScope,
+        key,
+        messages.map((m) => m.toJson()).toList(),
+      );
+      notifyListeners();
+      await saving;
+      final rows = _inboxSnapshots[displayed]?.rows;
+      if (rows == null ||
+          pending == null ||
+          !identical(_inboxSnapshots[next], pending)) {
+        return;
+      }
+      final id = (summary.accountId, summary.id);
+      final saved = rows[id];
+      // Reuse the persisted rows without sending the pre-mutation validator.
+      _inboxSnapshots[next] = (
+        version: version,
+        key: key,
+        rows: saved == null
+            ? rows
+            : {
+                ...rows,
+                id: (
+                  data: {...saved.data, 'unread': !seen},
+                  summary: next.firstWhere(
+                    (mail) => (mail.accountId, mail.id) == id,
+                  ),
+                ),
+              },
+        etag: null,
+      );
+    }();
+    _seenTasks[taskKey] = task;
+    try {
+      await task;
+    } finally {
+      if (identical(_seenTasks[taskKey], task)) _seenTasks.remove(taskKey);
+    }
+  }
+
+  Future<void> saveAccount(Json input, {String? id}) async {
+    final client = api, version = _sessionVersion;
+    final result = await client.request(
+      id == null ? 'POST' : 'PUT',
+      id == null ? '/accounts' : '/accounts/$id',
+      body: input,
+    );
+    if (!authenticated || version != _sessionVersion) return;
+    final saved = MailAccount.fromJson(result as Json);
+    final existing = account(saved.id);
+    _accountMutationRevision++;
+    accounts = List.unmodifiable([
+      for (final item in accounts)
+        if (item.id == saved.id) saved else item,
+      if (existing == null) saved,
+    ]);
+    notifyListeners();
+    // The API has checked and stored the mailbox. Reconcile the list and sync
+    // mail without holding the dialog open for unrelated mailboxes.
+    unawaited(refresh(force: true));
+  }
+
+  Future<void> loadConversations({
+    bool sync = false,
+    bool watched = false,
+  }) async {
+    if (!authenticated) return;
+    if (syncingChats) {
+      if (watched) watchRunningSync();
+      return;
+    }
+    if (watched) _syncWatched = true;
+    final currentScope = scope;
+    final version = _sessionVersion, client = api;
+    final refresh = ++_conversationRefresh;
+    final syncMailboxes = sync && accounts.isNotEmpty;
+    bool current() =>
+        authenticated &&
+        version == _sessionVersion &&
+        refresh == _conversationRefresh;
+    syncingChats = true;
+    var syncCompleted = !syncMailboxes;
+    Future<void>? cacheWrite;
+    notifyListeners();
+    try {
+      if (!current()) return;
+      if (syncMailboxes) {
+        final hasVisibleList = conversations.isNotEmpty;
+        final mailboxCount = accounts.length;
+        final multipleMailboxes = mailboxCount > 1;
+        Completer<void>? previewAbort;
+        Future<void>? latestPreview;
+        void cancelPreview() {
+          final abort = previewAbort;
+          previewAbort = null;
+          abort?.complete();
+        }
+
+        void readPreview() {
+          if (!current() || previewAbort != null) return;
+          final abort = previewAbort = Completer<void>();
+          final future = () async {
+            try {
+              final published = await _readConversationList(
+                client,
+                version,
+                currentScope,
+                abortTrigger: abort.future,
+              );
+              // A joined refresh can finish once the preview is visible.
+              published?.cache.ignore();
+            } finally {
+              if (identical(previewAbort, abort)) previewAbort = null;
+            }
+          }();
+          latestPreview = future;
+          future.ignore();
+        }
+
+        if (!hasVisibleList) readPreview();
+        // An existing list can stay visible while a quick sync completes.
+        Timer? followUpPreview;
+        final preview = hasVisibleList || multipleMailboxes
+            ? Timer(const Duration(seconds: 3), () {
+                final visible = conversations;
+                if (_readCountTask == null) readPreview();
+                if (multipleMailboxes && current()) {
+                  // More mailboxes can finish after a preview already showed new mail.
+                  followUpPreview = Timer(const Duration(seconds: 6), () {
+                    if ((mailboxCount > 2 ||
+                            identical(conversations, visible)) &&
+                        _readCountTask == null) {
+                      readPreview();
+                    }
+                  });
+                }
+              })
+            : null;
+        var report =
+            await _sessionRequest(
+                      (abort) => client.request(
+                        'POST',
+                        '/conversations/sync',
+                        query: {'background': 'true'},
+                        timeout: const Duration(seconds: 180),
+                        abortTrigger: abort,
+                      ),
+                    )
+                    .onError<Object>((error, stack) {
+                      if (!current() ||
+                          (error is ApiFailure && error.status == 401)) {
+                        cancelPreview();
+                      } else if (hasVisibleList && preview?.isActive == true) {
+                        readPreview();
+                      }
+                      Error.throwWithStackTrace(error, stack);
+                    })
+                    .whenComplete(() {
+                      preview?.cancel();
+                      followUpPreview?.cancel();
+                    })
+                as Json;
+        if (report['revision'] is int && report['syncing'] == true) {
+          cancelPreview();
+          report = await _followSync(
+            client,
+            version,
+            currentScope,
+            report,
+            current,
+          );
+        }
+        if (!current()) {
+          cancelPreview();
+          return;
+        }
+        syncCompleted = report['syncing'] != true;
+        if (syncCompleted) {
+          final warnings = [
+            ...(report['failures'] as List),
+            ...(report['warnings'] as List),
+          ].map((e) => '${e['accountName']}：${e['message']}').toList();
+          if (!listEquals(warnings, mailboxWarnings)) {
+            mailboxWarnings = warnings;
+          }
+        } else if (latestPreview case final pending?) {
+          // No sync completed, so the latest preview can serve this refresh.
+          try {
+            await pending;
+            return;
+          } catch (_) {
+            if (!current()) return;
+          }
+        }
+        cancelPreview();
+        final published = await _readConversationList(
+          client,
+          version,
+          currentScope,
+          afterSync: syncCompleted,
+        );
+        cacheWrite = published?.cache;
+      } else {
+        final published = await _readConversationList(
+          client,
+          version,
+          currentScope,
+        );
+        cacheWrite = published?.cache;
+      }
+      if (current() && syncCompleted) {
+        if (sync && !syncMailboxes) mailboxWarnings = [];
+        offline = false;
+        error = null;
+      }
+    } catch (e) {
+      if (current()) await reportFailure(e);
+    } finally {
+      if (version == _sessionVersion && refresh == _conversationRefresh) {
+        syncingChats = false;
+        _syncWatched = false;
+        notifyListeners();
+      }
+    }
+    try {
+      await cacheWrite;
+    } catch (e) {
+      if (current()) await reportFailure(e);
+    }
+  }
+
+  Future<Json> _followSync(
+    ApiClient client,
+    int version,
+    String currentScope,
+    Json report,
+    bool Function() current,
+  ) async {
+    final elapsed = Stopwatch()..start();
+    Object? displayedRevision;
+    while (current() && report['syncing'] == true) {
+      if (report['revision'] != displayedRevision) {
+        final published = await _readConversationList(
+          client,
+          version,
+          currentScope,
+          afterSync: true,
+        );
+        published?.cache.ignore();
+        displayedRevision = report['revision'];
+      }
+      if (!current()) return report;
+      if (elapsed.elapsed > const Duration(minutes: 3)) {
+        throw const ApiFailure('邮箱仍在后台同步，已收到的邮件可以继续查看，请稍后刷新');
+      }
+      await _sessionRequest(
+        (abort) => Future.any<void>([
+          Future<void>.delayed(const Duration(seconds: 2)),
+          abort,
+        ]),
+      );
+      if (!current()) return report;
+      report = await _sessionRequest(
+        (abort) =>
+            client.request('GET', '/conversations/sync', abortTrigger: abort),
+      ) as Json;
+    }
+    return report;
+  }
+
+  Future<_ConversationPublication?> _readConversationList(
+    ApiClient client,
+    int version,
+    String currentScope, {
+    bool afterSync = false,
+    Future<void>? abortTrigger,
+  }) async {
+    final request = ++_conversationListRequest;
+    final pending = _conversationListAbort;
+    final obsolete = _conversationListAbort = Completer<void>();
+    pending?.complete();
+    final known = _conversationSnapshots[conversations];
+    String? etag;
+    Object? result;
+    try {
+      result = await _sessionRequest(
+        (abort) => client.request(
+          'GET',
+          '/conversations',
+          abortTrigger: abort,
+          ifNoneMatch: known?.version == version ? known?.etag : null,
+          onETag: (value) => etag = _conversationETag(value),
+        ),
+        abortTrigger: abortTrigger == null
+            ? obsolete.future
+            : Future.any<void>([obsolete.future, abortTrigger]),
+      );
+    } on ApiFailure {
+      if (!obsolete.isCompleted) rethrow;
+    } finally {
+      if (identical(_conversationListAbort, obsolete)) {
+        _conversationListAbort = null;
+      }
+    }
+    if (!authenticated || version != _sessionVersion) return null;
+    // A read confirmation may have requested a newer list while this was in flight.
+    final data =
+        obsolete.isCompleted || identical(result, ApiClient.notModified)
+        ? null
+        : result as List;
+    List<ChatConversation>? next;
+    var validatorChanged = false;
+    if (request == _conversationListRequest && data != null) {
+      final previous = _conversationSnapshots[conversations];
+      final previousRows = previous?.version == version
+          ? previous?.rows()
+          : null;
+      final rows = <String, _ConversationRow>{};
+      final items = <ChatConversation>[];
+      for (final row in data.cast<Json>()) {
+        final id = row['id'] as String;
+        final saved = previousRows?[id];
+        final entry = saved != null && _sameJson(saved.data, row)
+            ? saved
+            : (data: row, conversation: ChatConversation.fromJson(row));
+        rows[id] = entry;
+        items.add(entry.conversation);
+      }
+      if (previousRows == null || !listEquals(conversations, items)) {
+        next = List.unmodifiable(items);
+        conversations = next;
+      }
+      validatorChanged = etag != null && etag != previous?.etag;
+      // A refresh can revalidate the visible list while its cache write runs.
+      _conversationSnapshots[conversations] = (
+        version: version,
+        rows: () => rows,
+        etag: etag,
+      );
+    }
+    if (afterSync) syncRevision++;
+    final published = next ?? (validatorChanged ? conversations : null);
+    if (next != null || afterSync) notifyListeners();
+    if (published == null) return null;
+    final cacheRevision = ++_conversationCacheRevision;
+    // A queued snapshot can be replaced before it starts writing.
+    final cache = _enqueueConversationCacheWrite(() async {
+      if (version != _sessionVersion ||
+          cacheRevision != _conversationCacheRevision) {
+        return;
+      }
+      try {
+        await storage.cacheConversations(currentScope, published, etag: etag);
+      } catch (_) {
+        // Leave a later refresh free to retry a failed cache write.
+        _conversationSnapshots[published] = null;
+        rethrow;
+      }
+    });
+    return (cache: cache, list: published);
+  }
+
+  Future<void> _enqueueConversationCacheWrite(Future<void> Function() write) {
+    final pending = _conversationCacheWrites.then((_) => write());
+    _conversationCacheWrites = pending.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return pending;
+  }
+
+  Future<void> _clearAccountCache(String currentScope, String id, int version) {
+    if (version == _sessionVersion) {
+      _conversationListRequest++;
+      final abort = _conversationListAbort;
+      _conversationListAbort = null;
+      abort?.complete();
+    }
+    // A write that already started must finish before the account is purged.
+    return _enqueueConversationCacheWrite(
+      () => storage.clearAccount(currentScope, id),
+    );
+  }
+
+  Future<void> markConversationRead(
+    ChatConversation conversation, {
+    Future<bool>? afterTimeline,
+  }) async {
+    if (!authenticated ||
+        conversation.unreadCount <= 0 ||
+        _openingConversationReads.containsKey(conversation.id)) {
+      return;
+    }
+    final client = api, version = _sessionVersion, currentScope = scope;
+    final operation = Object();
+    final key = conversation.id;
+    if (error == '部分邮件的已读状态未同步，请稍后重试') error = null;
+    _openingConversationReads[key] = (
+      operation: operation,
+      snapshot: conversation,
+    );
+    _visibleConversations = null;
+    notifyListeners();
+    bool current() => authenticated && version == _sessionVersion;
+    try {
+      if (afterTimeline != null && (!await afterTimeline || !current())) return;
+      final result = await _sessionRequest(
+        (abort) => client.request(
+          'POST',
+          '/conversations/${Uri.encodeComponent(key)}/seen',
+          abortTrigger: abort,
+          timeout: const Duration(seconds: 180),
+        ),
+      ) as Json;
+      if (!current()) return;
+      await _refreshReadCounts(client, version, currentScope);
+      if (current() &&
+          ((result['remaining'] as int) > 0 ||
+              (result['failures'] as List).isNotEmpty)) {
+        error = '部分邮件的已读状态未同步，请稍后重试';
+      }
+    } catch (e) {
+      if (current()) await reportFailure(e);
+    } finally {
+      if (current() &&
+          identical(_openingConversationReads[key]?.operation, operation)) {
+        _openingConversationReads.remove(key);
+        _visibleConversations = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<({int marked, int remaining, bool hasFailures})> markAllRead(
+    String? accountId,
+  ) async {
+    final client = api, version = _sessionVersion, currentScope = scope;
+    final result = await _sessionRequest(
+      (abort) => client.request(
+        'POST',
+        '/conversations/seen',
+        body: {'accountId': ?accountId},
+        abortTrigger: abort,
+        timeout: const Duration(seconds: 180),
+      ),
+    ) as Json;
+    if (authenticated && version == _sessionVersion) {
+      syncRevision++;
+      notifyListeners();
+      await _refreshReadCounts(client, version, currentScope);
+    }
+    return (
+      marked: result['marked'] as int,
+      remaining: result['remaining'] as int,
+      hasFailures: (result['failures'] as List).isNotEmpty,
+    );
+  }
+
+  Future<void> _refreshReadCounts(
+    ApiClient client,
+    int version,
+    String currentScope,
+  ) async {
+    bool current() => authenticated && version == _sessionVersion;
+    _readCountRevision++;
+    // Invalidate older list responses immediately, even when a read refresh is busy.
+    _conversationListRequest++;
+    final pending = _readCountTask;
+    if (pending != null) {
+      // Let the existing task fetch the new counts without waiting for a stale reply.
+      final obsolete = _conversationListAbort;
+      if (obsolete != null && !obsolete.isCompleted) obsolete.complete();
+      return pending;
+    }
+    late final Future<void> task;
+    task =
+        () async {
+          int observed;
+          try {
+            // Let confirmations already ready to resume share one list read.
+            await Future<void>.value();
+            if (!current()) return;
+            do {
+              observed = _readCountRevision;
+              final published = await _readConversationList(
+                client,
+                version,
+                currentScope,
+              );
+              if (published != null) {
+                unawaited(
+                  published.cache.catchError((Object error) async {
+                    if (current() && identical(conversations, published.list)) {
+                      await reportFailure(error);
+                    }
+                  }),
+                );
+              }
+            } while (current() && observed != _readCountRevision);
+          } catch (e) {
+            if (current()) await reportFailure(e);
+          }
+        }().whenComplete(() {
+          if (identical(_readCountTask, task)) _readCountTask = null;
+        });
+    _readCountTask = task;
+    await task;
+  }
+
+  String? _conversationETag(String? value) =>
+      value?.startsWith('W/"mailisle-conversations-') == true ? value : null;
+
+  bool conversationMailActionPending(String id) =>
+      _pendingConversationMailActions.contains(id);
+
+  VoidCallback? beginConversationMailAction(String id) {
+    if (!authenticated || !_pendingConversationMailActions.add(id)) return null;
+    final version = _sessionVersion;
+    notifyListeners();
+    return () {
+      if (version == _sessionVersion &&
+          _pendingConversationMailActions.remove(id)) {
+        notifyListeners();
+      }
+    };
+  }
+
+  ({List<ChatEntry> entries, String? etag, bool unreadOnly})?
+  conversationPreview(String id) {
+    if (!authenticated) return null;
+    final preview = _conversationPreviews.remove(id);
+    // A cached timeline is already visible while its request revalidates.
+    if (preview != null) _conversationPreviews[id] = preview;
+    return preview;
+  }
+
+  void rememberConversation(
+    String id,
+    List<ChatEntry> entries,
+    String? etag, {
+    bool? unreadOnly,
+  }) {
+    final previous = _conversationPreviews.remove(id);
+    if ((entries.isEmpty && unreadOnly != true) ||
+        entries.any((e) => account(e.summary.accountId) == null)) {
+      return;
+    }
+    if (!identical(previous?.entries, entries)) {
+      // Rekey retained bodies in their existing order when rows are replaced.
+      final cachedBodies = _conversationBodyPreviews.entries.toList();
+      _conversationBodyPreviews.clear();
+      for (final cached in cachedBodies) {
+        final old = cached.key;
+        final current = old.conversationId == id
+            ? _matchingCachedBody(
+                old,
+                _indexedTimeline(entries)[(old.id, old.summary.id)],
+                cached.value,
+              )
+            : null;
+        if (current?.entry.cachedDetail != null) continue;
+        final key = current?.entry ?? old;
+        _conversationBodyPreviews.remove(key);
+        _conversationBodyPreviews[key] = current?.detail ?? cached.value;
+      }
+      if (previous != null) _retainOmittedBodies(previous.entries, entries);
+    }
+    _conversationPreviews[id] = (
+      entries: entries,
+      etag: etag,
+      unreadOnly: unreadOnly ?? previous?.unreadOnly ?? false,
+    );
+    if (_conversationPreviews.length > 2) {
+      _conversationPreviews.remove(_conversationPreviews.keys.first);
+    }
+    if (_conversationLoads.isEmpty) return;
+    for (final entry in entries) {
+      if (entry.cachedDetail == null) continue;
+      final key = (
+        _sessionVersion,
+        _conversationBodyPath(entry),
+        entry.summary.id,
+      );
+      if (_conversationLoads[key]?.abort.isCompleted == false) {
+        // The snapshot itself is not a reader. Preserve the pending readers.
+        unawaited(conversationBody(entry, shouldLoad: () => false));
+      }
+    }
+  }
+
+  void _retainOmittedBodies(List<ChatEntry> previous, List<ChatEntry> entries) {
+    final available =
+        _conversationBodyPreviewLimit - _conversationBodyPreviews.length;
+    if (available <= 0) return;
+    final oldRows = _indexedTimeline(previous);
+    final retained = <MapEntry<ChatEntry, MailDetail>>[];
+    for (final entry in entries.reversed) {
+      if (retained.length == available) break;
+      if (entry.cachedDetail != null ||
+          _conversationBodyPreviews.containsKey(entry)) {
+        continue;
+      }
+      final old = oldRows[(entry.id, entry.summary.id)];
+      final body = old?.cachedDetail;
+      if (old == null ||
+          body == null ||
+          body.summary.id != entry.summary.id ||
+          body.summary.accountId != entry.summary.accountId) {
+        continue;
+      }
+      final matching = _matchingCachedBody(old, entry, body);
+      if (matching != null) retained.add(MapEntry(entry, matching.detail));
+    }
+    if (retained.isEmpty) return;
+    // An omitted body can fill spare space without outranking a reader's cache.
+    final recent = _conversationBodyPreviews.entries.toList();
+    _conversationBodyPreviews
+      ..clear()
+      ..addEntries(retained.reversed)
+      ..addEntries(recent);
+  }
+
+  ({ChatEntry entry, MailDetail detail})? _matchingCachedBody(
+    ChatEntry previous,
+    ChatEntry? entry,
+    MailDetail detail,
+  ) {
+    if (identical(entry, previous)) return (entry: previous, detail: detail);
+    if (entry == null ||
+        entry.conversationId != previous.conversationId ||
+        entry.outgoing != previous.outgoing ||
+        !_sameJson(
+          entry.summary.toJson()
+            ..remove('unread')
+            ..remove('starred'),
+          previous.summary.toJson()
+            ..remove('unread')
+            ..remove('starred'),
+        )) {
+      return null;
+    }
+    final prefetched = entry.cachedDetail;
+    if (prefetched != null) {
+      if (_mediaSessions[detail] != null) {
+        mediaSession(prefetched, previousMail: detail);
+      }
+      return (entry: entry, detail: prefetched);
+    }
+    final unread = previous.summary.unread != entry.summary.unread
+        ? entry.summary.unread
+        : detail.summary.unread;
+    final starred = previous.summary.starred != entry.summary.starred
+        ? entry.summary.starred
+        : detail.summary.starred;
+    final flagsChanged =
+        detail.summary.unread != unread || detail.summary.starred != starred;
+    return (
+      entry: entry,
+      detail: flagsChanged
+          ? _detailWithSummary(
+              detail,
+              detail.summary.withFlags(unread: unread, starred: starred),
+            )
+          : detail,
+    );
+  }
+
+  Object? conversationStarRevision(String id) =>
+      _conversationStarUpdate?.id == id
+      ? _conversationStarUpdate?.revision
+      : null;
+
+  void rememberConversationStar(
+    ChatEntry entry,
+    MailSummary confirmed, {
+    required bool notifyOpenPane,
+  }) {
+    bool matches(MailSummary summary) =>
+        summary.id == confirmed.id &&
+        summary.accountId == confirmed.accountId &&
+        summary.messageId == confirmed.messageId &&
+        summary.inTrash == confirmed.inTrash;
+    if (!matches(entry.summary)) {
+      invalidateConversationPreviews(entry.id);
+      return;
+    }
+    final preview = _conversationPreviews[entry.conversationId];
+    if (preview == null) return;
+    final index = preview.entries.indexWhere((row) => row.id == entry.id);
+    if (index == -1) return;
+    final saved = preview.entries[index];
+    if (!matches(saved.summary)) {
+      invalidateConversationPreviews(entry.id);
+      return;
+    }
+
+    var entries = preview.entries;
+    if (saved.summary.starred != confirmed.starred) {
+      final detail = saved.detail;
+      final updated = ChatEntry(
+        saved.id,
+        saved.conversationId,
+        saved.summary.withFlags(starred: confirmed.starred),
+        saved.outgoing,
+        saved.blindCopy,
+        detail == null
+            ? null
+            : _detailWithSummary(
+                detail,
+                detail.summary.withFlags(starred: confirmed.starred),
+              ),
+        participants: saved.participants,
+      );
+      entries = List.unmodifiable(List.of(entries)..[index] = updated);
+    }
+    // The local preview can render immediately, but needs a new server validator.
+    rememberConversation(entry.conversationId, entries, null);
+    if (notifyOpenPane) {
+      _conversationStarUpdate = (id: entry.conversationId, revision: Object());
+      notifyListeners();
+    }
+  }
+
+  void invalidateConversationPreviews(String messageId) {
+    _conversationPreviews.removeWhere(
+      (_, snapshot) => snapshot.entries.any((entry) => entry.id == messageId),
+    );
+    _conversationBodyPreviews.removeWhere((entry, _) => entry.id == messageId);
+  }
+
+  MailDetail? conversationBodyPreview(ChatEntry entry) =>
+      entry.cachedDetail ?? _conversationBodyPreviews[entry];
+
+  Map<(String, String), ChatEntry> _indexedTimeline(List<ChatEntry> entries) =>
+      _timelinePreviewRows[entries] ??= {
+        for (final row in entries.reversed) (row.id, row.summary.id): row,
+      };
+
+  ChatEntry withCachedHistoryBody(ChatEntry entry) {
+    if (!authenticated || entry.cachedDetail != null) return entry;
+    final summary = entry.summary;
+    bool sameMessage(ChatEntry candidate) =>
+        candidate.id == entry.id &&
+        candidate.conversationId == entry.conversationId &&
+        candidate.outgoing == entry.outgoing &&
+        candidate.summary.accountId == summary.accountId &&
+        candidate.summary.id == summary.id &&
+        candidate.summary.messageId == summary.messageId;
+
+    final entries = _conversationPreviews[entry.conversationId]?.entries;
+    ChatEntry? previous;
+    if (entries != null) {
+      final rows = _indexedTimeline(entries);
+      final candidate = rows[(entry.id, summary.id)];
+      if (candidate != null) {
+        previous = sameMessage(candidate)
+            ? candidate
+            : entries.where(sameMessage).firstOrNull;
+      }
+    }
+    final detail =
+        (previous == null ? null : conversationBodyPreview(previous)) ??
+        _conversationBodyPreviews.entries
+            .where((cached) => sameMessage(cached.key))
+            .lastOrNull
+            ?.value;
+    if (detail == null ||
+        detail.summary.accountId != summary.accountId ||
+        detail.summary.id != summary.id ||
+        detail.messageId != summary.messageId) {
+      return entry;
+    }
+    return ChatEntry(
+      entry.id,
+      entry.conversationId,
+      summary,
+      entry.outgoing,
+      entry.blindCopy,
+      _detailWithSummary(detail, summary),
+      participants: entry.participants,
+    );
+  }
+
+  MailDetail _detailWithSummary(MailDetail detail, MailSummary summary) {
+    if (identical(detail.summary, summary)) return detail;
+    final metadata = summary.toJson();
+    final previous = _detailsWithSummary[detail];
+    if (previous != null && _sameJson(previous.summary.toJson(), metadata)) {
+      return previous;
+    }
+    if (_sameJson(detail.summary.toJson(), metadata)) return detail;
+
+    final updated = MailDetail(
+      summary,
+      detail.to,
+      detail.cc,
+      detail.bodyText,
+      detail.bodyHtml,
+      detail.attachments,
+      detail.messageId,
+      contentVersion: detail.contentVersion,
+    );
+    if (detail.attachments.isNotEmpty || detail.bodyHtml?.isNotEmpty == true) {
+      _mediaSessions[updated] = (
+        version: _sessionVersion,
+        session: mediaSession(detail),
+      );
+    }
+    // Repeated opens can reuse the parsed body and media catalog on this detail.
+    return _detailsWithSummary[detail] = updated;
+  }
+
+  Future<
+    ({
+      List<ChatEntry>? entries,
+      String? etag,
+      bool paged,
+      String? replyTo,
+      ({int at, String id})? next,
+    })
+  >
+  conversationMessages(
+    String id, {
+    Future<void>? abortTrigger,
+    String? ifNoneMatch,
+    bool unreadOnly = false,
+    bool earlier = false,
+    ({int at, String id})? before,
+    String? sentAccount,
+    String? sentMessageId,
+    String? replyAccount,
+  }) async {
+    final version = _sessionVersion;
+    String? etag;
+    final result = await _sessionRequest(
+      (abort) => api.request(
+        'GET',
+        '/conversations/${Uri.encodeComponent(id)}',
+        query: {
+          if (unreadOnly) 'view': 'unread',
+          if (earlier) 'view': 'earlier',
+          if (before != null) 'beforeAt': '${before.at}',
+          if (before != null) 'beforeId': before.id,
+          'sentAccount': ?sentAccount,
+          'sentMessageId': ?sentMessageId,
+          'replyAccount': ?replyAccount,
+        },
+        abortTrigger: abort,
+        ifNoneMatch: ifNoneMatch,
+        onETag: (value) => etag =
+            value?.startsWith('W/"mailisle-conversation-timeline-') == true
+            ? value
+            : _conversationETag(value),
+      ),
+      abortTrigger: abortTrigger,
+    );
+    if (!authenticated || version != _sessionVersion) {
+      throw const ApiFailure('登录状态已改变');
+    }
+    if (identical(result, ApiClient.notModified)) {
+      return (
+        entries: null,
+        etag: ifNoneMatch,
+        paged: unreadOnly,
+        next: null,
+        replyTo: null,
+      );
+    }
+    final page = result is Map<String, dynamic> ? result : null;
+    final next = page?['next'] as Json?;
+    final previous = _conversationPreviews[id]?.entries;
+    final rows = previous == null ? null : _indexedTimeline(previous);
+    final entries = List<ChatEntry>.unmodifiable(
+      ((page?['entries'] ?? result) as List).cast<Json>().map((row) {
+        final key = (
+          row['id'] as String,
+          (row['summary'] as Json)['id'] as String,
+        );
+        final cached = rows?[key];
+        if (cached != null && _sameJson(_timelineEntryData[cached], row)) {
+          return cached;
+        }
+        final entry = ChatEntry.fromJson(row);
+        _timelineEntryData[entry] = row;
+        return entry;
+      }),
+    );
+    return (
+      entries: listEquals(previous, entries) ? previous : entries,
+      etag: etag,
+      paged: page != null,
+      replyTo: page?['replyTo'] as String?,
+      next: next == null
+          ? null
+          : (at: next['at'] as int, id: next['id'] as String),
+    );
+  }
+
+  Future<Json> historyPage(Json query, {Future<void>? abortTrigger}) async {
+    final version = _sessionVersion;
+    final accountId = query['accountId'];
+    try {
+      final result = await _sessionRequest(
+        (abort) => api.request(
+          'POST',
+          '/conversations/history',
+          body: query,
+          timeout: const Duration(seconds: 90),
+          abortTrigger: abort,
+        ),
+        abortTrigger: abortTrigger,
+        accountId: accountId is String ? accountId : null,
+      ) as Json;
+      if (!authenticated || version != _sessionVersion) {
+        throw const ApiFailure('登录状态已改变');
+      }
+      return result;
+    } on ApiFailure catch (e) {
+      if (e.status == 401 && authenticated && version == _sessionVersion) {
+        await reportFailure(e);
+      }
+      rethrow;
+    }
+  }
+
+  void cancelAbandonedConversationBodies() {
+    for (final request in _conversationLoads.values) {
+      if (!request.abort.isCompleted &&
+          request.readers.every(
+            (reader) => reader.shouldLoad?.call() == false,
+          )) {
+        request.abort.complete();
+      }
+    }
+  }
+
+  String _conversationBodyPath(ChatEntry entry) =>
+      '/conversations/${entry.conversationId}/messages/${entry.id}';
+
+  Future<MailDetail> conversationBody(
+    ChatEntry entry, {
+    bool Function()? shouldLoad,
+  }) {
+    final prefetched = entry.cachedDetail;
+    final cached = prefetched ?? _conversationBodyPreviews.remove(entry);
+    if (prefetched == null && cached != null) {
+      _conversationBodyPreviews[entry] = cached;
+    }
+    final version = _sessionVersion;
+    final path = _conversationBodyPath(entry);
+    final requestKey = (version, path, entry.summary.id);
+    final readKey = (version, path);
+    final reader = (entry: entry, shouldLoad: shouldLoad);
+    final readers = [reader];
+    final pending = _conversationLoads[requestKey];
+    if (pending != null && !pending.abort.isCompleted) {
+      if (cached == null) {
+        pending.readers.add(reader);
+        return pending.future;
+      }
+      // The timeline already supplied this body, including for open readers.
+      readers.addAll(pending.readers);
+      pending.replacement.complete(cached);
+      pending.abort.complete();
+    }
+    if (cached != null) {
+      if (entry.outgoing ||
+          !entry.summary.unread ||
+          _pendingConversationReads.contains(readKey)) {
+        return Future.value(cached);
+      }
+      final queued = _queuedConversationReads[readKey];
+      if (queued != null) {
+        // Keep the first queue position and consider readers still open then.
+        queued.addAll(readers);
+        return Future.value(cached);
+      }
+      _queuedConversationReads[readKey] = readers;
+    }
+    final currentScope = scope, client = api;
+    late final abort = Completer<void>();
+    final queueKey = (version, entry.summary.accountId);
+    final previous = _bodyQueues[queueKey];
+    final load = () async {
+      await previous;
+      if (cached != null) _queuedConversationReads.remove(readKey);
+      if (!authenticated || version != _sessionVersion) {
+        throw const ApiFailure('登录状态已改变');
+      }
+      if (cached != null) {
+        if (account(entry.summary.accountId) != null &&
+            readers.any((r) => r.shouldLoad?.call() != false)) {
+          unawaited(
+            _confirmConversationRead(
+              client,
+              version,
+              currentScope,
+              path,
+              accountId: entry.summary.accountId,
+              allowLegacyRead: true,
+            ),
+          );
+        }
+        return cached;
+      }
+      if (abort.isCompleted ||
+          !readers.any((r) => r.shouldLoad?.call() != false)) {
+        throw const ApiFailure('已离开该对话');
+      }
+      final MailDetail detail;
+      try {
+        detail = MailDetail.fromJson(
+          await client.request(
+            'GET',
+            path,
+            query: {'markSeen': 'false'},
+            abortTrigger: abort.future,
+          ),
+        );
+      } catch (e) {
+        if (!abort.isCompleted && authenticated && version == _sessionVersion) {
+          if (e is ApiFailure && e.status == 410) {
+            // Only this status confirms that the server removed an obsolete cache entry.
+            unawaited(_refreshReadCounts(client, version, currentScope));
+            syncRevision++;
+            notifyListeners();
+          }
+        }
+        rethrow;
+      }
+      if (!authenticated || version != _sessionVersion) {
+        throw const ApiFailure('登录状态已改变');
+      }
+      if (!abort.isCompleted &&
+          detail.summary.id == entry.summary.id &&
+          detail.summary.accountId == entry.summary.accountId &&
+          account(entry.summary.accountId) != null &&
+          (entry.outgoing || detail.contentVersion >= mailContentVersion)) {
+        // A history result may share its body with a different timeline row.
+        final timeline = _conversationPreviews[entry.conversationId]?.entries;
+        final matched = timeline == null
+            ? null
+            : _matchingCachedBody(
+                entry,
+                _indexedTimeline(timeline)[(entry.id, entry.summary.id)],
+                detail,
+              );
+        if (matched?.entry.cachedDetail == null) {
+          _conversationBodyPreviews[matched?.entry ?? entry] =
+              matched?.detail ?? detail;
+          if (_conversationBodyPreviews.length > _conversationBodyPreviewLimit) {
+            _conversationBodyPreviews.remove(
+              _conversationBodyPreviews.keys.first,
+            );
+          }
+        }
+      }
+      if (!abort.isCompleted &&
+          readers.any(
+            (r) =>
+                r.shouldLoad?.call() != false &&
+                !r.entry.outgoing &&
+                (r.entry.summary.unread || detail.summary.unread),
+          )) {
+        if (detail.summary.unread) {
+          unawaited(
+            _confirmConversationRead(
+              client,
+              version,
+              currentScope,
+              path,
+              accountId: entry.summary.accountId,
+            ),
+          );
+        } else {
+          // Older servers confirm Seen as part of the body request.
+          unawaited(_refreshReadCounts(client, version, currentScope));
+        }
+      }
+      return detail;
+    }();
+    final replacement = cached == null ? Completer<MailDetail>() : null;
+    final result = replacement != null
+        ? Future.any([
+            load,
+            replacement.future,
+            // A reader can leave while its request is still queued.
+            abort.future.then<Never>((_) {
+              readers.clear();
+              throw const ApiFailure('请求已取消');
+            }),
+          ]).whenComplete(() {
+            if (identical(_conversationLoads[requestKey]?.abort, abort)) {
+              _conversationLoads.remove(requestKey);
+            }
+          })
+        : load;
+    if (replacement != null) {
+      _conversationLoads[requestKey] = (
+        future: result,
+        replacement: replacement,
+        abort: abort,
+        readers: readers,
+      );
+    }
+    late final Future<void> tail;
+    // Replacing a queued body must not let later requests pass the active one.
+    tail = load
+        .then<void>((_) {}, onError: (Object e, StackTrace stack) {})
+        .whenComplete(() {
+          if (identical(_bodyQueues[queueKey], tail)) {
+            _bodyQueues.remove(queueKey);
+          }
+        });
+    _bodyQueues[queueKey] = tail;
+    return cached == null ? result : Future.value(cached);
+  }
+
+  Future<void> _confirmConversationRead(
+    ApiClient client,
+    int version,
+    String currentScope,
+    String path, {
+    required String accountId,
+    bool allowLegacyRead = false,
+  }) async {
+    bool current() =>
+        authenticated &&
+        version == _sessionVersion &&
+        account(accountId) != null;
+    final key = (version, path);
+    if (!current() || !_pendingConversationReads.add(key)) return;
+    try {
+      try {
+        await _sessionRequest(
+          (abort) => allowLegacyRead
+              ? _markCachedConversationRead(
+                  client,
+                  version,
+                  path,
+                  abortTrigger: abort,
+                  current: current,
+                )
+              : client.request('PATCH', '$path/seen', abortTrigger: abort),
+          accountId: accountId,
+        );
+      } on ApiFailure catch (e) {
+        if (!current()) return;
+        if (e.status != 410) {
+          error = '邮件已显示，但已读状态未同步：$e';
+          notifyListeners();
+          return;
+        }
+        syncRevision++;
+        notifyListeners();
+      }
+      // Reopening a cached row can still see its old unread flag during refresh.
+      if (current()) await _refreshReadCounts(client, version, currentScope);
+    } finally {
+      _pendingConversationReads.remove(key);
+    }
+  }
+
+  Future<void> _markCachedConversationRead(
+    ApiClient client,
+    int version,
+    String path, {
+    required Future<void> abortTrigger,
+    required bool Function() current,
+  }) async {
+    if (_legacyReadVersion != version) {
+      try {
+        await client.request('PATCH', '$path/seen', abortTrigger: abortTrigger);
+        return;
+      } on ApiFailure catch (e) {
+        if (!current()) return;
+        final legacy =
+            e.status == 405 ||
+            (e.status == 500 &&
+                (_legacyReadVersion == version ||
+                    await _usesLegacyRead(client)));
+        if (!legacy && e.status != 404) rethrow;
+        if (!current()) return;
+        if (legacy) _legacyReadVersion = version;
+      }
+    }
+    // Older servers mark the message read when serving the full body.
+    await client.request('GET', path, abortTrigger: abortTrigger);
+  }
+
+  Future<bool> _usesLegacyRead(ApiClient client) {
+    final pending = _legacyReadCheck;
+    if (pending != null) return pending;
+
+    late final Future<bool> check;
+    check = () async {
+      try {
+        final capabilities = await _sessionRequest(
+          (abort) => client.request(
+            'GET',
+            '/system/capabilities',
+            timeout: const Duration(seconds: 8),
+            abortTrigger: abort,
+          ),
+        );
+        return capabilities is Json &&
+            capabilities['conversationView'] == true &&
+            capabilities['conversationReadConfirmation'] != true;
+      } on ApiFailure {
+        return false;
+      }
+    }().whenComplete(() {
+      if (identical(_legacyReadCheck, check)) _legacyReadCheck = null;
+    });
+    _legacyReadCheck = check;
+    return check;
+  }
+
+  Future<void> removeAccount(String id) async {
+    final client = api, version = _sessionVersion, currentScope = scope;
+    await client.request('DELETE', '/accounts/$id');
+    if (version == _sessionVersion) {
+      _accountMutationRevision++;
+      accounts = accounts.where((a) => a.id != id).toList();
+      messages = messages.where((mail) => mail.accountId != id).toList();
+      conversations = conversations
+          .where((chat) => chat.accountIds.any((accountId) => accountId != id))
+          .toList();
+      _cancelAccountRequests(id);
+      _messagePreviews.removeWhere((key, _) => key.$1 == id);
+      _conversationPreviews.clear();
+      _conversationBodyPreviews.removeWhere(
+        (entry, _) => entry.summary.accountId == id,
+      );
+      notifyListeners();
+    }
+    await _clearAccountCache(currentScope, id, version);
+    if (version != _sessionVersion) return;
+    cancelMessageLoad();
+    selectedMessageId = null;
+    await refresh(force: true);
+  }
+
+  static const _mobilePushEnabled = bool.fromEnvironment(
+    'MAILISLE_MOBILE_PUSH',
+  );
+  static const _pushChannel = MethodChannel('ac.answer.mailisle/mobile_push');
+  Future<void>? _pushRegistration;
+
+  Future<void> registerMobilePush() async {
+    if (!_mobilePushEnabled || kIsWeb || !authenticated) return;
+    final platform = switch (defaultTargetPlatform) {
+      TargetPlatform.android => 'android',
+      TargetPlatform.iOS => 'ios',
+      _ => null,
+    };
+    if (platform == null || _pushRegistration != null) return;
+    final client = api;
+    final version = _sessionVersion;
+    bool current() => authenticated && version == _sessionVersion;
+    final registration = () async {
+      try {
+        final supported = await client.request(
+          'GET',
+          '/mobile-push',
+          timeout: const Duration(seconds: 5),
+        );
+        if (!current() || supported is! List || !supported.contains(platform)) {
+          return;
+        }
+        final token = await _pushChannel
+            .invokeMethod<String>('token')
+            .timeout(const Duration(seconds: 35));
+        if (!current()) return;
+        const key = 'mobilePushInstallation';
+        var installation = await storage.preference(key);
+        if (token == null && installation == null) return;
+        if (installation == null) {
+          installation = const Uuid().v4();
+          await storage.setPreference(key, installation);
+        }
+        if (!current()) return;
+        await client.request(
+          token == null ? 'DELETE' : 'PUT',
+          '/mobile-push/$installation',
+          body: token == null ? null : {'platform': platform, 'token': token},
+        );
+      } on ApiFailure {
+        // Older and independent servers can run without mobile push.
+      } on PlatformException {
+        // Retry the OS registration when the app comes back to the foreground.
+      } on MissingPluginException {
+        // This build has no mobile push integration.
+      } on TimeoutException {
+        // Provider availability must not affect mail sync.
+      }
+    }();
+    _pushRegistration = registration;
+    try {
+      await registration;
+    } finally {
+      if (identical(_pushRegistration, registration)) _pushRegistration = null;
+    }
+  }
+
+  Future<void> reportFailure(Object e) async {
+    error = e.toString();
+    offline = e is ApiFailure && e.connectionUnavailable;
+    if (e is ApiFailure && e.status == 401) await logout(remote: false);
+    notifyListeners();
+  }
+
+  Future<void> logout({bool remote = true}) async {
+    final client = api, previousServer = serverUrl;
+    _pushRegistration = null;
+    _invalidateSessionReads();
+    _refreshTask = null;
+    _readCountTask = null;
+    if (remote) {
+      try {
+        await client.request('POST', '/auth/logout');
+      } catch (_) {}
+    }
+    await storage.setToken(previousServer, null);
+    await storage.setPreference('owner:$previousServer', null);
+    // Drafts are owner-scoped and survive an expired session or routine logout.
+    _generation++;
+    api.token = null;
+    authenticated = false;
+    _cancelAttachmentRequests();
+    accounts = [];
+    messages = [];
+    conversations = [];
+    providers = [];
+    folders = [];
+    selectedAccountId = null;
+    selectedMessageId = null;
+    folder = 'INBOX';
+    refreshing = false;
+    syncingChats = false;
+    _syncWatched = false;
+    offline = false;
+    notifyListeners();
+  }
+
+  void setFilter(String value) {
+    filter = value;
+    notifyListeners();
+  }
+
+  void clearError() {
+    error = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _invalidateSessionReads();
+    api.close();
+    super.dispose();
+  }
+}

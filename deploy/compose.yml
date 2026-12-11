@@ -12,9 +12,13 @@ services:
   mailisle-web:
     image: ${MAILISLE_WEB_IMAGE:?Set the matching Web image with its immutable tag}
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 256m
     expose:
-      - "8080"
+      - "3000"
+    environment:
+      NUXT_PUBLIC_SITE_URL: ${NUXT_PUBLIC_SITE_URL:-http://127.0.0.1:3000}
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://127.0.0.1:8086}
+      NUXT_API_SERVER_BASE: ${NUXT_API_SERVER_BASE:-http://mailisle-server:8086}
     depends_on:
       mailisle-server:
         condition: service_healthy

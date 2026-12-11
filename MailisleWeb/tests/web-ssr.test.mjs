@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { test } from 'node:test'
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = createServer()
+    srv.unref()
+    srv.on('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const address = srv.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      srv.close(() => resolve(port))
+    })
+  })
+}
+
+async function waitForServer(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.ok) return
+    } catch {
+      // retry until ready
+    }
+    await new Promise(resolve => setTimeout(resolve, 150))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+test('MailisleWeb SSR serves landing page, privacy, SEO files, healthz and CSR app shell', async () => {
+  const port = await getFreePort()
+  const base = `http://127.0.0.1:${port}`
+  const child = spawn(process.execPath, ['.output/server/index.mjs'], {
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      NODE_ENV: 'production',
+      NUXT_PUBLIC_SITE_URL: 'https://mailisle.com',
+      NUXT_PUBLIC_API_BASE: 'https://api.mailisle.com',
+      NUXT_API_SERVER_BASE: 'https://api.mailisle.com'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+
+  let stderr = ''
+  child.stderr.on('data', chunk => {
+    stderr += chunk.toString()
+  })
+
+  try {
+    await waitForServer(`${base}/healthz`)
+
+    const health = await fetch(`${base}/healthz`)
+    assert.equal(health.status, 200)
+    assert.equal((await health.text()).trim(), 'ok')
+
+    const home = await fetch(`${base}/`)
+    assert.equal(home.status, 200)
+    assert.equal(home.headers.get('x-content-type-options'), 'nosniff')
+    const homeHtml = await home.text()
+    assert.match(homeHtml, /信屿 MailIsle/)
+    assert.match(homeHtml, /一个收件箱/)
+    assert.match(homeHtml, /rel="canonical"[^>]*href="https:\/\/mailisle\.com\/"/)
+    assert.match(homeHtml, /application\/ld\+json/)
+
+    const privacy = await fetch(`${base}/privacy`)
+    assert.equal(privacy.status, 200)
+    const privacyHtml = await privacy.text()
+    assert.match(privacyHtml, /隐私与数据/)
+    assert.match(privacyHtml, /Google API/)
+
+    const legacyPrivacy = await fetch(`${base}/privacy.html`, { redirect: 'manual' })
+    assert.equal(legacyPrivacy.status, 301)
+    assert.equal(legacyPrivacy.headers.get('location'), '/privacy')
+
+    const robots = await fetch(`${base}/robots.txt`)
+    assert.equal(robots.status, 200)
+    const robotsTxt = await robots.text()
+    assert.match(robotsTxt, /Disallow: \/app/)
+    assert.match(robotsTxt, /Sitemap: https:\/\/mailisle\.com\/sitemap\.xml/)
+
+    const sitemap = await fetch(`${base}/sitemap.xml`)
+    assert.equal(sitemap.status, 200)
+    const sitemapXml = await sitemap.text()
+    assert.match(sitemapXml, /https:\/\/mailisle\.com\//)
+    assert.match(sitemapXml, /https:\/\/mailisle\.com\/privacy/)
+
+    const appPage = await fetch(`${base}/app`)
+    assert.equal(appPage.status, 200)
+    assert.match(appPage.headers.get('x-robots-tag') || '', /noindex/)
+  } finally {
+    child.kill('SIGTERM')
+    await new Promise(resolve => child.once('exit', resolve))
+    if (stderr.trim()) {
+      console.error(stderr)
+    }
+  }
+})

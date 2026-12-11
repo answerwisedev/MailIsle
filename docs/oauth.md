@@ -4,7 +4,7 @@ MailIsle 管理账户与邮箱授权是两套身份。先登录 MailIsle，再�
 
 ## 配置应用
 
-将 `MailServer/config/application-local.properties.example` 复制为同目录的 `application-local.properties`。真实文件已被 Git 忽略。每个服务商配置 `client-id`、`client-secret` 和 `redirect-uri` 后重启后端；未配置时客户端明确显示不可授权。
+将 `MailisleServer/config/application-local.properties.example` 复制为同目录的 `application-local.properties`。真实文件已被 Git 忽略。每个服务商配置 `client-id`、`client-secret` 和 `redirect-uri` 后重启后端；未配置时客户端明确显示不可授权。
 
 ### Google
 

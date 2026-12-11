@@ -1,6 +1,9 @@
 main:
   push:
-    - docker:
+    - name: Build and publish MailIsle images
+      lock:
+        wait: true
+      docker:
         image: gradle:8.14.3-jdk17
         volumes:
           - /home/gradle/.gradle:copy-on-write
@@ -9,27 +12,7 @@ main:
       env:
         GRADLE_USER_HOME: /home/gradle/.gradle
       stages:
-        - name: Verify and package backend
-          script: gradle --init-script "$PWD/scripts/ci/maven-mirrors.gradle" -p MailServer --no-daemon --max-workers=2 test bootJar
-        - name: Prepare pinned Flutter build environment
-          type: docker:cache
-          options:
-            dockerfile: scripts/ci/Flutter.Dockerfile
-            by:
-              - MailApp/.fvmrc
-            versionBy:
-              - MailApp/.fvmrc
-            sync: true
-          exports:
-            name: FLUTTER_BUILD_IMAGE
-        - name: Verify client and build production Web
-          image: $FLUTTER_BUILD_IMAGE
-          script: |
-            set -eu
-            cd MailApp
-            flutter pub get --enforce-lockfile
-            flutter analyze --no-pub
-            flutter test --no-pub
-            flutter build web --release --no-pub --no-web-resources-cdn
-        - name: Publish immutable backend and Web images
+        - name: Verify and package MailisleServer
+          script: gradle --init-script "$PWD/scripts/ci/maven-mirrors.gradle" -p MailisleServer --no-daemon --max-workers=2 test bootJar
+        - name: Build, smoke-test and publish MailisleServer and MailisleWeb images
           script: sh scripts/ci/publish-images.sh

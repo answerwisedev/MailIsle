@@ -18,7 +18,7 @@ if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--mail
     )
 
 root = Path(__file__).resolve().parent.parent
-ui_font = root / "MailApp/assets/fonts/mailisle-ui-sc.otf"
+ui_font = root / "MailisleClient/assets/fonts/mailisle-ui-sc.otf"
 mail = len(sys.argv) == 3
 if mail:
     # GB2312 level-one contains 3,755 commonly used simplified Chinese characters.
@@ -28,11 +28,11 @@ if mail:
     }
     with TTFont(ui_font) as ui:
         characters.difference_update(map(chr, ui.getBestCmap()))
-    output = root / "MailApp/web/assets/fonts/mailisle-mail-sc.woff2"
+    output = root / "MailisleClient/web/assets/fonts/mailisle-mail-sc.woff2"
 else:
     sources = [
-        *(root / "MailApp/lib").rglob("*.dart"),
-        *(root / "MailServer/src/main/kotlin").rglob("*.kt"),
+        *(root / "MailisleClient/lib").rglob("*.dart"),
+        *(root / "MailisleServer/src/main/kotlin").rglob("*.kt"),
     ]
     characters = {
         char
