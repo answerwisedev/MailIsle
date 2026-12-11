@@ -78,17 +78,38 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
 
     private fun createSession(owner: Owner): AuthView {
         val token = randomToken()
-        val expires = System.currentTimeMillis() + properties.sessionHours.coerceIn(1, 24 * 90) * 3_600_000
+        val expires = if (properties.sessionHours <= 0) NEVER_EXPIRES_MS
+            else System.currentTimeMillis() + properties.sessionHours.coerceIn(1, 24 * 3650) * 3_600_000
         jdbc.update("DELETE FROM app_session WHERE expires_at < ?", System.currentTimeMillis())
         jdbc.update("INSERT INTO app_session(token_hash,owner_id,expires_at) VALUES(?,?,?)", sha256(token), owner.id, expires)
         return AuthView(token, expires, owner)
     }
     fun validate(token: String?): Owner? {
         if (token.isNullOrBlank() || token.length > 256) return null
-        return jdbc.query("SELECT o.id,o.username FROM app_session s JOIN app_owner o ON o.id=s.owner_id WHERE s.token_hash=? AND s.expires_at>?",
-            { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) }, sha256(token), System.currentTimeMillis()).firstOrNull()
+        val hash = sha256(token)
+        val row = jdbc.query(
+            "SELECT o.id,o.username,s.expires_at FROM app_session s JOIN app_owner o ON o.id=s.owner_id WHERE s.token_hash=? AND s.expires_at>?",
+            { rs, _ -> Triple(rs.getString("id"), rs.getString("username"), rs.getLong("expires_at")) },
+            hash, System.currentTimeMillis(),
+        ).firstOrNull() ?: return null
+        if (properties.sessionHours <= 0 && row.third < NEVER_EXPIRES_MS) {
+            jdbc.update("UPDATE app_session SET expires_at=? WHERE token_hash=?", NEVER_EXPIRES_MS, hash)
+        }
+        return Owner(row.first, row.second)
+    }
+    fun sessionExpiry(token: String?): Long? {
+        if (token.isNullOrBlank() || token.length > 256) return null
+        return jdbc.query(
+            "SELECT expires_at FROM app_session WHERE token_hash=?",
+            { rs, _ -> rs.getLong(1) }, sha256(token),
+        ).firstOrNull()
     }
     fun logout(token: String?) { if (token != null) jdbc.update("DELETE FROM app_session WHERE token_hash=?", sha256(token)) }
+
+    private companion object {
+        // 2100-01-01T00:00:00Z — exact in JS Number, Dart int, Kotlin Long, and SQL BIGINT.
+        const val NEVER_EXPIRES_MS = 4_102_444_800_000L
+    }
 }
 
 internal fun bearer(request: HttpServletRequest): String? = request.getHeader(HttpHeaders.AUTHORIZATION)

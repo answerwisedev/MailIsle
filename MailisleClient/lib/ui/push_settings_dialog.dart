@@ -25,6 +25,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
   List<String> _registeredDevices = const [];
   List<Json> _webhooks = const [];
   String? _loadError;
+  String? _statusMessage;
 
   bool _adding = false;
   String _kind = 'BARK';
@@ -94,13 +95,18 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
   }
 
   Future<void> _registerNative() async {
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
     try {
       final msg = await context.read<AppState>().registerMobilePush(
         force: true,
       );
       if (!mounted) return;
-      if (msg != null && msg.isNotEmpty) showError(context, msg);
+      if (msg != null && msg.isNotEmpty) {
+        setState(() => _statusMessage = msg);
+      }
       await _reload();
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -266,6 +272,18 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                   ),
                                   label: const Text('注册 / 刷新本机推送'),
                                 ),
+                                if (_statusMessage != null) ...[
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    _statusMessage!,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: _statusMessage!.contains('成功')
+                                          ? accent
+                                          : mutedColor(context),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),

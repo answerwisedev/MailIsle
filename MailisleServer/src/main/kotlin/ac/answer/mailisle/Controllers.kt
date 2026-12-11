@@ -108,7 +108,15 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
     }
     @PostMapping("/auth/setup") fun setup(@Valid @RequestBody input: SetupInput) = ApiResponse(data = auth.setup(input))
     @PostMapping("/auth/login") fun login(@Valid @RequestBody input: LoginInput, request: HttpServletRequest) = ApiResponse(data = auth.login(input,request.remoteAddr))
-    @GetMapping("/auth/me") fun me(request: HttpServletRequest) = ApiResponse(data = owner(request))
+    @GetMapping("/auth/me") fun me(request: HttpServletRequest): ApiResponse<Map<String, Any>> {
+        val current = owner(request)
+        val expiresAt = auth.sessionExpiry(bearer(request))
+        return ApiResponse(data = buildMap {
+            put("id", current.id)
+            put("username", current.username)
+            if (expiresAt != null) put("expiresAt", expiresAt)
+        })
+    }
     @PostMapping("/auth/logout") fun logout(request: HttpServletRequest): ApiResponse<Boolean> { auth.logout(bearer(request)); return ApiResponse(data = true) }
 }
 

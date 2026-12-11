@@ -411,6 +411,20 @@ class AppState extends ChangeNotifier {
           if (owner['id'] != ownerId) {
             throw const ApiFailure('登录状态已改变', 401);
           }
+          if (owner['expiresAt'] is int) {
+            unawaited(
+              storage
+                  .setPreference(
+                    'owner:$serverUrl',
+                    jsonEncode({
+                      'id': owner['id'],
+                      'username': owner['username'],
+                      'expiresAt': owner['expiresAt'],
+                    }),
+                  )
+                  .catchError((Object _) {}),
+            );
+          }
           initialized = true;
           await _startRefresh(
             sync: true,
