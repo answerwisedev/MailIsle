@@ -949,8 +949,13 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
     }
     override fun archive(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
         val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
-        val target=archiveDestination(selectableFolders(store))
-            ?: throw ApiException(422,"未能确定原邮箱的归档文件夹，请使用“移动到文件夹”手动选择")
+        val target=archiveDestination(selectableFolders(store)) ?: run {
+            // Providers like QQ Mail / Exmail don't ship a default \Archive folder; create one on first archive.
+            val candidate = store.defaultFolder.getFolder("Archive")
+            if (candidate.exists() || runCatching { candidate.create(Folder.HOLDS_MESSAGES) }.getOrDefault(false)) {
+                candidate
+            } else null
+        } ?: throw ApiException(422,"未能确定或创建原邮箱的归档文件夹，请使用“移动到文件夹”手动选择")
         if (target.fullName == source.fullName) throw ApiException(409,"邮件已在归档文件夹中")
         val message=find(source,locator)
         try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),"归档文件夹") }

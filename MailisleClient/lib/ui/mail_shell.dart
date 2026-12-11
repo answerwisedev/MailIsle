@@ -38,6 +38,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   List<MailSummary>? _labelResults;
   final _expandedThreads = <String>{};
   final _selectedIds = <String>{};
+  final _pendingArchiveIds = <String>{};
+  final _pendingArchiveTimers = <String, Timer>{};
+  final _pendingArchiveItems = <String, MailSummary>{};
   Timer? _syncTimer;
   int _watchGeneration = 0;
   Completer<void>? _watchAbort;
@@ -177,6 +180,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    for (final entry in _pendingArchiveTimers.entries.toList()) {
+      entry.value.cancel();
+      final mail = _pendingArchiveItems.remove(entry.key);
+      if (mail != null) {
+        unawaited(context.read<AppState>().archiveMessage(mail).catchError((_) {}));
+      }
+    }
+    _pendingArchiveTimers.clear();
     WidgetsBinding.instance.removeObserver(this);
     _syncTimer?.cancel();
     _watchGeneration++;
@@ -212,6 +223,49 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         .trim()
         .toLowerCase();
     return '${m.accountId}|${cleaned.isEmpty ? m.id : cleaned}';
+  }
+
+  void _scheduleSwipeArchive(AppState state, MailSummary m) {
+    HapticFeedback.mediumImpact();
+    _pendingArchiveTimers.remove(m.id)?.cancel();
+    _pendingArchiveItems[m.id] = m;
+    setState(() => _pendingArchiveIds.add(m.id));
+    Future<void> commit() async {
+      _pendingArchiveTimers.remove(m.id);
+      final target = _pendingArchiveItems.remove(m.id);
+      if (target == null) return;
+      try {
+        await state.archiveMessage(target);
+        if (mounted) setState(() => _pendingArchiveIds.remove(target.id));
+      } catch (e) {
+        if (mounted) {
+          setState(() => _pendingArchiveIds.remove(target.id));
+          showError(context, e);
+        }
+      }
+    }
+
+    _pendingArchiveTimers[m.id] = Timer(
+      const Duration(milliseconds: 3200),
+      () => unawaited(commit()),
+    );
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 3),
+        content: const Text('已归档'),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () {
+            _pendingArchiveTimers.remove(m.id)?.cancel();
+            _pendingArchiveItems.remove(m.id);
+            if (mounted) setState(() => _pendingArchiveIds.remove(m.id));
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _selectLabelFilter(AppState state, String? labelId) async {
@@ -714,9 +768,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             for (final c in state.conversations)
               c.contactEmail.trim().toLowerCase(): c.category,
           };
-    final messages = filteringStatus
+    final messages = (filteringStatus || _pendingArchiveIds.isNotEmpty)
         ? matchingText
               .where((message) {
+                if (_pendingArchiveIds.contains(message.id)) return false;
                 return (!_unreadOnly || message.unread) &&
                     (!_starredOnly || message.starred) &&
                     (!_attachmentsOnly || message.attachmentNames.isNotEmpty) &&
@@ -1241,8 +1296,24 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                         ),
                       );
                       if (_selecting) return rowWidget;
+                      final canArchive =
+                          !state.isTrashMessage(m) &&
+                          !state.folder.toLowerCase().contains('archive') &&
+                          state.folder != '归档';
+                      final archiveInk = isDarkTheme(context)
+                          ? const Color(0xFFF0B97A)
+                          : const Color(0xFF805638);
                       return Dismissible(
                         key: ValueKey(m.id),
+                        direction: canArchive
+                            ? DismissDirection.horizontal
+                            : DismissDirection.startToEnd,
+                        dismissThresholds: const {
+                          DismissDirection.startToEnd: 0.24,
+                          DismissDirection.endToStart: 0.28,
+                        },
+                        movementDuration: const Duration(milliseconds: 180),
+                        resizeDuration: const Duration(milliseconds: 160),
                         background: Container(
                           color: softAccentBg(context),
                           alignment: Alignment.centerLeft,
@@ -1250,7 +1321,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                           child: Row(
                             children: [
                               Icon(
-                                Icons.mark_email_read_outlined,
+                                m.unread
+                                    ? Icons.mark_email_read_outlined
+                                    : Icons.mark_email_unread_outlined,
                                 color: accentColor(context),
                               ),
                               const SizedBox(width: 8),
@@ -1268,49 +1341,49 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                           color: warningBg(context),
                           alignment: Alignment.centerRight,
                           padding: const EdgeInsets.symmetric(horizontal: 20),
-                          child: const Row(
+                          child: Row(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
                               Text(
                                 '归档',
                                 style: TextStyle(
-                                  color: Color(0xFF805638),
+                                  color: archiveInk,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              SizedBox(width: 8),
+                              const SizedBox(width: 8),
                               Icon(
                                 Icons.archive_outlined,
-                                color: Color(0xFF805638),
+                                color: archiveInk,
                               ),
                             ],
                           ),
                         ),
                         confirmDismiss: (direction) async {
-                          try {
-                            if (direction == DismissDirection.startToEnd) {
-                              await state.markSeen(m, m.unread);
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      m.unread ? '已标为已读' : '已标为未读',
-                                    ),
-                                  ),
-                                );
-                              }
-                              return false;
-                            }
-                            await state.archiveMessage(m);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('已归档')),
-                              );
-                            }
+                          if (direction == DismissDirection.startToEnd) {
+                            HapticFeedback.lightImpact();
+                            final markRead = m.unread;
+                            unawaited(
+                              state.markSeen(m, markRead).catchError((Object e) {
+                                if (context.mounted) showError(context, e);
+                              }),
+                            );
+                            final messenger = ScaffoldMessenger.maybeOf(context);
+                            messenger?.hideCurrentSnackBar();
+                            messenger?.showSnackBar(
+                              SnackBar(
+                                behavior: SnackBarBehavior.floating,
+                                duration: const Duration(milliseconds: 1800),
+                                content: Text(markRead ? '已标为已读' : '已标为未读'),
+                              ),
+                            );
                             return false;
-                          } catch (e) {
-                            if (context.mounted) showError(context, e);
-                            return false;
+                          }
+                          return canArchive;
+                        },
+                        onDismissed: (direction) {
+                          if (direction == DismissDirection.endToStart) {
+                            _scheduleSwipeArchive(state, m);
                           }
                         },
                         child: rowWidget,
