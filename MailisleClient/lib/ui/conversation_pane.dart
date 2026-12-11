@@ -976,28 +976,45 @@ class _ChatPaneState extends State<ChatPane> {
         _scope == _state.scope;
     final finishAction = _state.beginConversationMailAction(entry.id);
     if (finishAction == null) return;
-    final trash = action == ChatMailAction.trash;
+    final removesFromThread =
+        action == ChatMailAction.trash ||
+        action == ChatMailAction.archive ||
+        action == ChatMailAction.spam;
+    final actionSegment = switch (action) {
+      ChatMailAction.trash => 'trash',
+      ChatMailAction.archive => 'archive',
+      ChatMailAction.spam => 'spam',
+      ChatMailAction.star || ChatMailAction.unstar => 'starred',
+    };
     MailSummary? updatedSummary;
     try {
       _invalidateMailPages();
       _timelineETag = null;
-      if (trash) _state.invalidateConversationPreviews(entry.id);
+      if (removesFromThread) _state.invalidateConversationPreviews(entry.id);
       final path =
           '/conversations/${Uri.encodeComponent(entry.conversationId)}/messages/${Uri.encodeComponent(entry.id)}';
       final result = await _state.api.request(
-        trash ? 'POST' : 'PATCH',
-        '$path/${trash ? 'trash' : 'starred'}',
-        body: trash ? null : {'starred': action == ChatMailAction.star},
+        removesFromThread ? 'POST' : 'PATCH',
+        '$path/$actionSegment',
+        body: removesFromThread
+            ? null
+            : {'starred': action == ChatMailAction.star},
       );
-      if (!trash) updatedSummary = MailSummary.fromJson(result as Json);
+      if (!removesFromThread) {
+        updatedSummary = MailSummary.fromJson(result as Json);
+      }
     } on ApiFailure catch (error) {
       if (error.status == 401 && sameSession()) {
         await _state.reportFailure(error);
       }
       if (error.status == null) {
-        throw ApiFailure(
-          trash ? '移入垃圾箱的结果待确认，请刷新并检查原邮箱后再操作' : '收藏状态暂未确认，请刷新后重试',
-        );
+        final message = switch (action) {
+          ChatMailAction.trash => '移入垃圾箱的结果待确认，请刷新并检查原邮箱后再操作',
+          ChatMailAction.archive => '归档结果待确认，请刷新并检查原邮箱后再操作',
+          ChatMailAction.spam => '标记垃圾邮件的结果待确认，请刷新并检查原邮箱后再操作',
+          ChatMailAction.star || ChatMailAction.unstar => '收藏状态暂未确认，请刷新后重试',
+        };
+        throw ApiFailure(message);
       }
       rethrow;
     } finally {
@@ -1020,7 +1037,7 @@ class _ChatPaneState extends State<ChatPane> {
     if (!mounted || _closing || !sameSession()) return;
     _invalidateMailPages();
     setState(() {
-      if (trash) {
+      if (removesFromThread) {
         _entries = _entries.where((e) => e.id != entry.id).toList();
         _older.remove(entry.id);
         if (_focused?.id == entry.id) _focused = null;
@@ -1043,16 +1060,16 @@ class _ChatPaneState extends State<ChatPane> {
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
-          trash
-              ? '已移入垃圾箱'
-              : action == ChatMailAction.star
-              ? '已收藏'
-              : '已取消收藏',
-        ),
+        content: Text(switch (action) {
+          ChatMailAction.trash => '已移入垃圾箱',
+          ChatMailAction.archive => '已归档',
+          ChatMailAction.spam => '已标记为垃圾邮件',
+          ChatMailAction.star => '已收藏',
+          ChatMailAction.unstar => '已取消收藏',
+        }),
       ),
     );
-    if (trash) await _reload();
+    if (removesFromThread) await _reload();
     await _state.loadConversations();
   }
 
@@ -1133,15 +1150,20 @@ class _ChatPaneState extends State<ChatPane> {
   Future<void> _original(ChatEntry entry) async {
     final future = _bodyFor(entry);
     _originalBody = future;
+    var mutated = false;
     try {
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
-          builder: (_) => Scaffold(
+          builder: (routeContext) => Scaffold(
             appBar: AppBar(title: const Text('原始邮件')),
             body: MessageReader(
               future: future,
               initialDetail: _loadedBodies[future] ?? entry.cachedDetail,
+              onDeleted: () {
+                mutated = true;
+                Navigator.of(routeContext).maybePop();
+              },
             ),
           ),
         ),
@@ -1150,6 +1172,12 @@ class _ChatPaneState extends State<ChatPane> {
       if (identical(_originalBody, future)) {
         _originalBody = null;
         _state.cancelAbandonedConversationBodies();
+      }
+      if (mutated && mounted && !_closing) {
+        _state.invalidateConversationPreviews(entry.id);
+        _invalidateMailPages();
+        unawaited(_reload());
+        unawaited(_state.loadConversations());
       }
     }
   }

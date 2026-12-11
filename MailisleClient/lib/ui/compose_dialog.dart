@@ -14,9 +14,100 @@ import '../models.dart';
 import 'draft_attachments.dart';
 import 'theme.dart';
 
+String normalizeReplySubject(String subject) {
+  final trimmed = subject.trim();
+  if (trimmed.isEmpty) return 'Re:';
+  return RegExp(r'^re\s*:', caseSensitive: false).hasMatch(trimmed)
+      ? trimmed
+      : 'Re: $trimmed';
+}
+
+String normalizeForwardSubject(String subject) {
+  final trimmed = subject.trim();
+  if (trimmed.isEmpty) return 'Fwd:';
+  return RegExp(r'^(fwd?|fw)\s*:', caseSensitive: false).hasMatch(trimmed)
+      ? trimmed
+      : 'Fwd: $trimmed';
+}
+
+({List<String> to, List<String> cc}) buildReplyAllRecipients(
+  MailDetail detail,
+  Iterable<String> ownAddresses,
+) {
+  final own = ownAddresses
+      .map((e) => e.trim().toLowerCase())
+      .where((e) => e.isNotEmpty)
+      .toSet();
+  final toSeen = <String>{};
+  final to = <String>[];
+  void addTo(String raw) {
+    final addr = raw.trim();
+    final key = addr.toLowerCase();
+    if (addr.isEmpty || own.contains(key) || !toSeen.add(key)) return;
+    to.add(addr);
+  }
+
+  final replyTargets = detail.summary.replyTo.isNotEmpty
+      ? detail.summary.replyTo
+      : [detail.summary.from];
+  for (final item in replyTargets) {
+    addTo(item.email);
+  }
+  for (final item in detail.to) {
+    addTo(item.email);
+  }
+  if (to.isEmpty) {
+    final fallback = detail.summary.from.email.trim();
+    if (fallback.isNotEmpty) {
+      to.add(fallback);
+      toSeen.add(fallback.toLowerCase());
+    }
+  }
+
+  final ccSeen = <String>{...toSeen};
+  final cc = <String>[];
+  for (final item in detail.cc) {
+    final addr = item.email.trim();
+    final key = addr.toLowerCase();
+    if (addr.isEmpty || own.contains(key) || !ccSeen.add(key)) continue;
+    cc.add(addr);
+  }
+  return (to: to, cc: cc);
+}
+
+String _formatIdentity(SenderIdentity id) =>
+    id.name.trim().isNotEmpty ? '${id.name.trim()} <${id.email}>' : id.email;
+
+String buildForwardBody(MailDetail detail) {
+  final time = DateTime.fromMillisecondsSinceEpoch(detail.summary.receivedAt)
+      .toLocal()
+      .toString()
+      .substring(0, 16);
+  final headerLines = <String>[
+    '---------- 转发的邮件 ----------',
+    '发件人: ${_formatIdentity(detail.summary.from)}',
+    '时间: $time',
+    '主题: ${detail.summary.subject}',
+    if (detail.to.isNotEmpty)
+      '收件人: ${detail.to.map(_formatIdentity).join(', ')}',
+    if (detail.cc.isNotEmpty)
+      '抄送: ${detail.cc.map(_formatIdentity).join(', ')}',
+  ];
+  return '\n\n${headerLines.join('\n')}\n\n${detail.bodyText}';
+}
+
+String composeBodyWithSignature(String signature, [String quote = '']) {
+  final sig = signature.trim();
+  if (sig.isEmpty) return quote;
+  if (quote.isEmpty) return '\n\n-- \n$sig';
+  return '\n\n-- \n$sig$quote';
+}
+
 Future<void> showCompose(
   BuildContext context, {
   MailDetail? reply,
+  bool replyAll = false,
+  MailDetail? forward,
   DraftSummary? draft,
 }) async {
   final state = context.read<AppState>();
@@ -27,13 +118,26 @@ Future<void> showCompose(
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => ComposeDialog(reply: reply, draft: draft),
+    builder: (_) => ComposeDialog(
+      reply: reply,
+      replyAll: replyAll,
+      forward: forward,
+      draft: draft,
+    ),
   );
 }
 
 class ComposeDialog extends StatefulWidget {
-  const ComposeDialog({super.key, this.reply, this.draft});
+  const ComposeDialog({
+    super.key,
+    this.reply,
+    this.replyAll = false,
+    this.forward,
+    this.draft,
+  });
   final MailDetail? reply;
+  final bool replyAll;
+  final MailDetail? forward;
   final DraftSummary? draft;
   @override
   State<ComposeDialog> createState() => _ComposeDialogState();
@@ -56,46 +160,72 @@ class _ComposeDialogState extends State<ComposeDialog> {
   bool _busy = false,
       _bound = false,
       _restoring = false,
-      _pickingAttachments = false;
+      _pickingAttachments = false,
+      _loadingForwardAttachments = false;
   Json? _submitted;
   List<DraftAttachment> _attachments = [];
+  String? _defaultSignatureOnly;
+  final _forwardAbort = Completer<void>();
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_bound) return;
     _bound = true;
-    final state = context.read<AppState>(), reply = widget.reply;
+    final state = context.read<AppState>();
+    final reply = widget.reply;
+    final forward = widget.forward;
+    final source = reply ?? forward;
     _state = state;
     _scope = state.scope;
     final slot =
         widget.draft?.slot ??
-        (reply == null
-            ? 'draft'
-            : 'reply-draft:${sha256.convert(utf8.encode('${reply.summary.accountId}|${reply.summary.id}'))}');
+        (reply != null
+            ? '${widget.replyAll ? 'reply-all-draft' : 'reply-draft'}:${sha256.convert(utf8.encode('${reply.summary.accountId}|${reply.summary.id}'))}'
+            : forward != null
+            ? 'forward-draft:${sha256.convert(utf8.encode('${forward.summary.accountId}|${forward.summary.id}'))}'
+            : 'draft');
     _draftSync = DraftSync(state, slot, selected: widget.draft);
-    final a = reply == null
+    final a = source == null
         ? state.accounts.first
-        : state.account(reply.summary.accountId) ?? state.accounts.first;
+        : state.account(source.summary.accountId) ?? state.accounts.first;
     _accountId = a.id;
     _from = a.email;
-    if (reply != null) {
-      _inReplyTo = reply.messageId;
+    if (source != null) {
       _from =
           a.identities
               .where(
-                (i) => reply.to.any(
+                (i) => source.to.any(
                   (r) => r.email.toLowerCase() == i.email.toLowerCase(),
                 ),
               )
               .firstOrNull
               ?.email ??
           a.email;
-      _to.text = reply.summary.from.email;
-      _subject.text = reply.summary.subject.toLowerCase().startsWith('re:')
-          ? reply.summary.subject
-          : 'Re: ${reply.summary.subject}';
-      _body.text =
+    }
+    final sig = state.signatureFor(a.id, _from);
+    if (reply != null) {
+      _inReplyTo = reply.messageId;
+      if (widget.replyAll) {
+        final recipients = buildReplyAllRecipients(reply, state.ownAddresses);
+        _to.text = recipients.to.join(', ');
+        _cc.text = recipients.cc.join(', ');
+      } else {
+        final replyTo = reply.summary.replyTo.isNotEmpty
+            ? reply.summary.replyTo.first.email
+            : reply.summary.from.email;
+        _to.text = replyTo;
+      }
+      _subject.text = normalizeReplySubject(reply.summary.subject);
+      final quote =
           '\n\n—— 原始邮件 ——\n> ${reply.bodyText.replaceAll('\n', '\n> ')}';
+      _body.text = composeBodyWithSignature(sig, quote);
+    } else if (forward != null) {
+      _subject.text = normalizeForwardSubject(forward.summary.subject);
+      _body.text = composeBodyWithSignature(sig, buildForwardBody(forward));
+    } else if (sig.isNotEmpty) {
+      _body.text = composeBodyWithSignature(sig);
+      _defaultSignatureOnly = _body.text.trim();
     }
     _restoring = true;
     unawaited(_restoreDraft());
@@ -140,6 +270,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
           _subject.text = initialSubject;
           _body.text = initialBody;
         }
+        if (widget.forward != null && state.authenticated && state.scope == scope) {
+          unawaited(_loadForwardAttachments(widget.forward!));
+        }
         return;
       }
       final saved = snapshot.data;
@@ -177,8 +310,64 @@ class _ComposeDialogState extends State<ComposeDialog> {
     }
   }
 
+  Future<void> _loadForwardAttachments(MailDetail forward) async {
+    final candidates = forward.attachments.where((a) => !a.inline).toList();
+    if (candidates.isEmpty) return;
+    if (mounted) setState(() => _loadingForwardAttachments = true);
+    var totalBytes = _attachments.fold<int>(0, (sum, f) => sum + f.bytes.length);
+    final loaded = <DraftAttachment>[];
+    var skipped = 0;
+    try {
+      for (final att in candidates) {
+        if (!mounted || _forwardAbort.isCompleted) return;
+        if (_attachments.length + loaded.length >= maxSendAttachments) {
+          skipped++;
+          continue;
+        }
+        if (att.size > 0 && totalBytes + att.size > maxSendAttachmentBytes) {
+          skipped++;
+          continue;
+        }
+        try {
+          final bytes = await _state.api.attachment(
+            att.downloadMessageId ?? forward.summary.id,
+            att.part,
+            abortTrigger: _forwardAbort.future,
+            rejectFileSize: (size) =>
+                totalBytes + size > maxSendAttachmentBytes
+                ? const ApiFailure('附件总大小超出 10 MB 限制')
+                : null,
+          );
+          if (!mounted || _forwardAbort.isCompleted) return;
+          if (totalBytes + bytes.length > maxSendAttachmentBytes) {
+            skipped++;
+            continue;
+          }
+          totalBytes += bytes.length;
+          loaded.add(DraftAttachment(const Uuid().v4(), att.name, bytes));
+        } catch (_) {
+          skipped++;
+        }
+      }
+      if (mounted && !_forwardAbort.isCompleted) {
+        setState(() {
+          if (loaded.isNotEmpty) {
+            _attachments = [..._attachments, ...loaded];
+          }
+          if (skipped > 0) {
+            _error = '已携带 ${loaded.length} 个原附件，另有 $skipped 个附件因超过限制或读取失败未能附带。';
+          }
+        });
+        if (loaded.isNotEmpty) _scheduleSave();
+      }
+    } finally {
+      if (mounted) setState(() => _loadingForwardAttachments = false);
+    }
+  }
+
   @override
   void dispose() {
+    if (!_forwardAbort.isCompleted) _forwardAbort.complete();
     if (_bound) _draftSync.cancelRestore();
     if (_saveTimer?.isActive == true && !_busy && !_restoring) {
       unawaited(_persist().catchError((Object _) {}));
@@ -215,17 +404,20 @@ class _ComposeDialogState extends State<ComposeDialog> {
     if (_state.scope != _scope || _state.account(_accountId ?? '') == null) {
       return;
     }
+    final bodyTrimmed = _body.text.trim();
+    final hasBody =
+        bodyTrimmed.isNotEmpty && bodyTrimmed != _defaultSignatureOnly;
     await _draftSync.save(
       _draft(),
       _attachments,
       waitForLookup: waitForLookup,
       meaningful:
           _attachments.isNotEmpty ||
+          hasBody ||
           [
             _to,
             _cc,
             _subject,
-            _body,
           ].any((controller) => controller.text.trim().isNotEmpty),
     );
     if (mounted) {
@@ -454,7 +646,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
         ],
       );
     }
-    final waiting = _busy || _restoring || _pickingAttachments;
+    final waiting =
+        _busy || _restoring || _pickingAttachments || _loadingForwardAttachments;
     final locked = _status != null || waiting;
     final height = MediaQuery.sizeOf(context).height;
     return PopScope(
@@ -474,7 +667,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        widget.reply == null ? '写一封邮件' : '回复邮件',
+                        widget.forward != null
+                            ? '转发邮件'
+                            : widget.reply != null
+                            ? (widget.replyAll ? '回复全部' : '回复邮件')
+                            : '写一封邮件',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                     ),
@@ -602,6 +799,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
                             label: const Text('添加附件'),
                           ),
                         ),
+                        if (_loadingForwardAttachments)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              '正在携带原邮件附件…',
+                              style: TextStyle(fontSize: 12, color: muted),
+                            ),
+                          ),
                         if (_attachments.isNotEmpty)
                           DraftAttachmentChips(
                             files: _attachments,

@@ -32,6 +32,7 @@ const formAuthType = ref<MailAuthType>('PASSWORD')
 const formSecret = ref('')
 const formVerify = ref(true)
 const formSaveSentCopy = ref(false)
+const formSignature = ref('')
 const discovering = ref(false)
 const discoverHint = ref('')
 const saving = ref(false)
@@ -64,6 +65,7 @@ function resetManualForm() {
   formSecret.value = ''
   formVerify.value = true
   formSaveSentCopy.value = false
+  formSignature.value = ''
   discoverHint.value = ''
 }
 
@@ -85,6 +87,7 @@ function startEditAccount(acc: AccountView) {
   formSecret.value = ''
   formVerify.value = true
   formSaveSentCopy.value = Boolean(acc.saveSentCopy)
+  formSignature.value = acc.signature || ''
   discoverHint.value = '留空凭据可保留当前已加密保存的授权码 / 令牌（修改主机或认证方式需重填）。'
   activeTab.value = 'manual'
 }
@@ -165,7 +168,8 @@ async function handleSaveManual() {
       identities: [],
       verifyConnection: formVerify.value,
       saveSentCopy: formSaveSentCopy.value,
-      jmapUrl: formProtocol.value === 'JMAP' ? formJmapUrl.value.trim() : null
+      jmapUrl: formProtocol.value === 'JMAP' ? formJmapUrl.value.trim() : null,
+      signature: formSignature.value.trim()
     }
     await mail.saveAccount(input, editingAccountId.value || undefined)
     feedback.value = { kind: 'success', text: editingAccountId.value ? '邮箱配置已更新' : '邮箱连接已保存并开始同步' }
@@ -376,6 +380,9 @@ onBeforeUnmount(() => {
                   <template v-else>
                     IMAP {{ acc.imap.host }}:{{ acc.imap.port }} · SMTP {{ acc.smtp.host }}:{{ acc.smtp.port }}
                   </template>
+                </div>
+                <div v-if="acc.signature" class="mt-1 truncate text-[11px] text-[#145a46]">
+                  签名：{{ acc.signature }}
                 </div>
               </div>
 
@@ -616,6 +623,17 @@ onBeforeUnmount(() => {
                 class="mt-1 w-full rounded-lg border border-[#b9cabd] px-2.5 py-1.5 text-sm"
               >
             </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-[#142e2a]">发件签名（可选，写信/回复/转发时自动附加）</label>
+            <textarea
+              v-model="formSignature"
+              rows="3"
+              maxlength="2000"
+              placeholder="例如：\nBest regards,\nYour Name"
+              class="mt-1 w-full resize-y rounded-lg border border-[#b9cabd] px-2.5 py-1.5 text-xs text-[#142e2a]"
+            />
           </div>
 
           <div class="flex flex-wrap items-center gap-4 text-xs text-[#142e2a]">

@@ -27,6 +27,7 @@ const historyAttachmentOnly = ref(false)
 const showAccountsModal = ref(false)
 const showDraftsModal = ref(false)
 const showComposeModal = ref(false)
+const composeMode = ref<'new' | 'reply' | 'replyAll' | 'forward' | 'draft'>('new')
 const composeReplyDetail = ref<MessageDetail | null>(null)
 const composeInitialDraft = ref<DraftSummary | null>(null)
 
@@ -88,6 +89,7 @@ async function handleLogout() {
 }
 
 function openNewCompose() {
+  composeMode.value = 'new'
   composeReplyDetail.value = null
   composeInitialDraft.value = null
   showComposeModal.value = true
@@ -95,6 +97,23 @@ function openNewCompose() {
 
 function openReplyCompose(detail: MessageDetail) {
   readerOpen.value = false
+  composeMode.value = 'reply'
+  composeReplyDetail.value = detail
+  composeInitialDraft.value = null
+  showComposeModal.value = true
+}
+
+function openReplyAllCompose(detail: MessageDetail) {
+  readerOpen.value = false
+  composeMode.value = 'replyAll'
+  composeReplyDetail.value = detail
+  composeInitialDraft.value = null
+  showComposeModal.value = true
+}
+
+function openForwardCompose(detail: MessageDetail) {
+  readerOpen.value = false
+  composeMode.value = 'forward'
   composeReplyDetail.value = detail
   composeInitialDraft.value = null
   showComposeModal.value = true
@@ -102,6 +121,7 @@ function openReplyCompose(detail: MessageDetail) {
 
 function openDraftInCompose(draft: DraftSummary) {
   showDraftsModal.value = false
+  composeMode.value = 'draft'
   composeReplyDetail.value = null
   composeInitialDraft.value = draft
   showComposeModal.value = true
@@ -177,6 +197,55 @@ async function handleReaderTrash(detail: MessageDetail) {
   if (readerContext.value?.kind === 'conversation') {
     await mail.trashConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
     readerOpen.value = false
+  } else {
+    try {
+      await mail.trashMail(detail.summary.id)
+      readerOpen.value = false
+    } catch (err) {
+      mail.showToast(err instanceof Error ? err.message : '移入垃圾箱失败', 'error')
+    }
+  }
+}
+
+async function handleReaderArchive(detail: MessageDetail) {
+  if (readerContext.value?.kind === 'conversation') {
+    await mail.archiveConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
+    readerOpen.value = false
+  } else {
+    try {
+      await mail.archiveMail(detail.summary.id)
+      readerOpen.value = false
+    } catch (err) {
+      mail.showToast(err instanceof Error ? err.message : '归档失败', 'error')
+    }
+  }
+}
+
+async function handleReaderSpam(detail: MessageDetail) {
+  if (readerContext.value?.kind === 'conversation') {
+    await mail.spamConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
+    readerOpen.value = false
+  } else {
+    try {
+      await mail.spamMail(detail.summary.id)
+      readerOpen.value = false
+    } catch (err) {
+      mail.showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
+    }
+  }
+}
+
+async function handleReaderMove(detail: MessageDetail, targetFolder: string) {
+  if (readerContext.value?.kind === 'conversation') {
+    await mail.moveConversationMessage(readerContext.value.conversationId, readerContext.value.messageId, targetFolder)
+    readerOpen.value = false
+  } else {
+    try {
+      await mail.moveMail(detail.summary.id, targetFolder)
+      readerOpen.value = false
+    } catch (err) {
+      mail.showToast(err instanceof Error ? err.message : '移动文件夹失败', 'error')
+    }
   }
 }
 
@@ -506,18 +575,24 @@ async function runRemoteHistorySearch(append = false) {
       :detail="readerDetail"
       :loading="readerLoading"
       :error="readerError"
-      :allow-trash="readerContext?.kind === 'conversation'"
+      :allow-trash="true"
       :allow-permanent-delete="readerContext?.kind === 'mail'"
       @close="readerOpen = false"
       @reply="openReplyCompose"
+      @reply-all="openReplyAllCompose"
+      @forward="openForwardCompose"
       @toggle-star="handleReaderToggleStar"
       @toggle-seen="handleReaderToggleSeen"
+      @archive="handleReaderArchive"
+      @spam="handleReaderSpam"
+      @move="handleReaderMove"
       @trash="handleReaderTrash"
       @permanent-delete="handleReaderPermanentDelete"
     />
 
     <AppComposeModal
       v-if="showComposeModal"
+      :mode="composeMode"
       :reply-detail="composeReplyDetail"
       :initial-draft="composeInitialDraft"
       @close="showComposeModal = false"

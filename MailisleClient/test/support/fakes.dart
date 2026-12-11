@@ -186,7 +186,11 @@ AppState testState({
       if (path.contains('/drafts') && onDraftRequest != null) {
         return onDraftRequest(request);
       }
-      if (path.endsWith('/starred') || path.endsWith('/trash')) {
+      if (path.endsWith('/starred') ||
+          path.endsWith('/trash') ||
+          path.endsWith('/archive') ||
+          path.endsWith('/spam') ||
+          path.endsWith('/move')) {
         if (onMailAction != null) return onMailAction(request);
         if (path.endsWith('/starred')) {
           return jsonResponse({

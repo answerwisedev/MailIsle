@@ -73,6 +73,10 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "oauthProviders" to oauth.views(),
         "conversationView" to true,
         "conversationReadConfirmation" to true,
+        "archive" to true,
+        "spam" to true,
+        "moveFolder" to true,
+        "signatures" to true,
         "pushNotifications" to false,
         "maxAttachmentBytes" to 10 * 1024 * 1024,
         "maxSendAttachmentBytes" to MAX_SEND_ATTACHMENT_BYTES,
@@ -162,6 +166,16 @@ class ConversationController(private val service: ConversationService, mapper: O
     @PostMapping("/{id}/messages/{messageId}/trash") fun trash(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.trash(owner(request).id,id,messageId); return ApiResponse(data=true)
     }
+    @PostMapping("/{id}/messages/{messageId}/archive") fun archive(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.archive(owner(request).id,id,messageId); return ApiResponse(data=true)
+    }
+    @PostMapping("/{id}/messages/{messageId}/spam") fun spam(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.markSpam(owner(request).id,id,messageId); return ApiResponse(data=true)
+    }
+    @PostMapping("/{id}/messages/{messageId}/move") fun move(@PathVariable id: String, @PathVariable messageId: String,
+        @Valid @RequestBody input: MoveInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.move(owner(request).id,id,messageId,input.folder); return ApiResponse(data=true)
+    }
 }
 
 @RestController
@@ -226,6 +240,18 @@ class MailController(private val service: MailService, private val send: SendSer
     }
     @PatchMapping("/messages/{id}/seen") fun seen(@PathVariable id: String, @RequestBody input: SeenInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.seen(owner(request).id,id,input.seen); return ApiResponse(data = true)
+    }
+    @PostMapping("/messages/{id}/trash") fun trash(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.trash(owner(request).id,id); return ApiResponse(data = true)
+    }
+    @PostMapping("/messages/{id}/archive") fun archive(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.archive(owner(request).id,id); return ApiResponse(data = true)
+    }
+    @PostMapping("/messages/{id}/spam") fun spam(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.markSpam(owner(request).id,id); return ApiResponse(data = true)
+    }
+    @PostMapping("/messages/{id}/move") fun move(@PathVariable id: String, @Valid @RequestBody input: MoveInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.move(owner(request).id,id,input.folder); return ApiResponse(data = true)
     }
     @DeleteMapping("/messages/{id}") fun permanentlyDelete(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.permanentlyDelete(owner(request).id,id)

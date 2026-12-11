@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
-import type { AttachmentView, MessageDetail } from '~/types/mailisle'
+import { useMailStore } from '~/stores/mail'
+import type { AttachmentView, FolderView, MessageDetail } from '~/types/mailisle'
 import { formatAddress, formatBytes, formatMailTime, isImageAttachment, isPdfAttachment } from '~/utils/format'
 import { sanitizeMailHtml } from '~/utils/mailHtml'
 
@@ -15,13 +16,19 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   reply: [detail: MessageDetail]
+  replyAll: [detail: MessageDetail]
+  forward: [detail: MessageDetail]
   toggleStar: [detail: MessageDetail]
   toggleSeen: [detail: MessageDetail]
+  archive: [detail: MessageDetail]
+  spam: [detail: MessageDetail]
+  move: [detail: MessageDetail, targetFolder: string]
   trash: [detail: MessageDetail]
   permanentDelete: [detail: MessageDetail]
 }>()
 
 const auth = useAuthStore()
+const mail = useMailStore()
 
 const showExternalImages = ref(false)
 const preferPlainText = ref(false)
@@ -29,6 +36,29 @@ const cidBlobUrls = ref<Record<string, string>>({})
 const downloadingPart = ref<string | null>(null)
 const previewAttachment = ref<{ name: string; url: string; kind: 'image' | 'pdf' } | null>(null)
 const confirmDelete = ref(false)
+const showMoveMenu = ref(false)
+const accountFolders = ref<FolderView[]>([])
+const loadingFolders = ref(false)
+
+async function toggleMoveMenu() {
+  showMoveMenu.value = !showMoveMenu.value
+  if (showMoveMenu.value && props.detail?.summary.accountId) {
+    loadingFolders.value = true
+    try {
+      accountFolders.value = await mail.loadFolders(props.detail.summary.accountId)
+    } catch {
+      accountFolders.value = []
+    } finally {
+      loadingFolders.value = false
+    }
+  }
+}
+
+function selectMoveFolder(folderPath: string) {
+  if (!props.detail) return
+  showMoveMenu.value = false
+  emit('move', props.detail, folderPath)
+}
 
 function revokeBlobUrls() {
   for (const url of Object.values(cidBlobUrls.value)) {
@@ -187,14 +217,28 @@ async function handlePreview(att: AttachmentView) {
         </button>
         <button
           type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-3 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          class="rounded-lg border border-[#145a46] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
+          @click="emit('replyAll', detail)"
+        >
+          回复全部
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          @click="emit('forward', detail)"
+        >
+          转发
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('toggleSeen', detail)"
         >
           {{ detail.summary.unread ? '标为已读' : '标为未读' }}
         </button>
         <button
           type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-3 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('toggleStar', detail)"
         >
           {{ detail.summary.starred ? '★ 已收藏' : '☆ 收藏' }}
@@ -202,16 +246,59 @@ async function handlePreview(att: AttachmentView) {
         <button
           v-if="detail.bodyHtml"
           type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-3 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
           @click="preferPlainText = !preferPlainText"
         >
-          {{ preferPlainText ? '切换 HTML 视图' : '切换纯文本' }}
+          {{ preferPlainText ? 'HTML' : '纯文本' }}
         </button>
-        <div class="ml-auto flex items-center gap-2">
+        <div class="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            v-if="!detail.summary.inTrash"
+            type="button"
+            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+            @click="emit('archive', detail)"
+          >
+            归档
+          </button>
+          <button
+            v-if="!detail.summary.inTrash"
+            type="button"
+            class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+            @click="emit('spam', detail)"
+          >
+            垃圾邮件
+          </button>
+          <div class="relative">
+            <button
+              type="button"
+              class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+              @click="toggleMoveMenu"
+            >
+              移动到 ▾
+            </button>
+            <div
+              v-if="showMoveMenu"
+              class="absolute right-0 z-20 mt-1 max-h-60 w-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+            >
+              <div v-if="loadingFolders" class="px-3 py-2 text-[#52635c]">加载文件夹…</div>
+              <div v-else-if="accountFolders.length === 0" class="px-3 py-2 text-[#52635c]">暂无可选文件夹</div>
+              <button
+                v-for="folder in accountFolders"
+                :key="folder.path"
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-[#142e2a] hover:bg-[#e8f3ea]"
+                :disabled="folder.path === detail.summary.folder"
+                @click="selectMoveFolder(folder.path)"
+              >
+                <span class="truncate">{{ folder.name }}</span>
+                <span v-if="folder.path === detail.summary.folder" class="text-[10px] text-[#52635c]">当前</span>
+              </button>
+            </div>
+          </div>
           <button
             v-if="allowTrash && !detail.summary.inTrash"
             type="button"
-            class="rounded-lg border border-[#e3c4b8] bg-white px-3 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+            class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
             @click="emit('trash', detail)"
           >
             移入垃圾箱

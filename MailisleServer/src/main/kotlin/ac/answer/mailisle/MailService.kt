@@ -61,11 +61,41 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val account=accounts.get(ownerId,locator.accountId)
         mailboxLocks.withAccount(account.view.id) { gateways.forAccount(account).setStarred(account,locator,value) }
     }
-    fun trash(ownerId: String, id: String) {
+    fun trash(ownerId: String, id: String, evictCache: Boolean = true) {
         if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
         val locator=ids.decode(id)
         val account=accounts.get(ownerId,locator.accountId)
-        mailboxLocks.withAccount(account.view.id) { gateways.forAccount(account).trash(account,locator) }
+        mailboxLocks.withAccount(account.view.id) {
+            gateways.forAccount(account).trash(account,locator)
+            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
+        }
+    }
+    fun archive(ownerId: String, id: String, evictCache: Boolean = true) {
+        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
+        val locator=ids.decode(id)
+        val account=accounts.get(ownerId,locator.accountId)
+        mailboxLocks.withAccount(account.view.id) {
+            gateways.forAccount(account).archive(account,locator)
+            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
+        }
+    }
+    fun markSpam(ownerId: String, id: String, evictCache: Boolean = true) {
+        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
+        val locator=ids.decode(id)
+        val account=accounts.get(ownerId,locator.accountId)
+        mailboxLocks.withAccount(account.view.id) {
+            gateways.forAccount(account).markSpam(account,locator)
+            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
+        }
+    }
+    fun move(ownerId: String, id: String, targetFolder: String, evictCache: Boolean = true) {
+        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
+        val locator=ids.decode(id)
+        val account=accounts.get(ownerId,locator.accountId)
+        mailboxLocks.withAccount(account.view.id) {
+            gateways.forAccount(account).move(account,locator,targetFolder)
+            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
+        }
     }
     fun permanentlyDelete(ownerId: String, id: String) {
         val locator = ids.decode(id)

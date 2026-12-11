@@ -265,7 +265,8 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         session.role(boxes,"inbox"); session.role(boxes,"drafts"); session.role(boxes,"sent")
     }
     override fun folders(account: StoredAccount): List<FolderView> = Session(account).boxes().map {
-        FolderView(it.path("id").asText(""),it.path("name").asText(""),it.path("role").asText("") == "trash")
+        val role = it.path("role").asText("").takeIf { r -> r.isNotBlank() }
+        FolderView(it.path("id").asText(""),it.path("name").asText(""),role == "trash",role)
     }
     override fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary> {
         val session = Session(account); val boxes = session.boxes()
@@ -380,6 +381,34 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         val email = session.email(id,listOf("mailboxIds")); val trash = session.role(session.boxes(),"trash").path("id").asText("")
         if (email.path("mailboxIds").path(trash).asBoolean()) throw ApiException(409,"邮件已在垃圾箱中，请从邮件视图打开垃圾箱执行永久删除")
         session.update(id,mapOf("mailboxIds" to mapOf(trash to true)))
+    }
+    override fun archive(account: StoredAccount, locator: MessageLocator) {
+        val session = Session(account); val id = remote(locator)
+        val email = session.email(id,listOf("mailboxIds"))
+        val boxes = session.boxes()
+        val archive = boxes.firstOrNull { it.path("role").asText("") == "archive" }?.path("id")?.asText("")
+            ?: throw ApiException(422,"JMAP 服务未配置归档文件夹，请使用“移动到文件夹”手动选择")
+        if (email.path("mailboxIds").path(archive).asBoolean()) throw ApiException(409,"邮件已在归档文件夹中")
+        session.update(id,mapOf("mailboxIds" to mapOf(archive to true)))
+    }
+    override fun markSpam(account: StoredAccount, locator: MessageLocator) {
+        val session = Session(account); val id = remote(locator)
+        val email = session.email(id,listOf("mailboxIds"))
+        val boxes = session.boxes()
+        val junk = boxes.firstOrNull { it.path("role").asText("") == "junk" }?.path("id")?.asText("")
+            ?: throw ApiException(422,"JMAP 服务未配置垃圾邮件文件夹")
+        if (email.path("mailboxIds").path(junk).asBoolean()) throw ApiException(409,"邮件已在垃圾邮件文件夹中")
+        session.update(id,mapOf("mailboxIds" to mapOf(junk to true)))
+    }
+    override fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) {
+        val session = Session(account); val id = remote(locator)
+        val email = session.email(id,listOf("mailboxIds"))
+        val boxes = session.boxes()
+        val target = boxes.firstOrNull { it.path("id").asText("") == targetFolder || it.path("name").asText("") == targetFolder }
+            ?.path("id")?.asText("")
+            ?: throw ApiException(404,"目标文件夹不存在，请刷新文件夹列表")
+        if (email.path("mailboxIds").path(target).asBoolean()) throw ApiException(409,"邮件已在该文件夹中")
+        session.update(id,mapOf("mailboxIds" to mapOf(target to true)))
     }
     override fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) {
         val session = Session(account)

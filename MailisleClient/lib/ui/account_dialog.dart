@@ -28,7 +28,8 @@ class _AccountDialogState extends State<AccountDialog> {
       _email = TextEditingController(),
       _username = TextEditingController(),
       _secret = TextEditingController(),
-      _aliases = TextEditingController();
+      _aliases = TextEditingController(),
+      _signature = TextEditingController();
   final _imap = TextEditingController(),
       _jmap = TextEditingController(),
       _smtp = TextEditingController(),
@@ -213,6 +214,7 @@ class _AccountDialogState extends State<AccountDialog> {
           .where((i) => i.email != a.email)
           .map((i) => i.email)
           .join('\n');
+      _signature.text = a.signature;
     }
   }
 
@@ -251,6 +253,7 @@ class _AccountDialogState extends State<AccountDialog> {
       _username,
       _secret,
       _aliases,
+      _signature,
       _imap,
       _jmap,
       _smtp,
@@ -325,6 +328,7 @@ class _AccountDialogState extends State<AccountDialog> {
             .where((e) => e.isNotEmpty)
             .map((e) => {'email': e, 'name': name})
             .toList(),
+        'signature': _signature.text.trim(),
         'verifyConnection': _verify,
         'saveSentCopy': _saveSent,
       }, id: widget.account?.id);
@@ -517,6 +521,19 @@ class _AccountDialogState extends State<AccountDialog> {
         decoration: const InputDecoration(
           labelText: '其他发信地址（可选）',
           hintText: '每行一个已由服务商授权的地址',
+        ),
+      ),
+      const SizedBox(height: 14),
+      TextFormField(
+        enabled: !_busy,
+        controller: _signature,
+        minLines: 2,
+        maxLines: 5,
+        maxLength: 2000,
+        decoration: const InputDecoration(
+          labelText: '发件签名（可选）',
+          hintText: '写信、回复或转发时将自动附在邮件末尾',
+          counterText: '',
         ),
       ),
       const SizedBox(height: 8),

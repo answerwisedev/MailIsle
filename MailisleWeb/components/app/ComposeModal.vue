@@ -3,9 +3,22 @@ import { MAX_SEND_ATTACHMENT_BYTES, MAX_SEND_ATTACHMENTS } from '~/composables/u
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { DraftSummary, MessageDetail } from '~/types/mailisle'
-import { formatBytes, generateUuid, normalizeReplySubject, parseEmailList } from '~/utils/format'
+import {
+  buildForwardBody,
+  buildQuotedReplyBody,
+  buildReplyAllRecipients,
+  composeBodyWithSignature,
+  formatBytes,
+  generateUuid,
+  normalizeForwardSubject,
+  normalizeReplySubject,
+  parseEmailList
+} from '~/utils/format'
+
+export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft'
 
 const props = defineProps<{
+  mode?: ComposeMode
   replyDetail?: MessageDetail | null
   initialDraft?: DraftSummary | null
 }>()
@@ -32,9 +45,11 @@ const existingFileIds = ref<string[]>([])
 const existingFileNames = ref<string[]>([])
 const sending = ref(false)
 const savingDraft = ref(false)
+const loadingForwardFiles = ref(false)
 const draftHint = ref('')
 const errorMsg = ref<string | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const activeSignature = computed(() => mail.getSignatureForSender(accountId.value, fromEmail.value))
 
 const currentAccount = computed(() => mail.accounts.find(a => a.id === accountId.value) || null)
 
@@ -81,13 +96,68 @@ async function initFromProps() {
 
   if (props.replyDetail) {
     const d = props.replyDetail
+    const mode = props.mode || 'reply'
     accountId.value = d.summary.accountId || mail.accounts[0]?.id || ''
     fromEmail.value = d.summary.accountEmail || currentAccount.value?.email || ''
+    const sig = mail.getSignatureForSender(accountId.value, fromEmail.value)
+
+    if (mode === 'forward') {
+      toText.value = ''
+      ccText.value = ''
+      subject.value = normalizeForwardSubject(d.summary.subject)
+      inReplyTo.value = null
+      bodyText.value = composeBodyWithSignature('', sig, buildForwardBody(d))
+      // Carry over downloadable attachments from the original email (within 8-file / 10MB cap)
+      const originalAtts = (d.attachments || []).filter(a => !(a.inline && a.contentId))
+      if (originalAtts.length > 0) {
+        loadingForwardFiles.value = true
+        try {
+          const loaded: File[] = []
+          let totalBytes = 0
+          for (const att of originalAtts.slice(0, MAX_SEND_ATTACHMENTS)) {
+            if (totalBytes + att.size > MAX_SEND_ATTACHMENT_BYTES) continue
+            const msgId = att.downloadMessageId || d.summary.id
+            const blob = await auth.api.downloadAttachmentBlob(msgId, att.part)
+            if (totalBytes + blob.size > MAX_SEND_ATTACHMENT_BYTES) continue
+            loaded.push(new File([blob], att.name || 'attachment', { type: att.contentType || 'application/octet-stream' }))
+            totalBytes += blob.size
+          }
+          files.value = loaded
+          if (loaded.length < originalAtts.length) {
+            draftHint.value = `已携带 ${loaded.length}/${originalAtts.length} 个原附件（超出 8 个或 10 MB 限制的部分已省略）`
+          }
+        } catch {
+          draftHint.value = '部分原附件未能自动载入，请检查后手动添加'
+        } finally {
+          loadingForwardFiles.value = false
+        }
+      }
+      return
+    }
+
+    if (mode === 'replyAll') {
+      const recipients = buildReplyAllRecipients(d, mail.allOwnAddresses())
+      toText.value = recipients.to.join(', ')
+      ccText.value = recipients.cc.join(', ')
+      subject.value = normalizeReplySubject(d.summary.subject)
+      inReplyTo.value = d.messageId || d.summary.messageId || null
+      bodyText.value = composeBodyWithSignature('', sig, buildQuotedReplyBody(d))
+      return
+    }
+
     const replyTarget = d.summary.replyTo?.[0]?.email || d.summary.from.email
     toText.value = replyTarget || ''
+    ccText.value = ''
     subject.value = normalizeReplySubject(d.summary.subject)
     inReplyTo.value = d.messageId || d.summary.messageId || null
-    bodyText.value = ''
+    bodyText.value = composeBodyWithSignature('', sig, buildQuotedReplyBody(d))
+    return
+  }
+
+  // New compose: append configured signature cleanly
+  const sig = mail.getSignatureForSender(accountId.value, fromEmail.value)
+  if (sig) {
+    bodyText.value = composeBodyWithSignature('', sig)
   }
 }
 
@@ -214,9 +284,21 @@ async function handleSend() {
       <div class="flex items-center justify-between border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-3.5">
         <div>
           <h2 class="text-base font-bold text-[#142e2a]">
-            {{ replyDetail ? '回复邮件' : initialDraft ? '继续编辑同步草稿' : '撰写新邮件' }}
+            {{
+              mode === 'forward'
+                ? '转发邮件'
+                : mode === 'replyAll'
+                  ? '回复全部'
+                  : replyDetail
+                    ? '回复邮件'
+                    : initialDraft
+                      ? '继续编辑同步草稿'
+                      : '撰写新邮件'
+            }}
           </h2>
-          <p v-if="draftHint" class="text-[11px] text-[#145a46]">{{ draftHint }}</p>
+          <p v-if="loadingForwardFiles" class="text-[11px] text-[#52635c]">正在携带原邮件附件…</p>
+          <p v-else-if="draftHint" class="text-[11px] text-[#145a46]">{{ draftHint }}</p>
+          <p v-else-if="activeSignature" class="text-[11px] text-[#52635c]">已自动附带发件签名</p>
         </div>
         <button
           type="button"

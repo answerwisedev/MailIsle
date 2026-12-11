@@ -24,7 +24,7 @@ enum class MailProtocol { IMAP_SMTP, JMAP }
 enum class TransportSecurity { TLS, STARTTLS, NONE }
 enum class MailAuthType { PASSWORD, OAUTH2 }
 data class Endpoint(val host: String, val port: Int, val security: TransportSecurity = TransportSecurity.TLS)
-data class Identity(val email: String, val name: String = "")
+data class Identity(val email: String, val name: String = "", val signature: String = "")
 data class AccountInput(
     @field:Size(min = 1, max = 100) val name: String,
     @field:Email @field:NotBlank val email: String,
@@ -39,20 +39,21 @@ data class AccountInput(
     val verifyConnection: Boolean = true,
     val saveSentCopy: Boolean = false,
     val jmapUrl: String? = null,
+    @field:Size(max = 2000) val signature: String = "",
 )
 data class AccountView(
     val id: String, val name: String, val email: String, val providerId: String,
     val protocol: MailProtocol, val imap: Endpoint, val smtp: Endpoint,
     val username: String, val authType: MailAuthType, val identities: List<Identity>,
     val hasSecret: Boolean = true, val updatedAt: Long, val saveSentCopy: Boolean = false,
-    val jmapUrl: String? = null,
+    val jmapUrl: String? = null, val signature: String = "",
 )
 // Credentials never belong to API views. Do not log this object's fields.
 class StoredAccount(val ownerId: String, val view: AccountView, val encryptedSecret: String, val credentialOverride: Boolean = false)
 
 data class ProviderPreset(val id: String, val name: String, val imap: Endpoint?, val smtp: Endpoint?, val hint: String,
     val protocol: MailProtocol = MailProtocol.IMAP_SMTP, val jmapUrl: String? = null)
-data class FolderView(val path: String, val name: String, val inTrash: Boolean = false)
+data class FolderView(val path: String, val name: String, val inTrash: Boolean = false, val role: String? = null)
 data class MailAddress(val name: String, val email: String)
 data class MessageSummary(
     val id: String, val accountId: String, val accountName: String, val accountEmail: String,
@@ -85,6 +86,7 @@ internal const val MAX_SEND_ATTACHMENTS = 8
 internal const val MAX_SEND_ATTACHMENT_BYTES = 10 * 1024 * 1024
 data class SeenInput(val seen: Boolean)
 data class StarredInput(@field:NotNull val starred: Boolean? = null)
+data class MoveInput(@field:NotBlank @field:Size(max = 512) val folder: String)
 data class SendInput(
     @field:NotBlank val requestId: String,
     @field:NotBlank val accountId: String,

@@ -73,6 +73,76 @@ class _MessageReaderState extends State<MessageReader> {
     }
   }
 
+  Future<void> _runMutation(
+    Future<void> Function() action,
+    String successMessage,
+  ) async {
+    setState(() => _deleting = true);
+    try {
+      final onDeleted = widget.onDeleted;
+      await action();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(successMessage)));
+      }
+      onDeleted?.call();
+    } catch (e) {
+      if (mounted && ModalRoute.of(context)?.isCurrent != false) {
+        showError(context, e);
+      }
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  Future<void> _moveToFolder(MailSummary summary) async {
+    final state = context.read<AppState>();
+    setState(() => _deleting = true);
+    List<Json> folders;
+    try {
+      folders = await state.fetchAccountFolders(summary.accountId);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _deleting = false);
+        showError(context, e);
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _deleting = false);
+    final candidates = folders
+        .where((f) => (f['path'] as String? ?? '') != summary.folder)
+        .toList();
+    if (candidates.isEmpty) {
+      showError(context, '该邮箱暂无其他可移动的文件夹');
+      return;
+    }
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('移动到文件夹'),
+        children: [
+          for (final folder in candidates)
+            SimpleDialogOption(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, folder['path'] as String),
+              child: Text(
+                (folder['name'] as String?)?.isNotEmpty == true
+                    ? folder['name'] as String
+                    : folder['path'] as String,
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    await _runMutation(
+      () => state.moveMessage(summary, picked),
+      '已移动到 $picked',
+    );
+  }
+
   Future<void> _permanentlyDelete(MailSummary summary) async {
     setState(() => _deleting = true);
     try {
@@ -220,54 +290,227 @@ class _MessageReaderState extends State<MessageReader> {
                 ),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 12, 12, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      m.accountName,
-                      style: const TextStyle(color: muted, fontSize: 12),
-                    ),
-                  ),
-                  if (widget.allowPermanentDelete && m.inTrash)
-                    IconButton(
-                      tooltip: '永久删除',
-                      icon: const Icon(Icons.delete_forever_outlined, size: 20),
-                      onPressed:
-                          _deleting ||
-                              snapshot.hasError ||
-                              snapshot.connectionState != ConnectionState.done
-                          ? null
-                          : () => _permanentlyDelete(m),
-                    ),
-                  IconButton(
-                    onPressed:
-                        !snapshot.hasError &&
-                            snapshot.connectionState == ConnectionState.done
-                        ? () => _markUnread(m)
-                        : null,
-                    tooltip: '标记未读',
-                    icon: const Icon(
-                      Icons.mark_email_unread_outlined,
-                      size: 20,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: mail.bodyHtml == null
-                        ? null
-                        : () => setState(() => _html = !_html),
-                    tooltip: _html ? '查看纯文本' : '查看排版',
-                    icon: Icon(
-                      _html ? Icons.subject : Icons.article_outlined,
-                      size: 20,
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () => showCompose(context, reply: mail),
-                    icon: const Icon(Icons.reply_rounded, size: 20),
-                    label: const Text('回复'),
-                  ),
-                ],
+              padding: const EdgeInsets.fromLTRB(18, 12, 8, 10),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 480;
+                  final ready =
+                      !_deleting &&
+                      !snapshot.hasError &&
+                      snapshot.connectionState == ConnectionState.done;
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          m.accountName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                      ),
+                      if (widget.allowPermanentDelete && m.inTrash)
+                        IconButton(
+                          tooltip: '永久删除',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.delete_forever_outlined,
+                            size: 20,
+                          ),
+                          onPressed: ready ? () => _permanentlyDelete(m) : null,
+                        ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed:
+                            !snapshot.hasError &&
+                                snapshot.connectionState == ConnectionState.done
+                            ? () => _markUnread(m)
+                            : null,
+                        tooltip: '标记未读',
+                        icon: const Icon(
+                          Icons.mark_email_unread_outlined,
+                          size: 20,
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: mail.bodyHtml == null
+                            ? null
+                            : () => setState(() => _html = !_html),
+                        tooltip: _html ? '查看纯文本' : '查看排版',
+                        icon: Icon(
+                          _html ? Icons.subject : Icons.article_outlined,
+                          size: 20,
+                        ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => showCompose(context, reply: mail),
+                        icon: const Icon(Icons.reply_rounded, size: 19),
+                        label: const Text('回复'),
+                      ),
+                      if (wide) ...[
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => showCompose(
+                            context,
+                            reply: mail,
+                            replyAll: true,
+                          ),
+                          tooltip: '回复全部',
+                          icon: const Icon(Icons.reply_all_rounded, size: 20),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => showCompose(context, forward: mail),
+                          tooltip: '转发',
+                          icon: const Icon(Icons.forward_rounded, size: 20),
+                        ),
+                      ],
+                      PopupMenuButton<String>(
+                        tooltip: '更多操作',
+                        padding: const EdgeInsets.all(4),
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        onSelected: (value) {
+                          if (value == 'replyAll') {
+                            unawaited(
+                              showCompose(context, reply: mail, replyAll: true),
+                            );
+                            return;
+                          }
+                          if (value == 'forward') {
+                            unawaited(showCompose(context, forward: mail));
+                            return;
+                          }
+                          if (!ready) return;
+                          final state = context.read<AppState>();
+                          switch (value) {
+                            case 'archive':
+                              unawaited(
+                                _runMutation(
+                                  () => state.archiveMessage(m),
+                                  '已归档',
+                                ),
+                              );
+                            case 'spam':
+                              unawaited(
+                                _runMutation(
+                                  () => state.spamMessage(m),
+                                  '已标记为垃圾邮件',
+                                ),
+                              );
+                            case 'move':
+                              unawaited(_moveToFolder(m));
+                            case 'trash':
+                              unawaited(
+                                _runMutation(
+                                  () => state.trashMessage(m),
+                                  '已移入垃圾箱',
+                                ),
+                              );
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          if (!wide) ...[
+                            const PopupMenuItem(
+                              value: 'replyAll',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.reply_all_rounded,
+                                    size: 19,
+                                    color: muted,
+                                  ),
+                                  SizedBox(width: 10),
+                                  Text('回复全部'),
+                                ],
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'forward',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.forward_rounded,
+                                    size: 19,
+                                    color: muted,
+                                  ),
+                                  SizedBox(width: 10),
+                                  Text('转发'),
+                                ],
+                              ),
+                            ),
+                          ],
+                          PopupMenuItem(
+                            value: 'archive',
+                            enabled: ready,
+                            child: const Row(
+                              children: [
+                                Icon(
+                                  Icons.archive_outlined,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('归档'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'spam',
+                            enabled: ready,
+                            child: const Row(
+                              children: [
+                                Icon(
+                                  Icons.report_gmailerrorred_outlined,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('标记垃圾邮件'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'move',
+                            enabled: ready,
+                            child: const Row(
+                              children: [
+                                Icon(
+                                  Icons.drive_file_move_outline,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('移动到文件夹…'),
+                              ],
+                            ),
+                          ),
+                          if (!m.inTrash)
+                            PopupMenuItem(
+                              value: 'trash',
+                              enabled: ready,
+                              child: const Row(
+                                children: [
+                                  Icon(
+                                    Icons.delete_outline,
+                                    size: 19,
+                                    color: muted,
+                                  ),
+                                  SizedBox(width: 10),
+                                  Text('移入垃圾箱'),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
             const Divider(),

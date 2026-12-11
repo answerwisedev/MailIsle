@@ -20,6 +20,10 @@
 | GET `/messages` | 统一或单账户最近邮件 | 否 |
 | GET `/messages/{id}` | 邮件正文、收件人、附件列表 | 否 |
 | PATCH `/messages/{id}/seen` | 设置已读状态 | 否 |
+| POST `/messages/{id}/trash` | 移入原邮箱垃圾箱 | 否 |
+| POST `/messages/{id}/archive` | 归档到原邮箱归档文件夹 | 否 |
+| POST `/messages/{id}/spam` | 标记为垃圾邮件并移入垃圾邮件文件夹 | 否 |
+| POST `/messages/{id}/move` | 移动到同一邮箱的指定文件夹 | 否 |
 | DELETE `/messages/{id}` | 永久删除原邮箱垃圾箱中的一封邮件（IMAP 需 UIDPLUS） | 否 |
 | GET `/messages/{id}/attachments/{part}` | 下载附件，最多 10 MiB | 否 |
 | POST `/conversations/history` | 分批搜索所选邮箱的历史邮件 | 否 |
@@ -45,19 +49,22 @@
   "username": "me@example.com",
   "authType": "PASSWORD",
   "secret": "YOUR_APP_PASSWORD",
-  "identities": [{"email": "hello@example.com", "name": "我的名字"}],
+  "identities": [{"email": "hello@example.com", "name": "我的名字", "signature": ""}],
+  "signature": "Best regards,\nMe",
   "verifyConnection": true,
   "saveSentCopy": false
 }
 ```
 
-返回值不包含 `secret`，只含 `hasSecret`。更新账户时，连接与授权方式不变才可省略 `secret`。浏览器 OAuth 接入使用下方授权流程接口，刷新令牌仅留在后端。直接以 `OAUTH2` 添加并手动粘贴访问令牌的账户仍不会自动刷新。
+返回值不包含 `secret`，只含 `hasSecret`。`signature`（最多 2000 字符）保存账户级发件签名，同时同步到主发件身份；`GET /accounts/{id}/folders` 的每项文件夹增加可选 `role`（如 `inbox` / `archive` / `junk` / `trash` / `sent` / `drafts`）。更新账户时，连接与授权方式不变才可省略 `secret`。浏览器 OAuth 接入使用下方授权流程接口，刷新令牌仅留在后端。直接以 `OAUTH2` 添加并手动粘贴访问令牌的账户仍不会自动刷新。
 
 ## 列表和正文
 
 `GET /messages?accountId=...&folder=INBOX&limit=50`；不传 accountId 时仅聚合各账户 INBOX。limit 为 1–100。结果为 `{ messages: [], failures: [{ accountId, accountName, message }] }`。客户端必须显示 failures，不能把部分失败误报为“没有邮件”。
 
 邮件 id 是不透明标识，客户端不解析、不用 Message-ID 替代。UIDVALIDITY 变化返回 409，邮件消失返回 404。查看正文不自动修改远端已读标记，显式使用 `PATCH /messages/{id}/seen` 和 `{ "seen": true }`。
+
+`POST /messages/{id}/trash`、`POST /messages/{id}/archive`、`POST /messages/{id}/spam` 与 `POST /messages/{id}/move`（请求体 `{ "folder": "<目标文件夹路径>" }`）按原邮箱能力执行安全移动（IMAP 优先使用 `MOVE`，否则使用 `UIDPLUS` 复制校验后定向 `UID EXPUNGE`，绝不退化为整箱 `EXPUNGE`；JMAP 更新 `mailboxIds`），成功返回 `true`。目标文件夹无法唯一识别或服务器缺少安全移动能力时返回 `422`。
 
 `DELETE /messages/{id}` 只接受原邮箱垃圾箱中的邮件，否则返回 409；服务器不支持 UIDPLUS 或 `\Deleted` 时返回 422，不退化为整箱 EXPUNGE。按已校验的 UID 定向删除，结果不明时返回错误并保留本地记录。
 
@@ -101,6 +108,7 @@
 - `PATCH /conversations/{id}/messages/{messageId}/seen` 将邮件标为已读。服务商确认后更新缓存和未读数，成功返回 true。
 - `PATCH /conversations/{id}/messages/{messageId}/starred`：`{ "starred": true | false }`，成功后返回更新的 `MessageSummary`。收藏使用邮箱的 IMAP `\Flagged`，不会改变已读状态。
 - `POST /conversations/{id}/messages/{messageId}/trash`：移入该消息所属邮箱的垃圾箱，成功返回 true。仅作用于该账户副本；联系人、管理身份和持久定位符均校验。此接口不永久删除；永久删除见 `DELETE /messages/{id}`。远端操作失败或结果不明时不把本地记录隐藏。
+- `POST /conversations/{id}/messages/{messageId}/archive`、`POST /conversations/{id}/messages/{messageId}/spam`、`POST /conversations/{id}/messages/{messageId}/move`（请求体 `{ "folder": "<目标文件夹路径>" }`）：在对话上下文中对指定消息执行归档、标记垃圾邮件或移动文件夹，成功返回 `true` 并从活跃对话缓存移除该消息。
 
 
 对话 ID 为 `SHA-256("contact|" + email.trim().lowercase())`，同一管理身份内跨本机账户聚合，相同联系人只有一条。入站按发件人归并，出站按实际收件人分别投影；主题、抄送和密送变化不拆联系人，聊天只向当前联系人单独发送。消息仍保留真实账户和密送元数据，正文接口检查联系人归属和管理身份。SMTP 成功后先保存正文，之后出现的已发送副本更新定位符并去重。服务商改写 Message-ID 时，仅凭已持久化的同身份、同邮箱发送记录认可 `clientRequestId` 的关联；`summary.messageId` 始终保留当前实际邮件头中的值，回复使用它，不能直接把 SMTP 返回的原始 ID 当作投递后的 ID。

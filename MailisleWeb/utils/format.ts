@@ -1,4 +1,4 @@
-import type { MailAddress } from '../types/mailisle'
+import type { MailAddress, MessageDetail } from '../types/mailisle'
 
 export function formatMailTime(timestampMs: number, nowMs = Date.now()): string {
   if (!timestampMs || !Number.isFinite(timestampMs)) return ''
@@ -70,6 +70,79 @@ export function normalizeReplySubject(subject: string): string {
   if (!trimmed) return 'Re: (无主题)'
   if (/^(re|回复)\s*[:：]/i.test(trimmed)) return trimmed
   return `Re: ${trimmed}`
+}
+
+export function normalizeForwardSubject(subject: string): string {
+  const trimmed = (subject || '').trim()
+  if (!trimmed) return 'Fwd: (无主题)'
+  if (/^(fwd?|fw|转发)\s*[:：]/i.test(trimmed)) return trimmed
+  return `Fwd: ${trimmed}`
+}
+
+export function buildReplyAllRecipients(
+  detail: MessageDetail,
+  ownEmails: string[]
+): { to: string[]; cc: string[] } {
+  const ownSet = new Set(ownEmails.map(e => e.trim().toLowerCase()).filter(Boolean))
+  const seen = new Set<string>()
+  const to: string[] = []
+  const cc: string[] = []
+
+  const addUnique = (target: string[], raw?: string | null) => {
+    const email = (raw || '').trim()
+    const key = email.toLowerCase()
+    if (!email || ownSet.has(key) || seen.has(key)) return
+    seen.add(key)
+    target.push(email)
+  }
+
+  const primarySender = detail.summary.replyTo?.[0]?.email || detail.summary.from?.email
+  addUnique(to, primarySender)
+  for (const addr of detail.to || []) addUnique(to, addr.email)
+  for (const addr of detail.cc || []) addUnique(cc, addr.email)
+
+  if (to.length === 0 && primarySender) {
+    to.push(primarySender.trim())
+  }
+  return { to, cc }
+}
+
+export function buildQuotedReplyBody(detail: MessageDetail): string {
+  const sender = formatAddress(detail.summary.from) || detail.summary.from?.email || ''
+  const dateStr = detail.summary.receivedAt ? new Date(detail.summary.receivedAt).toLocaleString('zh-CN') : ''
+  const original = (detail.bodyText || '').trim()
+  if (!original) return ''
+  const quoted = original
+    .split(/\r?\n/)
+    .map(line => `> ${line}`)
+    .join('\n')
+  return `\n\n在 ${dateStr}，${sender} 写道：\n${quoted}`
+}
+
+export function buildForwardBody(detail: MessageDetail): string {
+  const sender = formatAddress(detail.summary.from)
+  const dateStr = detail.summary.receivedAt ? new Date(detail.summary.receivedAt).toLocaleString('zh-CN') : ''
+  const toLine = (detail.to || []).map(formatAddress).filter(Boolean).join(', ')
+  const ccLine = (detail.cc || []).map(formatAddress).filter(Boolean).join(', ')
+  const lines = [
+    '',
+    '',
+    '---------- 转发邮件 ----------',
+    `发件人：${sender}`,
+    `日期：${dateStr}`,
+    `主题：${detail.summary.subject || '(无主题)'}`,
+    ...(toLine ? [`收件人：${toLine}`] : []),
+    ...(ccLine ? [`抄送：${ccLine}`] : []),
+    '',
+    (detail.bodyText || '').trim()
+  ]
+  return lines.join('\n')
+}
+
+export function composeBodyWithSignature(prefix: string, signature?: string | null, suffix = ''): string {
+  const sig = (signature || '').trim()
+  const sigBlock = sig ? `\n\n-- \n${sig}` : ''
+  return `${prefix}${sigBlock}${suffix}`
 }
 
 export function generateUuid(): string {

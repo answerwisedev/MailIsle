@@ -890,8 +890,32 @@ class ConversationService(private val accounts: AccountRepository, private val g
         val initial=member(ownerId,conversationId,id)
         mailboxLocks.withAccount(initial.summary.accountId) {
             val entry=member(ownerId,conversationId,id)
-            mail.trash(ownerId,entry.summary.id)
+            mail.trash(ownerId,entry.summary.id,evictCache=false)
             cache.flags(ownerId,id,inTrash=true)
+        }
+    }
+    fun archive(ownerId: String, conversationId: String, id: String) {
+        val initial=member(ownerId,conversationId,id)
+        mailboxLocks.withAccount(initial.summary.accountId) {
+            val entry=member(ownerId,conversationId,id)
+            mail.archive(ownerId,entry.summary.id,evictCache=false)
+            cache.removeMissing(ownerId,entry)
+        }
+    }
+    fun markSpam(ownerId: String, conversationId: String, id: String) {
+        val initial=member(ownerId,conversationId,id)
+        mailboxLocks.withAccount(initial.summary.accountId) {
+            val entry=member(ownerId,conversationId,id)
+            mail.markSpam(ownerId,entry.summary.id,evictCache=false)
+            cache.removeMissing(ownerId,entry)
+        }
+    }
+    fun move(ownerId: String, conversationId: String, id: String, targetFolder: String) {
+        val initial=member(ownerId,conversationId,id)
+        mailboxLocks.withAccount(initial.summary.accountId) {
+            val entry=member(ownerId,conversationId,id)
+            mail.move(ownerId,entry.summary.id,targetFolder,evictCache=false)
+            cache.removeMissing(ownerId,entry)
         }
     }
     private fun availableDetail(entry: CachedMail) =

@@ -401,6 +401,13 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="hover:text-[#142e2a]"
+                    @click="mail.archiveConversationMessage(conversation.id, row.entry.id)"
+                  >
+                    归档
+                  </button>
+                  <button
+                    type="button"
+                    class="hover:text-[#142e2a]"
                     @click="mail.toggleStarred(conversation.id, row.entry.id, !row.entry.summary.starred)"
                   >
                     {{ row.entry.summary.starred ? '★' : '☆' }}

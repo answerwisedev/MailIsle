@@ -34,6 +34,15 @@ interface MailGateway {
     fun trash(account: StoredAccount, locator: MessageLocator) {
         throw ApiException(501,"此协议暂不支持移入垃圾箱")
     }
+    fun archive(account: StoredAccount, locator: MessageLocator) {
+        throw ApiException(501,"此协议暂不支持归档邮件")
+    }
+    fun markSpam(account: StoredAccount, locator: MessageLocator) {
+        throw ApiException(501,"此协议暂不支持标记垃圾邮件")
+    }
+    fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) {
+        throw ApiException(501,"此协议暂不支持移动文件夹")
+    }
     fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) {
         throw ApiException(501,"此协议暂不支持永久删除")
     }

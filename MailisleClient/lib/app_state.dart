@@ -1279,20 +1279,113 @@ class AppState extends ChangeNotifier {
     return detail;
   }
 
+  Future<List<Json>> fetchAccountFolders(String accountId) async {
+    if (!authenticated) return const [];
+    final target = account(accountId);
+    if (target == null) return const [];
+    final cached = _folderSnapshots[target];
+    if (cached != null &&
+        cached.version == _sessionVersion &&
+        cached.age.elapsed < const Duration(seconds: 30)) {
+      return cached.folders;
+    }
+    final data = await api.request('GET', '/accounts/$accountId/folders');
+    final result = (data as List).cast<Json>();
+    _folderSnapshots[target] = (
+      version: _sessionVersion,
+      folders: result,
+      age: Stopwatch()..start(),
+    );
+    return result;
+  }
+
+  List<String> get ownAddresses {
+    final seen = <String>{};
+    for (final a in accounts) {
+      final primary = a.email.trim().toLowerCase();
+      if (primary.isNotEmpty) seen.add(primary);
+      for (final id in a.identities) {
+        final addr = id.email.trim().toLowerCase();
+        if (addr.isNotEmpty) seen.add(addr);
+      }
+    }
+    return seen.toList();
+  }
+
+  String signatureFor(String accountId, [String? fromEmail]) {
+    final target = account(accountId);
+    if (target == null) return '';
+    final normalizedFrom = fromEmail?.trim().toLowerCase();
+    if (normalizedFrom != null && normalizedFrom.isNotEmpty) {
+      for (final id in target.identities) {
+        if (id.email.trim().toLowerCase() == normalizedFrom &&
+            id.signature.trim().isNotEmpty) {
+          return id.signature.trim();
+        }
+      }
+    }
+    return target.signature.trim();
+  }
+
   Future<void> markSeen(MailSummary summary, bool seen) =>
       _setMessageSeen(summary, seen);
+
+  Future<void> trashMessage(MailSummary summary) => _mutateMessageRemoval(
+    summary,
+    method: 'POST',
+    path: '/messages/${Uri.encodeComponent(summary.id)}/trash',
+    unconfirmedMessage: '移入垃圾箱的结果待确认，请刷新并检查原邮箱',
+  );
+
+  Future<void> archiveMessage(MailSummary summary) => _mutateMessageRemoval(
+    summary,
+    method: 'POST',
+    path: '/messages/${Uri.encodeComponent(summary.id)}/archive',
+    unconfirmedMessage: '归档结果待确认，请刷新并检查原邮箱',
+  );
+
+  Future<void> spamMessage(MailSummary summary) => _mutateMessageRemoval(
+    summary,
+    method: 'POST',
+    path: '/messages/${Uri.encodeComponent(summary.id)}/spam',
+    unconfirmedMessage: '标记垃圾邮件的结果待确认，请刷新并检查原邮箱',
+  );
+
+  Future<void> moveMessage(MailSummary summary, String targetFolder) =>
+      _mutateMessageRemoval(
+        summary,
+        method: 'POST',
+        path: '/messages/${Uri.encodeComponent(summary.id)}/move',
+        body: {'folder': targetFolder},
+        unconfirmedMessage: '移动邮件的结果待确认，请刷新并检查原邮箱',
+      );
 
   Future<void> permanentlyDelete(MailSummary summary) async {
     if (!authenticated || !isTrashMessage(summary)) {
       throw const ApiFailure('请从原邮箱的垃圾箱打开这封邮件');
     }
-    final key = inboxKey, version = _sessionVersion, currentScope = scope;
-    final result = await api.request(
-      'DELETE',
-      '/messages/${Uri.encodeComponent(summary.id)}',
+    await _mutateMessageRemoval(
+      summary,
+      method: 'DELETE',
+      path: '/messages/${Uri.encodeComponent(summary.id)}',
+      unconfirmedMessage: '永久删除结果待确认，请刷新并检查原邮箱',
     );
+  }
+
+  Future<void> _mutateMessageRemoval(
+    MailSummary summary, {
+    required String method,
+    required String path,
+    Json? body,
+    required String unconfirmedMessage,
+  }) async {
+    if (!authenticated) {
+      throw const ApiFailure('请先登录');
+    }
+    final key = inboxKey, version = _sessionVersion, currentScope = scope;
+    final result = await api.request(method, path, body: body);
     if (result != true) {
-      throw const ApiFailure('永久删除结果待确认，请刷新并检查原邮箱');
+      throw ApiFailure(unconfirmedMessage);
     }
     if (version != _sessionVersion || account(summary.accountId) == null) {
       return;
@@ -1330,7 +1423,7 @@ class AppState extends ChangeNotifier {
     final next = withoutMessage(messages);
     final reload = displayedKey == key || next.length != messages.length;
     if (reload) {
-      // A refresh started before deletion can still contain the old row.
+      // A refresh started before mutation can still contain the old row.
       _generation++;
       _cancelInboxRequest();
       refreshing = false;
@@ -1352,7 +1445,7 @@ class AppState extends ChangeNotifier {
     try {
       await Future.wait(writes);
     } catch (_) {
-      // The provider confirmed deletion even if writing the local preview fails.
+      // The provider confirmed the action even if writing the local preview fails.
     }
   }
 

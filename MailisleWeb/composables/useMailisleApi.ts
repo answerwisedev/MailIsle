@@ -272,6 +272,21 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/trash`,
         { method: 'POST', timeoutMs: 30_000 }
       ),
+    archiveConversationMessage: (conversationId: string, messageId: string) =>
+      request<boolean>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/archive`,
+        { method: 'POST', timeoutMs: 30_000 }
+      ),
+    spamConversationMessage: (conversationId: string, messageId: string) =>
+      request<boolean>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/spam`,
+        { method: 'POST', timeoutMs: 30_000 }
+      ),
+    moveConversationMessage: (conversationId: string, messageId: string, folder: string) =>
+      request<boolean>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/move`,
+        { method: 'POST', body: { folder }, timeoutMs: 30_000 }
+      ),
     searchHistory: (query: HistoryQuery) =>
       request<HistoryResult>('/api/v1/conversations/history', {
         method: 'POST',
@@ -293,6 +308,27 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/seen`, {
         method: 'PATCH',
         body: { seen }
+      }),
+    trashMessage: (id: string) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/trash`, {
+        method: 'POST',
+        timeoutMs: 30_000
+      }),
+    archiveMessage: (id: string) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/archive`, {
+        method: 'POST',
+        timeoutMs: 30_000
+      }),
+    spamMessage: (id: string) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/spam`, {
+        method: 'POST',
+        timeoutMs: 30_000
+      }),
+    moveMessage: (id: string, folder: string) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/move`, {
+        method: 'POST',
+        body: { folder },
+        timeoutMs: 30_000
       }),
     permanentlyDeleteMessage: (id: string) =>
       request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}`, {

@@ -8,7 +8,7 @@ import 'chat_link_text.dart';
 import 'chat_media.dart';
 import 'theme.dart';
 
-enum ChatMailAction { star, unstar, trash }
+enum ChatMailAction { star, unstar, archive, spam, trash }
 
 final _replyAttribution = RegExp(r'^On .+wrote:$');
 typedef _BubbleBody = ({ChatLinkText Function() full, ChatLinkText? preview});
@@ -308,6 +308,34 @@ class ChatBubbleState extends State<ChatBubble> {
                                               ),
                                               const SizedBox(width: 10),
                                               Text(s.starred ? '取消收藏' : '收藏邮件'),
+                                            ],
+                                          ),
+                                        ),
+                                        const PopupMenuItem(
+                                          value: ChatMailAction.archive,
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.archive_outlined,
+                                                size: 19,
+                                                color: muted,
+                                              ),
+                                              SizedBox(width: 10),
+                                              Text('归档邮件'),
+                                            ],
+                                          ),
+                                        ),
+                                        const PopupMenuItem(
+                                          value: ChatMailAction.spam,
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.report_gmailerrorred_outlined,
+                                                size: 19,
+                                                color: muted,
+                                              ),
+                                              SizedBox(width: 10),
+                                              Text('标记垃圾邮件'),
                                             ],
                                           ),
                                         ),

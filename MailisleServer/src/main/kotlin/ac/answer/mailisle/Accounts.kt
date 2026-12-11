@@ -27,15 +27,20 @@ class AccountRepository(private val jdbc: JdbcTemplate, private val mapper: Obje
         }) == true
         if (!hasJmap) jdbc.execute("ALTER TABLE mail_account ADD COLUMN jmap_url VARCHAR(2048)")
     }
-    private fun view(rs: ResultSet): AccountView = AccountView(
-        rs.getString("id"), rs.getString("name"), rs.getString("email"), rs.getString("provider_id"),
-        MailProtocol.valueOf(rs.getString("protocol")),
-        Endpoint(rs.getString("imap_host"), rs.getInt("imap_port"), TransportSecurity.valueOf(rs.getString("imap_security"))),
-        Endpoint(rs.getString("smtp_host"), rs.getInt("smtp_port"), TransportSecurity.valueOf(rs.getString("smtp_security"))),
-        rs.getString("username"), MailAuthType.valueOf(rs.getString("auth_type")),
-        identities(rs),
-        true, rs.getLong("updated_at"), rs.getBoolean("save_sent_copy"), rs.getString("jmap_url"),
-    )
+    private fun view(rs: ResultSet): AccountView {
+        val email = rs.getString("email")
+        val ids = identities(rs)
+        val primarySignature = ids.firstOrNull { it.email.equals(email, true) }?.signature ?: ""
+        return AccountView(
+            rs.getString("id"), rs.getString("name"), email, rs.getString("provider_id"),
+            MailProtocol.valueOf(rs.getString("protocol")),
+            Endpoint(rs.getString("imap_host"), rs.getInt("imap_port"), TransportSecurity.valueOf(rs.getString("imap_security"))),
+            Endpoint(rs.getString("smtp_host"), rs.getInt("smtp_port"), TransportSecurity.valueOf(rs.getString("smtp_security"))),
+            rs.getString("username"), MailAuthType.valueOf(rs.getString("auth_type")),
+            ids,
+            true, rs.getLong("updated_at"), rs.getBoolean("save_sent_copy"), rs.getString("jmap_url"), primarySignature,
+        )
+    }
 
     private fun identities(rs: ResultSet): List<Identity> =
         mapper.readValue(rs.getString("identities_json"), object : TypeReference<List<Identity>>() {})
@@ -132,9 +137,13 @@ class AccountService(private val repository: AccountRepository, private val vaul
     private fun saveLocked(ownerId: String, input: AccountInput, id: String?): AccountView {
         val previous = id?.let { repository.get(ownerId, it) }
         val email = validAddress(input.email)
-        val identities = (listOf(Identity(email, input.name.trim())) + input.identities.map {
+        val primarySignature = input.signature.trim()
+        if (primarySignature.length > 2000) throw ApiException(400, "邮件签名不能超过 2000 字")
+        val identities = (listOf(Identity(email, input.name.trim(), primarySignature)) + input.identities.map {
             if (it.name.length > 100 || it.name.contains('\r') || it.name.contains('\n')) throw ApiException(400, "发信身份名称无效")
-            Identity(validAddress(it.email), it.name.trim())
+            val sig = it.signature.trim()
+            if (sig.length > 2000) throw ApiException(400, "邮件签名不能超过 2000 字")
+            Identity(validAddress(it.email), it.name.trim(), sig)
         }).distinctBy { it.email.lowercase() }
         if (identities.size > 30) throw ApiException(400, "每个账户最多配置 30 个发信身份")
         if (input.name.isBlank() || input.name.contains('\n') || input.name.contains('\r')) throw ApiException(400, "账户名称无效")
@@ -149,7 +158,7 @@ class AccountService(private val repository: AccountRepository, private val vaul
         if (secret == null && (previous == null || previous.view.protocol != input.protocol || previous.view.jmapUrl != jmapUrl || previous.view.authType != input.authType || previous.view.username != input.username.trim() || previous.view.imap != imap || previous.view.smtp != smtp))
             throw ApiException(400, "首次添加或修改连接信息时，请重新填写密码、授权码或访问令牌")
         val view = AccountView(id ?: UUID.randomUUID().toString(), input.name.trim(), email,
-            input.providerId.take(40), input.protocol, imap, smtp, input.username.trim(), input.authType, identities, true, System.currentTimeMillis(), jmapUrl == null && input.saveSentCopy, jmapUrl)
+            input.providerId.take(40), input.protocol, imap, smtp, input.username.trim(), input.authType, identities, true, System.currentTimeMillis(), jmapUrl == null && input.saveSentCopy, jmapUrl, primarySignature)
         val account = StoredAccount(ownerId, view, secret?.let(vault::encrypt) ?: previous!!.encryptedSecret, secret != null)
         val gateway = gateways.forAccount(account)
         if (input.verifyConnection) gateway.check(account)

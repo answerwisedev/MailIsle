@@ -279,7 +279,21 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
     override fun folders(account: StoredAccount): List<FolderView> = withStore(account) { store ->
         val folders = selectableFolders(store)
         val trash = trashDestination(folders)
-        folders.map { FolderView(it.fullName,it.name,it.fullName == trash?.fullName) }
+        val archive = archiveDestination(folders)
+        val spam = spamDestination(folders)
+        folders.map { f ->
+            val isTrash = f.fullName == trash?.fullName
+            val role = when {
+                f.fullName.equals("INBOX", true) -> "inbox"
+                isTrash -> "trash"
+                f.fullName == archive?.fullName -> "archive"
+                f.fullName == spam?.fullName -> "junk"
+                sentFolder(f) -> "sent"
+                draftsFolder(f) -> "drafts"
+                else -> null
+            }
+            FolderView(f.fullName, f.name, isTrash, role)
+        }
     }
     override fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary> = withFolder(account,folder,readFlags=true,retryRead=true) { f,flags ->
         readSummaries(account,f,limit,flags=flags)
@@ -288,9 +302,18 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
     private fun sentFolder(folder: Folder): Boolean =
         (folder is IMAPFolder && folder.attributes.any { it.equals("\\Sent",true) }) ||
             folder.fullName.substringAfterLast('/').lowercase() in listOf("sent","sent messages","sent items","sent mail","已发送","已发送邮件")
+    private fun draftsFolder(folder: Folder): Boolean =
+        (folder is IMAPFolder && folder.attributes.any { it.equals("\\Drafts",true) }) ||
+            folder.name.lowercase(java.util.Locale.ROOT) in setOf("drafts","draft","草稿","草稿箱")
     private fun trashFolder(folder: Folder): Boolean =
         (folder is IMAPFolder && folder.attributes.any { it.equals("\\Trash",true) }) ||
             folder.name.lowercase(java.util.Locale.ROOT) in trashFolderNames
+    private fun archiveFolder(folder: Folder): Boolean =
+        (folder is IMAPFolder && folder.attributes.any { it.equals("\\Archive",true) || it.equals("\\All",true) }) ||
+            folder.name.lowercase(java.util.Locale.ROOT) in archiveFolderNames
+    private fun spamFolder(folder: Folder): Boolean =
+        (folder is IMAPFolder && folder.attributes.any { it.equals("\\Junk",true) }) ||
+            folder.name.lowercase(java.util.Locale.ROOT) in spamFolderNames
     private data class FolderFlags(val outgoing: Boolean, val inTrash: Boolean)
     private fun folderFlags(folder: Folder) = FolderFlags(sentFolder(folder),trashFolder(folder))
     private fun listedInboxFlags(folders: Array<out Folder>): FolderFlags? =
@@ -836,6 +859,19 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             it.attributes.none { a -> a.lowercase(java.util.Locale.ROOT) in nonTrashRoles } } }
         .singleOrNull()
 
+    private fun archiveDestination(folders: List<Folder>): Folder? = folders
+        .filter { it is IMAPFolder && it.attributes.any { a -> a.equals("\\Archive",true) } }
+        .ifEmpty { folders.filter { it is IMAPFolder && it.attributes.any { a -> a.equals("\\All",true) } } }
+        .ifEmpty { folders.filter { it is IMAPFolder && archiveFolder(it) &&
+            it.attributes.none { a -> a.lowercase(java.util.Locale.ROOT) in nonArchiveRoles } } }
+        .singleOrNull()
+
+    private fun spamDestination(folders: List<Folder>): Folder? = folders
+        .filter { it is IMAPFolder && it.attributes.any { a -> a.equals("\\Junk",true) } }
+        .ifEmpty { folders.filter { it is IMAPFolder && spamFolder(it) &&
+            it.attributes.none { a -> a.lowercase(java.util.Locale.ROOT) in nonSpamRoles } } }
+        .singleOrNull()
+
     override fun trash(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
         val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
         val target=trashDestination(selectableFolders(store))
@@ -845,6 +881,37 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         try { moveMessageToTrash(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS")) }
         catch (e: ApiException) { throw e }
         catch (_: Exception) { throw ApiException(502,"移入垃圾箱的结果待确认，请刷新并检查原邮箱后再操作") }
+    }
+    override fun archive(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
+        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
+        val target=archiveDestination(selectableFolders(store))
+            ?: throw ApiException(422,"未能确定原邮箱的归档文件夹，请使用“移动到文件夹”手动选择")
+        if (target.fullName == source.fullName) throw ApiException(409,"邮件已在归档文件夹中")
+        val message=find(source,locator)
+        try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),"归档文件夹") }
+        catch (e: ApiException) { throw e }
+        catch (_: Exception) { throw ApiException(502,"归档结果待确认，请刷新并检查原邮箱后再操作") }
+    }
+    override fun markSpam(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
+        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
+        val target=spamDestination(selectableFolders(store))
+            ?: throw ApiException(422,"未能确定原邮箱的垃圾邮件文件夹，请在原邮箱中操作")
+        if (target.fullName == source.fullName) throw ApiException(409,"邮件已在垃圾邮件文件夹中")
+        val message=find(source,locator)
+        try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),"垃圾邮件文件夹") }
+        catch (e: ApiException) { throw e }
+        catch (_: Exception) { throw ApiException(502,"标记垃圾邮件的结果待确认，请刷新并检查原邮箱后再操作") }
+    }
+    override fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) = withFolder(account,locator.folder,true) { source,_ ->
+        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
+        val destination = targetFolder.trim()
+        val target = selectableFolders(store).firstOrNull { it.fullName == destination }
+            ?: throw ApiException(404,"目标文件夹不存在，请刷新文件夹列表")
+        if (target.fullName == source.fullName) throw ApiException(409,"邮件已在该文件夹中")
+        val message=find(source,locator)
+        try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),target.name) }
+        catch (e: ApiException) { throw e }
+        catch (_: Exception) { throw ApiException(502,"移动邮件的结果待确认，请刷新并检查原邮箱后再操作") }
     }
     override fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) =
         withFolder(account,locator.folder,true) { source,_ ->
@@ -922,8 +989,15 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
 
 private val trashFolderNames = setOf("trash","deleted messages","deleted items","已删除","已删除邮件","废纸篓")
 private val nonTrashRoles = setOf("\\inbox","\\all","\\archive","\\drafts","\\flagged","\\important","\\junk","\\sent")
+private val archiveFolderNames = setOf("archive","archives","all mail","归档","已归档","所有邮件")
+private val nonArchiveRoles = setOf("\\inbox","\\trash","\\drafts","\\junk","\\sent")
+private val spamFolderNames = setOf("junk","spam","junk e-mail","junk email","bulk mail","垃圾邮件","广告邮件")
+private val nonSpamRoles = setOf("\\inbox","\\all","\\archive","\\drafts","\\sent","\\trash")
 
-internal fun moveMessageToTrash(source: IMAPFolder, target: Folder, message: Message, move: Boolean, uidPlus: Boolean) {
+internal fun moveMessageToTrash(source: IMAPFolder, target: Folder, message: Message, move: Boolean, uidPlus: Boolean) =
+    moveMessageSafely(source, target, message, move, uidPlus, "垃圾箱")
+
+internal fun moveMessageSafely(source: IMAPFolder, target: Folder, message: Message, move: Boolean, uidPlus: Boolean, targetLabel: String) {
     val selected=arrayOf(message)
     if (move) {
         source.moveMessages(selected,target)
@@ -931,10 +1005,10 @@ internal fun moveMessageToTrash(source: IMAPFolder, target: Folder, message: Mes
         // Verify the destination UID before touching the original, then expunge only this UID.
         val copied=source.copyUIDMessages(selected,target)
         if (copied == null || copied.size != 1 || copied[0] == null || copied[0].uid <= 0)
-            throw ApiException(502,"垃圾箱副本未获确认，原邮件未删除，请检查原邮箱后重试")
+            throw ApiException(502,"${targetLabel}副本未获确认，原邮件未移除，请检查原邮箱后重试")
         message.setFlag(Flags.Flag.DELETED,true)
         source.expunge(selected)
     } else {
-        throw ApiException(422,"服务器未提供安全移动能力，请在原邮箱中删除")
+        throw ApiException(422,"服务器未提供安全移动能力，请在原邮箱中操作")
     }
 }

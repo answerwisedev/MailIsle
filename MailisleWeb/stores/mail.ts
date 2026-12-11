@@ -402,6 +402,57 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  async function archiveConversationMessage(conversationId: string, messageId: string) {
+    try {
+      await auth.api.archiveConversationMessage(conversationId, messageId)
+      const list = timelineByConversation.value[conversationId]
+      if (list) {
+        timelineByConversation.value = {
+          ...timelineByConversation.value,
+          [conversationId]: list.filter(e => e.id !== messageId)
+        }
+      }
+      await refreshConversations()
+      showToast('已归档邮件', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '归档失败', 'error')
+    }
+  }
+
+  async function spamConversationMessage(conversationId: string, messageId: string) {
+    try {
+      await auth.api.spamConversationMessage(conversationId, messageId)
+      const list = timelineByConversation.value[conversationId]
+      if (list) {
+        timelineByConversation.value = {
+          ...timelineByConversation.value,
+          [conversationId]: list.filter(e => e.id !== messageId)
+        }
+      }
+      await refreshConversations()
+      showToast('已标记为垃圾邮件', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
+    }
+  }
+
+  async function moveConversationMessage(conversationId: string, messageId: string, targetFolder: string) {
+    try {
+      await auth.api.moveConversationMessage(conversationId, messageId, targetFolder)
+      const list = timelineByConversation.value[conversationId]
+      if (list) {
+        timelineByConversation.value = {
+          ...timelineByConversation.value,
+          [conversationId]: list.filter(e => e.id !== messageId)
+        }
+      }
+      await refreshConversations()
+      showToast('已移动到指定文件夹', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '移动文件夹失败', 'error')
+    }
+  }
+
   // Mail & folder views
   async function loadFolders(accountId: string) {
     if (foldersByAccount.value[accountId]) return foldersByAccount.value[accountId]
@@ -436,6 +487,55 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     if (detailCache.value[messageId]) {
       detailCache.value[messageId].summary.unread = !seen
     }
+  }
+
+  async function trashMail(messageId: string) {
+    await auth.api.trashMessage(messageId)
+    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
+    delete detailCache.value[messageId]
+    showToast('已移入原邮箱垃圾箱', 'success')
+  }
+
+  async function archiveMail(messageId: string) {
+    await auth.api.archiveMessage(messageId)
+    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
+    delete detailCache.value[messageId]
+    showToast('已归档邮件', 'success')
+  }
+
+  async function spamMail(messageId: string) {
+    await auth.api.spamMessage(messageId)
+    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
+    delete detailCache.value[messageId]
+    showToast('已标记为垃圾邮件', 'success')
+  }
+
+  async function moveMail(messageId: string, targetFolder: string) {
+    await auth.api.moveMessage(messageId, targetFolder)
+    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
+    delete detailCache.value[messageId]
+    showToast('已移动到指定文件夹', 'success')
+  }
+
+  function getSignatureForSender(accountId: string, fromEmail?: string | null): string {
+    const acc = accounts.value.find(a => a.id === accountId)
+    if (!acc) return ''
+    if (fromEmail) {
+      const matched = (acc.identities || []).find(id => id.email.toLowerCase() === fromEmail.toLowerCase())
+      if (matched?.signature?.trim()) return matched.signature.trim()
+    }
+    return (acc.signature || '').trim()
+  }
+
+  function allOwnAddresses(): string[] {
+    const list: string[] = []
+    for (const acc of accounts.value) {
+      if (acc.email) list.push(acc.email)
+      for (const id of acc.identities || []) {
+        if (id.email) list.push(id.email)
+      }
+    }
+    return list
   }
 
   async function permanentlyDeleteMail(messageId: string) {
@@ -734,9 +834,18 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     markAllRead,
     toggleStarred,
     trashConversationMessage,
+    archiveConversationMessage,
+    spamConversationMessage,
+    moveConversationMessage,
     loadFolders,
     loadMailList,
     setMailSeen,
+    trashMail,
+    archiveMail,
+    spamMail,
+    moveMail,
+    getSignatureForSender,
+    allOwnAddresses,
     permanentlyDeleteMail,
     sendMailSafe,
     queryPendingSend,

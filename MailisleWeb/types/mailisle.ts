@@ -26,6 +26,10 @@ export interface SystemCapabilities {
   oauthProviders: OAuthProviderView[]
   conversationView: boolean
   conversationReadConfirmation: boolean
+  archive?: boolean
+  spam?: boolean
+  moveFolder?: boolean
+  signatures?: boolean
   pushNotifications: boolean
   maxAttachmentBytes: number
   maxSendAttachmentBytes: number
@@ -56,6 +60,7 @@ export interface Endpoint {
 export interface Identity {
   email: string
   name: string
+  signature?: string
 }
 
 export interface AccountInput {
@@ -72,6 +77,7 @@ export interface AccountInput {
   verifyConnection: boolean
   saveSentCopy: boolean
   jmapUrl?: string | null
+  signature?: string
 }
 
 export interface AccountView {
@@ -89,6 +95,7 @@ export interface AccountView {
   updatedAt: number
   saveSentCopy: boolean
   jmapUrl?: string | null
+  signature?: string
 }
 
 export interface ProviderPreset {
@@ -110,6 +117,7 @@ export interface FolderView {
   path: string
   name: string
   inTrash: boolean
+  role?: string | null
 }
 
 export interface MailAddress {

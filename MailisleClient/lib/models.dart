@@ -16,12 +16,20 @@ class MailEndpoint {
 }
 
 class SenderIdentity {
-  const SenderIdentity(this.email, this.name);
+  const SenderIdentity(this.email, this.name, {this.signature = ''});
   final String email;
   final String name;
-  factory SenderIdentity.fromJson(Json json) =>
-      SenderIdentity(json['email'] as String, json['name'] as String? ?? '');
-  Json toJson() => {'email': email, 'name': name};
+  final String signature;
+  factory SenderIdentity.fromJson(Json json) => SenderIdentity(
+    json['email'] as String,
+    json['name'] as String? ?? '',
+    signature: json['signature'] as String? ?? '',
+  );
+  Json toJson() => {
+    'email': email,
+    'name': name,
+    if (signature.isNotEmpty) 'signature': signature,
+  };
 }
 
 class MailAccount {
@@ -39,9 +47,11 @@ class MailAccount {
     this.saveSentCopy = false,
     this.protocol = 'IMAP_SMTP',
     this.jmapUrl,
+    this.signature = '',
   });
   final String id, name, email, providerId, username, authType, protocol;
   final String? jmapUrl;
+  final String signature;
   final MailEndpoint imap, smtp;
   final List<SenderIdentity> identities;
   final int updatedAt;
@@ -62,6 +72,7 @@ class MailAccount {
     saveSentCopy: j['saveSentCopy'] ?? false,
     protocol: j['protocol'] ?? 'IMAP_SMTP',
     jmapUrl: j['jmapUrl'],
+    signature: j['signature'] as String? ?? '',
   );
   Json toJson() => {
     'id': id,
@@ -77,6 +88,7 @@ class MailAccount {
     'identities': identities.map((e) => e.toJson()).toList(),
     'updatedAt': updatedAt,
     'saveSentCopy': saveSentCopy,
+    if (signature.isNotEmpty) 'signature': signature,
   };
 }
 

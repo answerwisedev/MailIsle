@@ -3,9 +3,13 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { createMailisleApiClient, MailisleApiError } from '../composables/useMailisleApi.ts'
 import {
+  buildForwardBody,
+  buildReplyAllRecipients,
+  composeBodyWithSignature,
   formatBytes,
   isImageAttachment,
   isPdfAttachment,
+  normalizeForwardSubject,
   normalizeReplySubject,
   parseEmailList
 } from '../utils/format.ts'
@@ -53,6 +57,42 @@ test('format utilities parse addresses, normalize reply subjects, and detect att
   assert.equal(normalizeReplySubject('周四安排'), 'Re: 周四安排')
   assert.equal(normalizeReplySubject('Re: 周四安排'), 'Re: 周四安排')
   assert.equal(normalizeReplySubject('回复：周四安排'), '回复：周四安排')
+  assert.equal(normalizeForwardSubject('周四安排'), 'Fwd: 周四安排')
+  assert.equal(normalizeForwardSubject('Fwd: 周四安排'), 'Fwd: 周四安排')
+  assert.equal(normalizeForwardSubject('转发：周四安排'), '转发：周四安排')
+
+  const sampleDetail = {
+    summary: {
+      id: 'm1',
+      accountId: 'a1',
+      accountName: 'Work',
+      accountEmail: 'me@example.com',
+      folder: 'INBOX',
+      subject: 'Q4 Plan',
+      from: { name: 'Alice', email: 'alice@example.com' },
+      receivedAt: 1733875200000,
+      unread: false,
+      to: [{ name: 'Me', email: 'me@example.com' }, { name: 'Bob', email: 'bob@example.com' }],
+      cc: [{ name: 'Carol', email: 'carol@example.com' }, { name: 'Bob', email: 'bob@example.com' }]
+    },
+    to: [{ name: 'Me', email: 'me@example.com' }, { name: 'Bob', email: 'bob@example.com' }],
+    cc: [{ name: 'Carol', email: 'carol@example.com' }, { name: 'Bob', email: 'bob@example.com' }],
+    bodyText: 'Let us review the Q4 plan.',
+    bodyHtml: null,
+    attachments: [],
+    contentVersion: 2
+  }
+  const replyAll = buildReplyAllRecipients(sampleDetail, ['me@example.com'])
+  assert.deepEqual(replyAll.to, ['alice@example.com', 'bob@example.com'])
+  assert.deepEqual(replyAll.cc, ['carol@example.com'])
+
+  const fwdBody = buildForwardBody(sampleDetail)
+  assert.match(fwdBody, /---------- 转发邮件 ----------/)
+  assert.match(fwdBody, /Q4 Plan/)
+  assert.match(fwdBody, /Let us review the Q4 plan\./)
+
+  assert.equal(composeBodyWithSignature('Hi', 'Best,\nAnswer'), 'Hi\n\n-- \nBest,\nAnswer')
+  assert.equal(composeBodyWithSignature('Hi', ''), 'Hi')
   assert.equal(formatBytes(1536), '1.5 KB')
   assert.equal(isImageAttachment('image/png', 'pic.png'), true)
   assert.equal(isPdfAttachment('application/pdf', 'doc.pdf'), true)
