@@ -581,6 +581,7 @@ class AppState extends ChangeNotifier {
       final savedInbox = decode(entries['inbox:all:INBOX'], MailSummary.fromJson);
       if (savedInbox != null && savedInbox.isNotEmpty) {
         messages = savedInbox;
+        unawaited(_warmDiskBodies(scope, version, savedInbox.take(10).toList()));
       }
     }
     if (!identical(conversations, initialConversations)) return;
@@ -1294,6 +1295,33 @@ class AppState extends ChangeNotifier {
             ?.detail
       : null;
 
+  Future<void> _warmDiskBodies(
+    String currentScope,
+    int version,
+    List<MailSummary> candidates,
+  ) async {
+    final diskKeys = [
+      for (final m in candidates)
+        if (!_messagePreviews.containsKey((m.accountId, m.id)) &&
+            !_prefetchedPreviews.containsKey((m.accountId, m.id)))
+          'body:${m.id}',
+    ];
+    if (diskKeys.isEmpty) return;
+    final stored = await storage
+        .cachedEntries(currentScope, diskKeys)
+        .catchError((Object _) => <String, dynamic>{});
+    if (!authenticated || version != _sessionVersion) return;
+    for (final m in candidates) {
+      final raw = stored['body:${m.id}'];
+      if (raw is Json) {
+        try {
+          final parsed = MailDetail.fromJson(raw);
+          _storePrefetchedPreview((m.accountId, m.id), parsed, null);
+        } catch (_) {}
+      }
+    }
+  }
+
   /// Silently warms local SQLite cached bodies and prefetches top recent emails
   /// via the server's cache-first endpoint without marking them read.
   Future<void> prefetchTopMessages({int count = 3}) {
@@ -1307,33 +1335,7 @@ class AppState extends ChangeNotifier {
     final task = () async {
       bool current() => authenticated && version == _sessionVersion;
       try {
-        final diskKeys = [
-          for (final m in candidates)
-            if (!_messagePreviews.containsKey((m.accountId, m.id)) &&
-                !_prefetchedPreviews.containsKey((m.accountId, m.id)))
-              'body:${m.id}',
-        ];
-        if (diskKeys.isNotEmpty) {
-          final stored = await storage
-              .cachedEntries(currentScope, diskKeys)
-              .catchError((Object _) => <String, dynamic>{});
-          if (!current()) return;
-          for (final m in candidates) {
-            final raw = stored['body:${m.id}'];
-            if (raw is Json) {
-              try {
-                final parsed = MailDetail.fromJson(raw);
-                if (parsed.contentVersion >= 2) {
-                  _storePrefetchedPreview(
-                    (m.accountId, m.id),
-                    parsed,
-                    null,
-                  );
-                }
-              } catch (_) {}
-            }
-          }
-        }
+        await _warmDiskBodies(currentScope, version, candidates);
         var fetched = 0;
         for (final m in candidates.take(count)) {
           if (!current()) return;
