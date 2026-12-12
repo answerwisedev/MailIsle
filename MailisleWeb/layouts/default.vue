@@ -8,9 +8,10 @@
       </NuxtLink>
       <nav aria-label="主导航">
         <NuxtLink to="/#use">使用方式</NuxtLink>
-        <NuxtLink to="/privacy">隐私与数据</NuxtLink>
+        <NuxtLink to="/privacy">隐私政策</NuxtLink>
+        <NuxtLink to="/support">支持</NuxtLink>
         <NuxtLink to="/app">Web 客户端</NuxtLink>
-        <a href="https://cnb.cool/answer/MailIsle" target="_blank" rel="noopener noreferrer">源码</a>
+        <a href="https://github.com/answerwisedev/MailIsle" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
     </header>
 
@@ -22,9 +23,11 @@
         <span>信屿 <small>MailIsle</small></span>
       </NuxtLink>
       <nav aria-label="页脚">
-        <NuxtLink to="/privacy">隐私与数据</NuxtLink>
-        <NuxtLink to="/app">Web 客户端</NuxtLink>
-        <a href="https://cnb.cool/answer/MailIsle" target="_blank" rel="noopener noreferrer">项目仓库</a>
+        <NuxtLink to="/privacy">Privacy / 隐私</NuxtLink>
+        <NuxtLink to="/terms">Terms / 条款</NuxtLink>
+        <NuxtLink to="/support">Support / 支持</NuxtLink>
+        <NuxtLink to="/app">Web App</NuxtLink>
+        <a href="https://github.com/answerwisedev/MailIsle" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
     </footer>
   </div>

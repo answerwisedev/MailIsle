@@ -6,6 +6,7 @@ export interface ApiResponse<T> {
 
 export interface SystemStatus {
   initialized: boolean
+  allowRegistration?: boolean
 }
 
 export interface OAuthProviderView {

@@ -2,14 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../models.dart';
 import 'account_dialog.dart';
+import 'mail_check_dialog.dart';
 import 'productivity_dialog.dart';
 import 'push_settings_dialog.dart';
 import 'theme.dart';
-import 'mail_check_dialog.dart';
 
 Future<void> showSettings(BuildContext context) =>
     showDialog<void>(context: context, builder: (_) => const SettingsDialog());
@@ -43,20 +44,31 @@ class _SettingsDialogState extends State<SettingsDialog> {
   Future<void> _connect({MailAccount? account}) =>
       showAccountDialog(context, account: account);
 
+  Future<void> _openUrl(String url) async {
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
   Future<void> _remove(MailAccount account) async {
+    final lc = context.read<AppState>().localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
     final remove = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('移除邮箱连接？'),
-        content: Text('从信屿移除 ${account.email} 的连接、列表缓存和关联草稿。原邮箱中的邮件不会删除。'),
+        title: Text(t('移除邮箱连接？', 'Remove mailbox connection?')),
+        content: Text(
+          t(
+            '从信屿移除 ${account.email} 的连接、列表缓存和关联草稿。原邮箱中的邮件不会删除。',
+            'Remove ${account.email}, its cached messages, and synced drafts from MailIsle. Messages on your email provider will not be deleted.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child: Text(t('取消', 'Cancel')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('移除'),
+            child: Text(t('移除', 'Remove')),
           ),
         ],
       ),
@@ -69,8 +81,105 @@ class _SettingsDialogState extends State<SettingsDialog> {
     }
   }
 
+  Future<void> _deleteOwnerAccount() async {
+    final state = context.read<AppState>();
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final passwordController = TextEditingController();
+    var busy = false;
+    String? errorText;
+
+    final deleted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setLocalState) => AlertDialog(
+          title: Text(t('永久注销账户？', 'Permanently delete account?')),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  t(
+                    '此操作不可撤销。将立即永久删除你在当前服务器的信屿账号、所有邮箱连接凭据、云端缓存、草稿、标签、规则与推送令牌，并清空本机缓存。原邮箱服务商中的邮件不会受到影响。',
+                    'This action cannot be undone. Your MailIsle account, encrypted mailbox credentials, cached mail, drafts, labels, rules, and push tokens will be permanently deleted. Messages on your external email providers remain untouched.',
+                  ),
+                  style: const TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: passwordController,
+                  enabled: !busy,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: t('输入当前信屿密码以确认', 'Enter your password to confirm'),
+                    errorText: errorText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(dialogContext, false),
+              child: Text(t('取消', 'Cancel')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFB33A2B),
+              ),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (passwordController.text.isEmpty) {
+                        setLocalState(
+                          () => errorText = t('请输入密码', 'Password is required'),
+                        );
+                        return;
+                      }
+                      setLocalState(() {
+                        busy = true;
+                        errorText = null;
+                      });
+                      try {
+                        await state.deleteAccount(passwordController.text);
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext, true);
+                        }
+                      } catch (e) {
+                        setLocalState(() {
+                          busy = false;
+                          errorText = e.toString();
+                        });
+                      }
+                    },
+              child: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Text(t('确认永久注销', 'Delete Permanently')),
+            ),
+          ],
+        ),
+      ),
+    );
+    passwordController.dispose();
+    if (deleted == true && mounted) {
+      Navigator.pop(context);
+    }
+  }
+
   Future<void> _showScheduledSends() async {
     final state = context.read<AppState>();
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
     List<ScheduledSendView> items;
     try {
       items = await state.listScheduledSends();
@@ -83,11 +192,14 @@ class _SettingsDialogState extends State<SettingsDialog> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setLocalState) => AlertDialog(
-          title: const Text('定时发送队列'),
+          title: Text(t('定时发送队列', 'Scheduled Sends')),
           content: SizedBox(
             width: 440,
             child: items.isEmpty
-                ? const Text('暂无待发送的定时邮件。', style: TextStyle(color: muted))
+                ? Text(
+                    t('暂无待发送的定时邮件。', 'No scheduled messages.'),
+                    style: const TextStyle(color: muted),
+                  )
                 : ListView.separated(
                     shrinkWrap: true,
                     itemCount: items.length,
@@ -100,12 +212,17 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(
-                          item.subject.isEmpty ? '(无主题)' : item.subject,
+                          item.subject.isEmpty
+                              ? t('(无主题)', '(No subject)')
+                              : item.subject,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          '收件人：${item.to.join(', ')}\n预定时间：$when · ${item.status}',
+                          t(
+                            '收件人：${item.to.join(', ')}\n预定时间：$when · ${item.status}',
+                            'To: ${item.to.join(', ')}\nScheduled: $when · ${item.status}',
+                          ),
                           style: const TextStyle(fontSize: 12),
                         ),
                         trailing: item.status == 'SCHEDULED'
@@ -124,7 +241,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                                     }
                                   }
                                 },
-                                child: const Text('取消'),
+                                child: Text(t('取消', 'Cancel')),
                               )
                             : null,
                       );
@@ -134,7 +251,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('关闭'),
+              child: Text(t('关闭', 'Close')),
             ),
           ],
         ),
@@ -161,6 +278,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         homeMode: state.homeMode,
       ),
     );
+    String t(String zh, String en) => trCode(localeCode, zh, en);
     final state = context.read<AppState>();
     final compact = MediaQuery.sizeOf(context).width < 600;
     return Dialog(
@@ -179,27 +297,30 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 children: [
                   Expanded(
                     child: Text(
-                      '你的信屿',
+                      t('你的信屿', 'Settings'),
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
                   IconButton(
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close),
-                    tooltip: '关闭',
+                    tooltip: t('关闭', 'Close'),
                   ),
                 ],
               ),
               const SizedBox(height: 18),
-              const Text(
-                '已连接的邮箱',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              Text(
+                t('已连接的邮箱', 'Connected Mailboxes'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 12),
               if (accounts.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  child: Text('还没有连接邮箱。', style: TextStyle(color: muted)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Text(
+                    t('还没有连接邮箱。', 'No mailboxes connected yet.'),
+                    style: const TextStyle(color: muted),
+                  ),
                 ),
               ...accounts.map(
                 (account) => Padding(
@@ -237,7 +358,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
                             ),
                           ),
                           Text(
-                            '${account.identities.length} 个发信身份',
+                            t(
+                              '${account.identities.length} 个发信身份',
+                              '${account.identities.length} sender identity(ies)',
+                            ),
                             maxLines: 1,
                             style: TextStyle(
                               fontSize: 11,
@@ -247,7 +371,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         ],
                       ),
                       trailing: PopupMenuButton<String>(
-                        tooltip: '管理邮箱',
+                        tooltip: t('管理邮箱', 'Manage mailbox'),
                         onSelected: (value) async {
                           if (value == 'edit') {
                             await _connect(account: account);
@@ -262,21 +386,38 @@ class _SettingsDialogState extends State<SettingsDialog> {
                                 '/accounts/${account.id}/check',
                               );
                               if (context.mounted) {
-                                showError(context, '收信与发信连接正常');
+                                showError(
+                                  context,
+                                  t(
+                                    '收信与发信连接正常',
+                                    'Incoming & outgoing connection OK',
+                                  ),
+                                );
                               }
                             } catch (e) {
                               if (context.mounted) showError(context, e);
                             }
                           }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'edit', child: Text('编辑连接与别名')),
-                          PopupMenuItem(value: 'check', child: Text('检查连接')),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: Text(t('编辑连接与别名', 'Edit connection & aliases')),
+                          ),
+                          PopupMenuItem(
+                            value: 'check',
+                            child: Text(t('检查连接', 'Test connection')),
+                          ),
                           PopupMenuItem(
                             value: 'verify',
-                            child: Text('验证真实收发（发给自己）'),
+                            child: Text(
+                              t('验证真实收发（发给自己）', 'Verify send & receive (self-test)'),
+                            ),
                           ),
-                          PopupMenuItem(value: 'remove', child: Text('移除连接')),
+                          PopupMenuItem(
+                            value: 'remove',
+                            child: Text(t('移除连接', 'Remove mailbox')),
+                          ),
                         ],
                       ),
                     ),
@@ -286,12 +427,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
               OutlinedButton.icon(
                 onPressed: _connect,
                 icon: const Icon(Icons.add),
-                label: const Text('连接另一个邮箱'),
+                label: Text(t('连接另一个邮箱', 'Add Mailbox')),
               ),
               const SizedBox(height: 24),
-              const Text(
-                '外观与语言',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              Text(
+                t('外观与语言', 'Appearance & Language'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 10),
               Wrap(
@@ -303,13 +444,19 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     style: SegmentedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                     ),
-                    segments: const [
+                    segments: [
                       ButtonSegment(
                         value: ThemeMode.system,
-                        label: Text('自动'),
+                        label: Text(t('自动', 'Auto')),
                       ),
-                      ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
-                      ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        label: Text(t('浅色', 'Light')),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        label: Text(t('深色', 'Dark')),
+                      ),
                     ],
                     selected: {themeMode},
                     onSelectionChanged: (values) =>
@@ -331,9 +478,15 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     style: SegmentedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                     ),
-                    segments: const [
-                      ButtonSegment(value: 'mail', label: Text('收件箱')),
-                      ButtonSegment(value: 'chat', label: Text('旧对话')),
+                    segments: [
+                      ButtonSegment(
+                        value: 'mail',
+                        label: Text(t('收件箱', 'Inbox')),
+                      ),
+                      ButtonSegment(
+                        value: 'chat',
+                        label: Text(t('旧对话', 'Chat')),
+                      ),
                     ],
                     selected: {homeMode},
                     onSelectionChanged: (values) =>
@@ -342,12 +495,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   OutlinedButton.icon(
                     onPressed: _showScheduledSends,
                     icon: const Icon(Icons.schedule_send_outlined, size: 17),
-                    label: const Text('定时发送队列'),
+                    label: Text(t('定时发送队列', 'Scheduled Sends')),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => showProductivityTools(context),
                     icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-                    label: const Text('标签 / 规则 / 模板'),
+                    label: Text(t('标签 / 规则 / 模板', 'Labels / Rules / Templates')),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => showPushSettings(context),
@@ -355,21 +508,24 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       Icons.notifications_active_outlined,
                       size: 17,
                     ),
-                    label: const Text('后台推送与通知'),
+                    label: Text(t('后台推送与通知', 'Push & Notifications')),
                   ),
                 ],
               ),
               const SizedBox(height: 24),
               const Divider(),
               const SizedBox(height: 24),
-              const Text(
-                '服务与接入',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              Text(
+                t('服务与接入', 'Server & Protocols'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 12),
-              const Text(
-                '邮箱连接保存在此服务中。其他设备登录同一账号后会自动同步，草稿也会跨设备同步。',
-                style: TextStyle(fontSize: 12, color: muted),
+              Text(
+                t(
+                  '邮箱连接保存在此服务中。其他设备登录同一账号后会自动同步，草稿也会跨设备同步。',
+                  'Connected mailboxes and drafts sync across all devices signed in to this server.',
+                ),
+                style: const TextStyle(fontSize: 12, color: muted),
               ),
               const SizedBox(height: 12),
               SelectableText(
@@ -391,63 +547,104 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        '支持现有邮箱和自建邮箱。使用其他设备时，登录相同的服务和账号即可。',
-                        style: TextStyle(fontSize: 13),
+                      Text(
+                        t(
+                          '支持现有邮箱和自建邮箱。使用其他设备时，登录相同的服务和账号即可。',
+                          'Supports existing email providers and self-hosted IMAP/SMTP/JMAP servers.',
+                        ),
+                        style: const TextStyle(fontSize: 13),
                       ),
                       const SizedBox(height: 12),
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
                         children: [
-                          const Chip(
+                          Chip(
                             label: Text(
-                              'IMAP / SMTP 已支持',
-                              style: TextStyle(fontSize: 11),
+                              t('IMAP / SMTP 已支持', 'IMAP / SMTP Ready'),
+                              style: const TextStyle(fontSize: 11),
                             ),
                           ),
                           Chip(
                             label: Text(
-                              data['jmap'] == true ? 'JMAP 已启用' : 'JMAP 尚未启用',
+                              data['jmap'] == true
+                                  ? t('JMAP 已启用', 'JMAP Enabled')
+                                  : t('JMAP 尚未启用', 'JMAP Disabled'),
                               style: const TextStyle(fontSize: 11),
                             ),
                           ),
                           Chip(
                             label: Text(
                               data['interactiveOAuth'] == true
-                                  ? 'OAuth 登录已启用'
-                                  : 'OAuth 应用尚未配置',
+                                  ? t('OAuth 登录已启用', 'OAuth Enabled')
+                                  : t('OAuth 应用尚未配置', 'OAuth Not Configured'),
                               style: const TextStyle(fontSize: 11),
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 10),
-                      const Text(
-                        '邮箱主机需要加入后端允许列表。信屿后端负责应用接入，邮箱托管服务负责实际收投邮件。',
-                        style: TextStyle(fontSize: 12, color: muted),
+                      Text(
+                        t(
+                          '邮箱主机需要加入后端允许列表。信屿后端负责应用接入，邮箱托管服务负责实际收投邮件。',
+                          'MailIsle acts as an authenticated sync gateway; your email provider handles mailbox hosting.',
+                        ),
+                        style: const TextStyle(fontSize: 12, color: muted),
                       ),
                     ],
                   );
                 },
               ),
-              const SizedBox(height: 24),
-              const Divider(),
-              const SizedBox(height: 16),
-              Row(
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 12,
                 children: [
-                  Expanded(
-                    child: Text(
-                      '登录账户：$username',
-                      style: const TextStyle(color: muted),
-                    ),
+                  TextButton(
+                    onPressed: () => _openUrl('https://mailisle.com/privacy'),
+                    child: Text(t('隐私政策', 'Privacy Policy')),
                   ),
                   TextButton(
-                    onPressed: () async {
-                      Navigator.pop(context);
-                      await state.logout();
-                    },
-                    child: const Text('退出登录'),
+                    onPressed: () => _openUrl('https://mailisle.com/terms'),
+                    child: Text(t('服务条款', 'Terms of Service')),
+                  ),
+                  TextButton(
+                    onPressed: () => _openUrl('https://mailisle.com/support'),
+                    child: Text(t('技术支持', 'Support')),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const Divider(),
+              const SizedBox(height: 16),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  Text(
+                    t('登录账户：$username', 'Signed in as $username'),
+                    style: const TextStyle(color: muted),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFFB33A2B),
+                        ),
+                        onPressed: _deleteOwnerAccount,
+                        child: Text(t('注销账户', 'Delete Account')),
+                      ),
+                      const SizedBox(width: 4),
+                      TextButton(
+                        onPressed: () async {
+                          Navigator.pop(context);
+                          await state.logout();
+                        },
+                        child: Text(t('退出登录', 'Sign Out')),
+                      ),
+                    ],
                   ),
                 ],
               ),

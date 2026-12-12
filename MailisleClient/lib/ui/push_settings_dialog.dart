@@ -140,14 +140,16 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
     }
   }
 
-  String _urlHint() => switch (_kind) {
-    'BARK' => 'https://api.day.app/你的BarkKey',
-    'NTFY' => 'https://ntfy.sh/你的专属主题名',
+  String _urlHint(String lc) => switch (_kind) {
+    'BARK' => trCode(lc, 'https://api.day.app/你的BarkKey', 'https://api.day.app/YOUR_BARK_KEY'),
+    'NTFY' => trCode(lc, 'https://ntfy.sh/你的专属主题名', 'https://ntfy.sh/your-private-topic'),
     _ => 'https://example.com/webhook',
   };
 
   @override
   Widget build(BuildContext context) {
+    final lc = context.select((AppState s) => s.localeCode);
+    String t(String zh, String en) => trCode(lc, zh, en);
     final phone = MediaQuery.sizeOf(context).width < 600;
     return Dialog(
       insetPadding: phone
@@ -162,10 +164,10 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      '后台推送与通知',
-                      style: TextStyle(
+                      t('后台推送与通知', 'Push & Notifications'),
+                      style: const TextStyle(
                         fontSize: 19,
                         fontWeight: FontWeight.w800,
                       ),
@@ -193,7 +195,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                             const SizedBox(height: 12),
                             OutlinedButton(
                               onPressed: _reload,
-                              child: const Text('重试'),
+                              child: Text(t('重试', 'Retry')),
                             ),
                           ],
                         ),
@@ -208,17 +210,17 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                             child: SwitchListTile(
                               value: _showPreview,
                               onChanged: _busy ? null : _togglePreview,
-                              title: const Text(
-                                '通知栏显示发件人与主题',
-                                style: TextStyle(
+                              title: Text(
+                                t('通知栏显示发件人与主题', 'Show sender & subject in alerts'),
+                                style: const TextStyle(
                                   fontWeight: FontWeight.w600,
                                   fontSize: 14,
                                 ),
                               ),
                               subtitle: Text(
                                 _showPreview
-                                    ? '新邮件到达时展示发件人和主题'
-                                    : '隐私模式：仅提示“信屿 MailIsle：收到一封新邮件”',
+                                    ? t('新邮件到达时展示发件人和主题', 'Display sender and subject when new mail arrives')
+                                    : t('隐私模式：仅提示“信屿 MailIsle：收到一封新邮件”', 'Privacy mode: only show "New email received"'),
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: mutedColor(context),
@@ -227,9 +229,9 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                             ),
                           ),
                           const SizedBox(height: 16),
-                          const Text(
-                            '系统原生推送（APNs / 鸿蒙 Push Kit）',
-                            style: TextStyle(
+                          Text(
+                            t('系统原生推送（APNs / FCM / 鸿蒙 Push Kit）', 'Native Push (APNs / FCM / Push Kit)'),
+                            style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 14,
                             ),
@@ -246,8 +248,8 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                               children: [
                                 Text(
                                   _nativePlatforms.isEmpty
-                                      ? '服务端暂未配置原生推送密钥（APNs / 鸿蒙 Push Kit）。配置环境变量后即自动开启。'
-                                      : '服务端已开启平台：${_nativePlatforms.join("、")}',
+                                      ? t('服务端暂未配置原生推送密钥。配置环境变量后即自动开启。', 'Native push keys are not configured on this server yet.')
+                                      : t('服务端已开启平台：${_nativePlatforms.join("、")}', 'Enabled on server: ${_nativePlatforms.join(", ")}'),
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: mutedColor(context),
@@ -256,7 +258,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                 if (_registeredDevices.isNotEmpty) ...[
                                   const SizedBox(height: 6),
                                   Text(
-                                    '当前账号已注册设备：${_registeredDevices.join("、")}',
+                                    t('当前账号已注册设备：${_registeredDevices.join("、")}', 'Registered devices: ${_registeredDevices.join(", ")}'),
                                     style: const TextStyle(
                                       fontSize: 12,
                                       color: accent,
@@ -284,22 +286,26 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                                   if (!mounted) return;
                                                   if (!ok) {
                                                     setState(
-                                                      () => _statusMessage =
-                                                          '请在 macOS「系统设置 → 通知 → 信屿」中开启允许通知',
+                                                      () => _statusMessage = t(
+                                                        '请在 macOS「系统设置 → 通知 → 信屿」中开启允许通知',
+                                                        'Please enable notifications for MailIsle in macOS System Settings → Notifications',
+                                                      ),
                                                     );
                                                     return;
                                                   }
                                                   await DesktopNotifications.show(
                                                     id: 'mailisle-test-${DateTime.now().millisecondsSinceEpoch}',
-                                                    title: '信屿 MailIsle',
+                                                    title: t('信屿 MailIsle', 'MailIsle'),
                                                     body: _showPreview
-                                                        ? 'macOS 桌面横幅通知已开启，新邮件到达时将显示发件人与主题'
-                                                        : 'macOS 桌面横幅通知已开启（隐私模式）',
+                                                        ? t('macOS 桌面横幅通知已开启，新邮件到达时将显示发件人与主题', 'Desktop notifications are enabled. New mail alerts will show sender & subject.')
+                                                        : t('macOS 桌面横幅通知已开启（隐私模式）', 'Desktop notifications are enabled (privacy mode).'),
                                                   );
                                                   if (mounted) {
                                                     setState(
-                                                      () => _statusMessage =
-                                                          '桌面测试通知已发送成功',
+                                                      () => _statusMessage = t(
+                                                        '桌面测试通知已发送成功',
+                                                        'Test desktop notification sent successfully',
+                                                      ),
                                                     );
                                                   }
                                                 } finally {
@@ -312,7 +318,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                           Icons.notifications_active_outlined,
                                           size: 17,
                                         ),
-                                        label: const Text('发送 macOS 测试横幅'),
+                                        label: Text(t('发送 macOS 测试横幅', 'Send Test Desktop Banner')),
                                       )
                                     else
                                       OutlinedButton.icon(
@@ -321,7 +327,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                           Icons.notifications_active_outlined,
                                           size: 17,
                                         ),
-                                        label: const Text('注册 / 刷新本机推送'),
+                                        label: Text(t('注册 / 刷新本机推送', 'Register / Refresh Device Push')),
                                       ),
                                   ],
                                 ),
@@ -331,7 +337,8 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                     _statusMessage!,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: _statusMessage!.contains('成功')
+                                      color: _statusMessage!.contains('成功') ||
+                                              _statusMessage!.toLowerCase().contains('success')
                                           ? accent
                                           : mutedColor(context),
                                     ),
@@ -343,10 +350,10 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                           const SizedBox(height: 18),
                           Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Text(
-                                  '通用推送通道（Bark / ntfy / Webhook）',
-                                  style: TextStyle(
+                                  t('通用推送通道（Bark / ntfy / Webhook）', 'Universal Channels (Bark / ntfy / Webhook)'),
+                                  style: const TextStyle(
                                     fontWeight: FontWeight.w700,
                                     fontSize: 14,
                                   ),
@@ -360,12 +367,15 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                   _adding ? Icons.close : Icons.add,
                                   size: 17,
                                 ),
-                                label: Text(_adding ? '取消' : '添加'),
+                                label: Text(_adding ? t('取消', 'Cancel') : t('添加', 'Add')),
                               ),
                             ],
                           ),
                           Text(
-                            '无需等待商店证书，配置 HTTPS 推送地址后立即生效，收到新邮件自动推送到手机或群机器人。',
+                            t(
+                              '无需等待商店证书，配置 HTTPS 推送地址后立即生效，收到新邮件自动推送到手机或群机器人。',
+                              'Configure any HTTPS Bark, ntfy, or custom Webhook endpoint for instant alerts.',
+                            ),
                             style: TextStyle(
                               fontSize: 12,
                               color: mutedColor(context),
@@ -408,9 +418,9 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                   const SizedBox(height: 10),
                                   TextField(
                                     controller: _name,
-                                    decoration: const InputDecoration(
-                                      labelText: '通道名称（可选）',
-                                      hintText: '例如：我的 iPhone Bark',
+                                    decoration: InputDecoration(
+                                      labelText: t('通道名称（可选）', 'Channel Name (Optional)'),
+                                      hintText: t('例如：我的 iPhone Bark', 'e.g. My iPhone Bark'),
                                     ),
                                   ),
                                   const SizedBox(height: 10),
@@ -418,22 +428,22 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                     controller: _url,
                                     keyboardType: TextInputType.url,
                                     decoration: InputDecoration(
-                                      labelText: 'HTTPS 推送地址',
-                                      hintText: _urlHint(),
+                                      labelText: t('HTTPS 推送地址', 'HTTPS Push URL'),
+                                      hintText: _urlHint(lc),
                                     ),
                                   ),
                                   const SizedBox(height: 10),
                                   TextField(
                                     controller: _token,
                                     obscureText: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Bearer Token（可选）',
+                                    decoration: InputDecoration(
+                                      labelText: t('Bearer Token（可选）', 'Bearer Token (Optional)'),
                                     ),
                                   ),
                                   const SizedBox(height: 12),
                                   FilledButton(
                                     onPressed: _busy ? null : _saveWebhook,
-                                    child: const Text('保存推送通道'),
+                                    child: Text(t('保存推送通道', 'Save Channel')),
                                   ),
                                 ],
                               ),
@@ -444,7 +454,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               child: Text(
-                                '尚未添加通用推送通道。',
+                                t('尚未添加通用推送通道。', 'No webhook channels added yet.'),
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: mutedColor(context),

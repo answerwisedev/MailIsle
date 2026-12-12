@@ -77,6 +77,18 @@ test('MailisleWeb SSR serves landing page, privacy, SEO files, healthz and CSR a
     assert.equal(legacyPrivacy.status, 301)
     assert.equal(legacyPrivacy.headers.get('location'), '/privacy')
 
+    const terms = await fetch(`${base}/terms`)
+    assert.equal(terms.status, 200)
+    assert.match(await terms.text(), /Terms of Service/)
+
+    const support = await fetch(`${base}/support`)
+    assert.equal(support.status, 200)
+    assert.match(await support.text(), /Delete Your Account/)
+
+    const deleteRedirect = await fetch(`${base}/delete-account`, { redirect: 'manual' })
+    assert.equal(deleteRedirect.status, 302)
+    assert.equal(deleteRedirect.headers.get('location'), '/support#delete-account')
+
     const robots = await fetch(`${base}/robots.txt`)
     assert.equal(robots.status, 200)
     const robotsTxt = await robots.text()

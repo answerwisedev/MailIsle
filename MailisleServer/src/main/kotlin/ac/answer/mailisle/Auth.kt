@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentHashMap
 private const val LOGIN_WINDOW_MS = 60_000L
 private const val LOGIN_ATTEMPTS_PER_ADDRESS = 10
 private const val LOGIN_FAILURES_PER_USERNAME = 20
+private const val REGISTER_ATTEMPTS_PER_ADDRESS = 5
+private val USERNAME_PATTERN = Regex("^[A-Za-z0-9._@-]{3,100}$")
 
 @Service
 class AuthService(private val jdbc: JdbcTemplate, private val properties: MailProperties) {
@@ -25,8 +27,20 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
     private val setupToken = String(privateFile(Path.of(properties.dataDirectory, "setup-token")) { randomToken().toByteArray() }).trim()
     private val attempts = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val failures = ConcurrentHashMap<String, Pair<Long, Int>>()
+    private val registerAttempts = ConcurrentHashMap<String, Pair<Long, Int>>()
+
+    init {
+        ensureMultiOwnerSchema()
+    }
+
+    private fun ensureMultiOwnerSchema() {
+        runCatching {
+            jdbc.execute("ALTER TABLE app_owner MODIFY COLUMN singleton_slot INTEGER NULL")
+        }
+    }
 
     fun initialized(): Boolean = jdbc.queryForObject("SELECT COUNT(*) FROM app_owner", Long::class.java)!! > 0
+    fun allowRegistration(): Boolean = properties.allowRegistration
 
     @Transactional
     fun setup(input: SetupInput): AuthView {
@@ -40,6 +54,69 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
                 owner.id, owner.username, encoder.encode(input.password), System.currentTimeMillis())
         } catch (_: org.springframework.dao.DuplicateKeyException) { throw ApiException(409, "已经初始化，请登录") }
         return createSession(owner)
+    }
+
+    @Transactional
+    fun register(input: RegisterInput, address: String): AuthView {
+        if (!properties.allowRegistration) throw ApiException(403, "此服务未开放公开注册")
+        val now = System.currentTimeMillis()
+        val attempt = registerAttempts.compute(address) { _, old ->
+            if (old == null || now - old.first > LOGIN_WINDOW_MS) now to 1 else old.first to old.second + 1
+        }!!
+        if (attempt.second > REGISTER_ATTEMPTS_PER_ADDRESS) throw ApiException(429, "注册请求过多，请一分钟后重试")
+        prune(registerAttempts, now)
+        val username = input.username.trim()
+        if (!USERNAME_PATTERN.matches(username)) {
+            throw ApiException(400, "用户名需要 3–100 个字符，仅支持字母、数字及 . _ @ -")
+        }
+        if (input.password.length < 8) throw ApiException(400, "密码至少需要 8 个字符")
+        if (input.password.toByteArray().size > 72) throw ApiException(400, "密码的 UTF-8 长度不能超过 72 字节")
+        val exists = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM app_owner WHERE LOWER(username)=?",
+            Long::class.java,
+            username.lowercase(java.util.Locale.ROOT),
+        ) ?: 0L
+        if (exists > 0) throw ApiException(409, "该用户名已被注册")
+        val owner = Owner(UUID.randomUUID().toString(), username)
+        try {
+            jdbc.update(
+                "INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at) VALUES(?,NULL,?,?,?)",
+                owner.id, owner.username, encoder.encode(input.password), now,
+            )
+        } catch (_: org.springframework.dao.DuplicateKeyException) {
+            throw ApiException(409, "该用户名已被注册")
+        }
+        return createSession(owner)
+    }
+
+    @Transactional
+    fun deleteAccount(ownerId: String, password: String) {
+        val rows = jdbc.queryForList("SELECT password_hash FROM app_owner WHERE id=?", ownerId)
+        val hash = rows.firstOrNull()?.get("password_hash") as String? ?: throw ApiException(404, "账户不存在")
+        if (!encoder.matches(password, hash)) throw ApiException(401, "密码不正确，无法注销账户")
+        jdbc.update("DELETE FROM mobile_push_event WHERE session_hash IN (SELECT token_hash FROM app_session WHERE owner_id=?)", ownerId)
+        jdbc.update("DELETE FROM mobile_push_device WHERE session_hash IN (SELECT token_hash FROM app_session WHERE owner_id=?)", ownerId)
+        jdbc.update("DELETE FROM push_webhook_event WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM push_webhook WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM push_preference WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM scheduled_send_attachment WHERE scheduled_id IN (SELECT id FROM scheduled_send WHERE owner_id=?)", ownerId)
+        jdbc.update("DELETE FROM scheduled_send WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_message_label WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_label WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_rule WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_template WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM conversation_preference WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_contact WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM sent_attachment WHERE cache_id IN (SELECT id FROM mail_cache WHERE owner_id=?)", ownerId)
+        jdbc.update("DELETE FROM mail_cache WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_draft_file WHERE draft_id IN (SELECT id FROM mail_draft WHERE owner_id=?)", ownerId)
+        jdbc.update("DELETE FROM mail_draft WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM oauth_flow WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM oauth_grant WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM send_attempt WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_account WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM app_session WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM app_owner WHERE id=?", ownerId)
     }
 
     fun login(input: LoginInput, address: String): AuthView {

@@ -8,10 +8,21 @@ import 'ui/chat_shell.dart';
 import 'ui/mail_shell.dart';
 import 'ui/theme.dart';
 
+String detectSystemLocaleCode() {
+  final lang = WidgetsBinding
+      .instance
+      .platformDispatcher
+      .locale
+      .languageCode
+      .toLowerCase();
+  return lang.startsWith('zh') ? 'zh' : 'en';
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  final systemLocale = detectSystemLocaleCode();
   final startup = PersistentStorage.open().then(
-    (storage) => AppState(storage)..start(),
+    (storage) => AppState(storage, initialLocaleCode: systemLocale)..start(),
   )..ignore(); // The first frame may run after a storage error.
   runApp(MailIsleStartup(startup: startup));
 }
@@ -60,28 +71,39 @@ class MailIsleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
     value: state,
-    child: Selector<AppState, ({bool starting, bool authenticated, ThemeMode themeMode, String homeMode})>(
-      selector: (_, state) => (
-        starting: state.starting,
-        authenticated: state.authenticated,
-        themeMode: state.themeMode,
-        homeMode: state.homeMode,
-      ),
-      builder: (context, session, _) => MaterialApp(
-        key: ValueKey(session.authenticated),
-        title: '信屿 · MailIsle',
-        debugShowCheckedModeBanner: false,
-        theme: _appTheme,
-        darkTheme: _darkAppTheme,
-        themeMode: session.themeMode,
-        home: session.starting
-            ? _startingScreen
-            : session.authenticated
-            ? (session.homeMode == 'chat'
-                  ? ChatShell(autoSync: autoSync)
-                  : MailShell(autoSync: autoSync))
-            : const AuthScreen(),
-      ),
-    ),
+    child:
+        Selector<
+          AppState,
+          ({
+            bool starting,
+            bool authenticated,
+            ThemeMode themeMode,
+            String homeMode,
+            String localeCode,
+          })
+        >(
+          selector: (_, state) => (
+            starting: state.starting,
+            authenticated: state.authenticated,
+            themeMode: state.themeMode,
+            homeMode: state.homeMode,
+            localeCode: state.localeCode,
+          ),
+          builder: (context, session, _) => MaterialApp(
+            key: ValueKey(session.authenticated),
+            title: session.localeCode == 'en' ? 'MailIsle' : '信屿 · MailIsle',
+            debugShowCheckedModeBanner: false,
+            theme: _appTheme,
+            darkTheme: _darkAppTheme,
+            themeMode: session.themeMode,
+            home: session.starting
+                ? _startingScreen
+                : session.authenticated
+                ? (session.homeMode == 'chat'
+                      ? ChatShell(autoSync: autoSync)
+                      : MailShell(autoSync: autoSync))
+                : const AuthScreen(),
+          ),
+        ),
   );
 }

@@ -5,7 +5,9 @@ const auth = useAuthStore()
 
 const username = ref('')
 const password = ref('')
+const confirmPassword = ref('')
 const setupToken = ref('')
+const registerMode = ref(false)
 const showServerConfig = ref(false)
 const serverUrlInput = ref(auth.apiBase)
 const submitting = ref(false)
@@ -15,7 +17,9 @@ watch(() => auth.apiBase, (val) => {
   serverUrlInput.value = val
 })
 
-const isSetupMode = computed(() => auth.initialized === false)
+const isSetupMode = computed(() => auth.initialized === false && !auth.allowRegistration)
+const canRegister = computed(() => auth.allowRegistration)
+const isRegisterMode = computed(() => canRegister.value && (registerMode.value || auth.initialized === false))
 
 async function applyServerUrl() {
   errorMsg.value = null
@@ -31,8 +35,18 @@ async function applyServerUrl() {
 async function handleSubmit() {
   errorMsg.value = null
   if (!username.value.trim() || !password.value) {
-    errorMsg.value = '请填写用户名和密码'
+    errorMsg.value = '请填写用户名和密码 / Please enter username and password'
     return
+  }
+  if (isRegisterMode.value) {
+    if (password.value.length < 8) {
+      errorMsg.value = '密码至少需要 8 个字符 / Password must be at least 8 characters'
+      return
+    }
+    if (password.value !== confirmPassword.value) {
+      errorMsg.value = '两次输入的密码不一致 / Passwords do not match'
+      return
+    }
   }
   if (isSetupMode.value && !setupToken.value.trim()) {
     errorMsg.value = '首次初始化需要填写后端 /app/data/setup-token 中的口令'
@@ -40,15 +54,18 @@ async function handleSubmit() {
   }
   submitting.value = true
   try {
-    if (isSetupMode.value) {
+    if (isRegisterMode.value) {
+      await auth.register(username.value, password.value)
+    } else if (isSetupMode.value) {
       await auth.setup(username.value, password.value, setupToken.value)
     } else {
       await auth.login(username.value, password.value)
     }
     password.value = ''
+    confirmPassword.value = ''
     setupToken.value = ''
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '登录失败，请重试'
+    errorMsg.value = err instanceof Error ? err.message : '操作失败，请重试'
   } finally {
     submitting.value = false
   }
@@ -116,41 +133,75 @@ async function handleSubmit() {
       </div>
 
       <form v-else class="mt-6 space-y-4" @submit.prevent="handleSubmit">
+        <div v-if="canRegister" class="grid grid-cols-2 gap-1 rounded-xl bg-[#eef3ee] p-1 text-xs font-semibold">
+          <button
+            type="button"
+            class="rounded-lg py-1.5 transition"
+            :class="!isRegisterMode ? 'bg-white text-[#142e2a] shadow-sm' : 'text-[#52635c] hover:text-[#142e2a]'"
+            @click="registerMode = false; errorMsg = null"
+          >
+            登录 / Sign In
+          </button>
+          <button
+            type="button"
+            class="rounded-lg py-1.5 transition"
+            :class="isRegisterMode ? 'bg-white text-[#142e2a] shadow-sm' : 'text-[#52635c] hover:text-[#142e2a]'"
+            @click="registerMode = true; errorMsg = null"
+          >
+            注册 / Sign Up
+          </button>
+        </div>
+
         <div>
           <h1 class="text-xl font-bold text-[#142e2a]">
-            {{ isSetupMode ? '首次初始化管理账户' : '登录信屿' }}
+            {{ isRegisterMode ? '注册信屿账户 · Create Account' : isSetupMode ? '首次初始化管理账户' : '登录信屿 · Sign In' }}
           </h1>
           <p class="mt-1 text-xs text-[#52635c]">
             {{
-              isSetupMode
-                ? '此实例尚未初始化。请使用后端数据目录 setup-token 创建首个管理账户。'
-                : `连接实例：${auth.apiBase}`
+              isRegisterMode
+                ? `在 ${auth.apiBase} 创建账户，跨设备同步邮箱与草稿。`
+                : isSetupMode
+                  ? '此实例尚未初始化。请使用后端数据目录 setup-token 创建首个管理账户。'
+                  : `连接实例：${auth.apiBase}`
             }}
           </p>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-[#142e2a]" for="login-username">用户名</label>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="login-username">用户名 / Username</label>
           <input
             id="login-username"
             v-model="username"
             type="text"
             autocomplete="username"
             required
-            placeholder="管理账号用户名"
+            placeholder="3–100 位字母、数字或 . _ @ -"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-[#142e2a]" for="login-password">密码</label>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="login-password">密码 / Password</label>
           <input
             id="login-password"
             v-model="password"
             type="password"
-            :autocomplete="isSetupMode ? 'new-password' : 'current-password'"
+            :autocomplete="isSetupMode || isRegisterMode ? 'new-password' : 'current-password'"
             required
-            placeholder="输入登录密码"
+            :placeholder="isRegisterMode ? '至少 8 位密码 / At least 8 characters' : '输入登录密码'"
+            class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+          >
+        </div>
+
+        <div v-if="isRegisterMode">
+          <label class="block text-xs font-semibold text-[#142e2a]" for="confirm-password">确认密码 / Confirm Password</label>
+          <input
+            id="confirm-password"
+            v-model="confirmPassword"
+            type="password"
+            autocomplete="new-password"
+            required
+            placeholder="再次输入密码 / Re-enter password"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
@@ -176,7 +227,7 @@ async function handleSubmit() {
           class="w-full rounded-lg bg-[#145a46] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#104b3b] disabled:opacity-60"
           :disabled="submitting"
         >
-          {{ submitting ? '处理中…' : isSetupMode ? '创建管理账户并登录' : '登录' }}
+          {{ submitting ? '处理中…' : isRegisterMode ? '创建账户并登录 / Create Account' : isSetupMode ? '创建管理账户并登录' : '登录 / Sign In' }}
         </button>
 
         <p class="text-[11px] leading-relaxed text-[#52635c]">
@@ -185,9 +236,11 @@ async function handleSubmit() {
       </form>
     </div>
 
-    <div class="mt-5 flex items-center gap-4 text-xs text-[#52635c]">
-      <NuxtLink to="/" class="hover:underline">返回首页</NuxtLink>
-      <NuxtLink to="/privacy" class="hover:underline">隐私与数据</NuxtLink>
+    <div class="mt-5 flex flex-wrap items-center justify-center gap-4 text-xs text-[#52635c]">
+      <NuxtLink to="/" class="hover:underline">首页 / Home</NuxtLink>
+      <NuxtLink to="/privacy" class="hover:underline">隐私政策 / Privacy</NuxtLink>
+      <NuxtLink to="/terms" class="hover:underline">条款 / Terms</NuxtLink>
+      <NuxtLink to="/support" class="hover:underline">支持 / Support</NuxtLink>
     </div>
   </div>
 </template>

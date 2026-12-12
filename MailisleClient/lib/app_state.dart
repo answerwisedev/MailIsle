@@ -57,18 +57,23 @@ bool _sameJson(Object? previous, Object? current) {
 String defaultServerUrl() {
   const configured = String.fromEnvironment('MAILISLE_API_URL');
   if (configured.isNotEmpty) return configured;
-  return kIsWeb ? Uri.base.origin : 'http://127.0.0.1:8086';
+  return kIsWeb ? Uri.base.origin : 'https://api.mailisle.com';
 }
 
 class AppState extends ChangeNotifier {
-  AppState(this.storage, {ApiClient Function(String)? apiFactory})
-    : _apiFactory = apiFactory ?? ((url) => ApiClient(url));
+  AppState(
+    this.storage, {
+    ApiClient Function(String)? apiFactory,
+    String? initialLocaleCode,
+  }) : _apiFactory = apiFactory ?? ((url) => ApiClient(url)),
+       localeCode = initialLocaleCode == 'en' ? 'en' : 'zh';
   final ClientStorage storage;
   final ApiClient Function(String) _apiFactory;
   late ApiClient api;
   bool starting = true,
       authenticated = false,
       initialized = true,
+      allowRegistration = false,
       refreshing = false,
       offline = false;
   String serverUrl = defaultServerUrl(),
@@ -76,7 +81,7 @@ class AppState extends ChangeNotifier {
       ownerId = '',
       filter = '',
       folder = 'INBOX',
-      localeCode = 'zh',
+      localeCode,
       homeMode = 'mail';
   ThemeMode themeMode = ThemeMode.system;
   String? error, selectedAccountId, selectedMessageId;
@@ -219,9 +224,9 @@ class AppState extends ChangeNotifier {
       selectedAccountId == summary.accountId &&
       folders.any((item) => item['path'] == folder && item['inTrash'] == true);
   String get title => selectedAccountId == null
-      ? '统一收件箱'
+      ? (localeCode == 'en' ? 'Unified Inbox' : '统一收件箱')
       : folder == 'INBOX'
-      ? '收件箱'
+      ? (localeCode == 'en' ? 'Inbox' : '收件箱')
       : folder;
   List<MailSummary> get visibleMessages {
     final q = filter.trim().toLowerCase();
@@ -437,7 +442,9 @@ class AppState extends ChangeNotifier {
           accountAbort.complete();
         }
       } else {
-        initialized = await _serverInitialized(api);
+        final status = await _serverStatus(api);
+        initialized = status.initialized;
+        allowRegistration = status.allowRegistration;
       }
     } catch (e) {
       error = e.toString();
@@ -447,7 +454,9 @@ class AppState extends ChangeNotifier {
         await logout(remote: false);
         if (savedSession) {
           try {
-            initialized = await _serverInitialized(api);
+            final status = await _serverStatus(api);
+            initialized = status.initialized;
+            allowRegistration = status.allowRegistration;
           } catch (_) {
             // Keep the original session error if the setup status is unavailable.
           }
@@ -459,17 +468,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<bool> _serverInitialized(ApiClient client) async {
+  Future<({bool initialized, bool allowRegistration})> _serverStatus(
+    ApiClient client,
+  ) async {
     if (_verifiedLoginServer == client.baseUrl) _verifiedLoginServer = null;
     final status = await client.request('GET', '/system/status') as Json;
-    final ready = status['initialized'] as bool;
-    if (ready) _verifiedLoginServer = client.baseUrl;
-    return ready;
+    final ready = status['initialized'] as bool? ?? true;
+    final canRegister = status['allowRegistration'] == true;
+    if (ready || canRegister) _verifiedLoginServer = client.baseUrl;
+    return (initialized: ready, allowRegistration: canRegister);
   }
 
   bool canReuseLoginServer(String value) {
     final normalized = normalizeServerUrl(value);
-    return initialized &&
+    return (initialized || allowRegistration) &&
         !offline &&
         api.baseUrl == normalized &&
         _verifiedLoginServer == normalized;
@@ -478,9 +490,9 @@ class AppState extends ChangeNotifier {
   Future<void> connect(String value) async {
     final normalized = normalizeServerUrl(value);
     final next = _apiFactory(normalized);
-    final bool initializedOnServer;
+    final ({bool initialized, bool allowRegistration}) statusOnServer;
     try {
-      initializedOnServer = await _serverInitialized(next);
+      statusOnServer = await _serverStatus(next);
     } catch (_) {
       next.close();
       rethrow;
@@ -494,7 +506,8 @@ class AppState extends ChangeNotifier {
     api.close();
     api = next;
     serverUrl = normalized;
-    initialized = initializedOnServer;
+    initialized = statusOnServer.initialized;
+    allowRegistration = statusOnServer.allowRegistration;
     await storage.setPreference('serverUrl', serverUrl);
     error = null;
     offline = false;
@@ -515,6 +528,19 @@ class AppState extends ChangeNotifier {
         if (!initialized) 'setupToken': setupToken ?? '',
       },
     ) as Json;
+    await _applyAuthResult(data);
+  }
+
+  Future<void> register(String name, String password) async {
+    final data = await api.request(
+      'POST',
+      '/auth/register',
+      body: {'username': name.trim(), 'password': password},
+    ) as Json;
+    await _applyAuthResult(data);
+  }
+
+  Future<void> _applyAuthResult(Json data) async {
     final owner = data['owner'] as Json;
     _invalidateSessionReads();
     _readCountTask = null;
@@ -3710,6 +3736,17 @@ class AppState extends ChangeNotifier {
     _syncWatched = false;
     offline = false;
     notifyListeners();
+  }
+
+  Future<void> deleteAccount(String password) async {
+    final currentScope = scope;
+    await api.request(
+      'POST',
+      '/auth/account/delete',
+      body: {'password': password},
+    );
+    await logout(remote: false);
+    await storage.clearScope(currentScope).catchError((Object _) {});
   }
 
   void setFilter(String value) {

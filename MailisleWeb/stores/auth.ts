@@ -20,6 +20,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
   const expiresAt = ref<number>(0)
   const owner = ref<Owner | null>(null)
   const initialized = ref<boolean | null>(null)
+  const allowRegistration = ref<boolean>(false)
   const capabilities = ref<SystemCapabilities | null>(null)
   const checking = ref<boolean>(false)
   const statusError = ref<string | null>(null)
@@ -108,6 +109,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
 
       const status = await api.getStatus()
       initialized.value = status.initialized
+      allowRegistration.value = Boolean(status.allowRegistration)
 
       if (token.value) {
         try {
@@ -142,6 +144,18 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     capabilities.value = await api.getCapabilities().catch(() => null)
   }
 
+  async function register(username: string, password: string): Promise<void> {
+    const view = await api.register(username.trim(), password)
+    persistSession({ token: view.token, expiresAt: view.expiresAt, owner: view.owner })
+    initialized.value = true
+    capabilities.value = await api.getCapabilities().catch(() => null)
+  }
+
+  async function deleteOwnerAccount(password: string): Promise<void> {
+    await api.deleteOwnerAccount(password)
+    clearSession()
+  }
+
   async function logout(): Promise<void> {
     if (token.value) {
       await api.logout().catch(() => {})
@@ -156,6 +170,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     expiresAt,
     owner,
     initialized,
+    allowRegistration,
     capabilities,
     checking,
     statusError,
@@ -164,8 +179,10 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     setApiBase,
     hydrate,
     login,
+    register,
     setup,
     logout,
+    deleteOwnerAccount,
     clearSession
   }
 })

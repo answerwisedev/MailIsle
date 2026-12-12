@@ -60,8 +60,11 @@ internal class ResponseCache<T : Any>(private val mapper: ObjectMapper, private 
 @RequestMapping("/api/v1")
 class SystemController(private val auth: AuthService, private val oauth: OAuthProviders, private val discovery: MailboxDiscovery,
     private val gateways: GatewayRegistry, private val mobilePush: MobilePush? = null) {
-    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "0.1.0"))
-    @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf("initialized" to auth.initialized()))
+    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.0"))
+    @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
+        "initialized" to auth.initialized(),
+        "allowRegistration" to auth.allowRegistration(),
+    ))
     @GetMapping("/system/capabilities") fun capabilities() = ApiResponse(data = mapOf(
         "mailProtocols" to gateways.protocols(),
         "mailServerMode" to "EXTERNAL",
@@ -107,6 +110,8 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         return ApiResponse(data = discovery.discover(input.email))
     }
     @PostMapping("/auth/setup") fun setup(@Valid @RequestBody input: SetupInput) = ApiResponse(data = auth.setup(input))
+    @PostMapping("/auth/register") fun register(@Valid @RequestBody input: RegisterInput, request: HttpServletRequest) =
+        ApiResponse(data = auth.register(input, request.remoteAddr))
     @PostMapping("/auth/login") fun login(@Valid @RequestBody input: LoginInput, request: HttpServletRequest) = ApiResponse(data = auth.login(input,request.remoteAddr))
     @GetMapping("/auth/me") fun me(request: HttpServletRequest): ApiResponse<Map<String, Any>> {
         val current = owner(request)
@@ -118,6 +123,14 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         })
     }
     @PostMapping("/auth/logout") fun logout(request: HttpServletRequest): ApiResponse<Boolean> { auth.logout(bearer(request)); return ApiResponse(data = true) }
+    @DeleteMapping("/auth/account") fun deleteAccount(@Valid @RequestBody input: DeleteAccountInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        auth.deleteAccount(owner(request).id, input.password)
+        return ApiResponse(data = true)
+    }
+    @PostMapping("/auth/account/delete") fun deleteAccountPost(@Valid @RequestBody input: DeleteAccountInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        auth.deleteAccount(owner(request).id, input.password)
+        return ApiResponse(data = true)
+    }
 }
 
 @RestController

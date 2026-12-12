@@ -44,6 +44,9 @@ export default defineNuxtConfig({
     '/': { ssr: true },
     '/privacy': { ssr: true },
     '/privacy.html': { redirect: { to: '/privacy', statusCode: 301 } },
+    '/terms': { ssr: true },
+    '/support': { ssr: true },
+    '/delete-account': { redirect: { to: '/support#delete-account', statusCode: 302 } },
     '/app': noindexCsrRule,
     '/app/**': noindexCsrRule
   },

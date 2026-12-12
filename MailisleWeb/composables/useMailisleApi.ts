@@ -175,6 +175,12 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         auth: false,
         body: { username, password, setupToken }
       }),
+    register: (username: string, password: string) =>
+      request<AuthView>('/api/v1/auth/register', {
+        method: 'POST',
+        auth: false,
+        body: { username, password }
+      }),
     login: (username: string, password: string) =>
       request<AuthView>('/api/v1/auth/login', {
         method: 'POST',
@@ -183,6 +189,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       }),
     me: () => request<Owner>('/api/v1/auth/me'),
     logout: () => request<boolean>('/api/v1/auth/logout', { method: 'POST' }),
+    deleteOwnerAccount: (password: string) =>
+      request<boolean>('/api/v1/auth/account/delete', {
+        method: 'POST',
+        body: { password }
+      }),
 
     // Providers & Discovery
     listProviders: () => request<ProviderPreset[]>('/api/v1/providers'),

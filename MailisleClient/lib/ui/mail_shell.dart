@@ -462,7 +462,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                 ? null
                 : () => showCompose(context),
             icon: const Icon(Icons.edit_outlined, size: 19),
-            label: const Text('写邮件'),
+            label: Text(trCode(state.localeCode, '写邮件', 'Compose')),
           ),
         ),
         const SizedBox(height: 26),
@@ -476,9 +476,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(12),
             ),
             leading: const Icon(Icons.all_inbox_outlined, size: 21),
-            title: const Text(
-              '统一收件箱',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            title: Text(
+              trCode(state.localeCode, '统一收件箱', 'Unified Inbox'),
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
             onTap: () {
               _search.clear();
@@ -487,11 +487,15 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             },
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(26, 28, 18, 10),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(26, 28, 18, 10),
           child: Text(
-            '我的邮箱',
-            style: TextStyle(fontSize: 11, color: muted, letterSpacing: 1),
+            trCode(state.localeCode, '我的邮箱', 'MAILBOXES'),
+            style: const TextStyle(
+              fontSize: 11,
+              color: muted,
+              letterSpacing: 1,
+            ),
           ),
         ),
         Expanded(
@@ -572,9 +576,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                     size: 17,
                     color: accent,
                   ),
-                  title: const Text(
-                    '新建文件夹',
-                    style: TextStyle(fontSize: 12, color: accent),
+                  title: Text(
+                    trCode(state.localeCode, '新建文件夹', 'New Folder'),
+                    style: const TextStyle(fontSize: 12, color: accent),
                   ),
                   onTap: () => _createFolder(state, state.selectedAccountId!),
                 ),
@@ -584,9 +588,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   size: 19,
                   color: muted,
                 ),
-                title: const Text(
-                  '连接邮箱',
-                  style: TextStyle(fontSize: 13, color: muted),
+                title: Text(
+                  trCode(state.localeCode, '连接邮箱', 'Add Mailbox'),
+                  style: const TextStyle(fontSize: 13, color: muted),
                 ),
                 onTap: () => showAccountDialog(context),
               ),
@@ -596,9 +600,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   size: 19,
                   color: muted,
                 ),
-                title: const Text(
-                  '继续写邮件',
-                  style: TextStyle(fontSize: 13, color: muted),
+                title: Text(
+                  trCode(state.localeCode, '继续写邮件', 'Drafts & Compose'),
+                  style: const TextStyle(fontSize: 13, color: muted),
                 ),
                 onTap: () => showCompose(context),
               ),
@@ -609,7 +613,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 24),
           leading: const Icon(Icons.tune_rounded, size: 20),
-          title: const Text('设置', style: TextStyle(fontSize: 13)),
+          title: Text(
+            trCode(state.localeCode, '设置', 'Settings'),
+            style: const TextStyle(fontSize: 13),
+          ),
           onTap: () => showSettings(context),
         ),
         Padding(
@@ -626,7 +633,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               ),
               const SizedBox(width: 8),
               Text(
-                state.offline ? '正在使用本机缓存' : '服务已连接',
+                state.offline
+                    ? trCode(state.localeCode, '正在使用本机缓存', 'Offline cache')
+                    : trCode(state.localeCode, '服务已连接', 'Connected'),
                 style: const TextStyle(color: muted, fontSize: 10),
               ),
             ],
@@ -678,7 +687,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             FilledButton.icon(
               onPressed: action,
               icon: Icon(actionIcon),
-              label: Text(actionText ?? '连接邮箱'),
+              label: Text(
+                actionText ??
+                    trCode(
+                      context.read<AppState>().localeCode,
+                      '连接邮箱',
+                      'Add Mailbox',
+                    ),
+              ),
             ),
           ],
         ],
@@ -686,24 +702,27 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     ),
   );
   Future<void> _createFolder(AppState state, String accountId) async {
+    final lc = state.localeCode;
     final controller = TextEditingController();
     final name = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('新建文件夹'),
+        title: Text(trCode(lc, '新建文件夹', 'New Folder')),
         content: TextField(
           controller: controller,
           autofocus: true,
-          decoration: const InputDecoration(hintText: '输入文件夹名称'),
+          decoration: InputDecoration(
+            hintText: trCode(lc, '输入文件夹名称', 'Enter folder name'),
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
+            child: Text(trCode(lc, '取消', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
-            child: const Text('创建'),
+            child: Text(trCode(lc, '创建', 'Create')),
           ),
         ],
       ),
@@ -713,9 +732,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     try {
       await state.createFolder(accountId, name);
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('已新建文件夹「$name」')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(trCode(lc, '已新建文件夹「$name」', 'Created folder "$name"')),
+          ),
+        );
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -1492,8 +1513,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         offline: state.offline,
         labels: state.labels,
         labelAssignments: state.labelAssignments,
+        localeCode: state.localeCode,
       ),
     );
+    final lc = view.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
     final state = context.read<AppState>();
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1510,7 +1534,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                       builder: (context) => IconButton(
                         onPressed: () => Scaffold.of(context).openDrawer(),
                         icon: const Icon(Icons.menu),
-                        tooltip: '打开邮箱导航',
+                        tooltip: t('打开邮箱导航', 'Open mailboxes'),
                       ),
                     ),
                   Expanded(
@@ -1524,7 +1548,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                         const SizedBox(height: 4),
                         Text(
                           view.accountId == null
-                              ? '所有来信，在一处相遇。'
+                              ? t('所有来信，在一处相遇。', 'All your mail, in one calm place.')
                               : state.account(view.accountId!)?.email ?? '',
                           style: const TextStyle(fontSize: 12, color: muted),
                         ),
@@ -1540,14 +1564,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                           ? state.refresh
                           : state.loadInbox,
                       icon: const Icon(Icons.refresh_rounded),
-                      tooltip: '刷新邮箱',
+                      tooltip: t('刷新邮箱', 'Refresh'),
                     ),
                   ),
                   if (!sidebar)
                     IconButton(
                       onPressed: () => showSettings(context),
                       icon: const Icon(Icons.tune_rounded),
-                      tooltip: '设置',
+                      tooltip: t('设置', 'Settings'),
                     ),
                   if (sidebar)
                     Padding(
@@ -1572,9 +1596,13 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             if (view.accounts.isEmpty)
               Expanded(
                 child: _empty(
-                  title: '欢迎来到你的信屿',
-                  detail: '连接第一个邮箱，开始集中管理来信。现有邮箱地址和邮件会继续保留。',
+                  title: t('欢迎来到你的信屿', 'Welcome to MailIsle'),
+                  detail: t(
+                    '连接第一个邮箱，开始集中管理来信。现有邮箱地址和邮件会继续保留。',
+                    'Connect your first mailbox to start reading and replying. Your existing emails stay safe on your provider.',
+                  ),
                   action: () => showAccountDialog(context),
+                  actionText: t('连接邮箱', 'Add Mailbox'),
                 ),
               )
             else
@@ -1622,8 +1650,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                           child:
                               view.messageId == null || _detail == null
                               ? _empty(
-                                  title: '留一点空间，读一封信',
-                                  detail: '从左侧选择邮件，或写下新的消息。',
+                                  title: t('留一点空间，读一封信', 'Select a message to read'),
+                                  detail: t(
+                                    '从左侧选择邮件，或写下新的消息。',
+                                    'Pick any email from the list, or compose a new one.',
+                                  ),
                                 )
                               : _detail!,
                         ),
@@ -1668,7 +1699,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             floatingActionButton: !sidebar && view.accounts.isNotEmpty
                 ? FloatingActionButton(
                     onPressed: () => showCompose(context),
-                    tooltip: '写邮件',
+                    tooltip: t('写邮件', 'Compose'),
                     child: const Icon(Icons.edit_outlined),
                   )
                 : null,
@@ -1692,176 +1723,180 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     state.setFilter('');
   }
 
-  Widget _searchBar(AppState state) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TextField(
-          controller: _search,
-          focusNode: _searchFocus,
-          onChanged: (value) {
-            if (_fullTextResults != null && value.trim().isEmpty) {
-              setState(() => _fullTextResults = null);
-            }
-            state.setFilter(value);
-          },
-          textInputAction: TextInputAction.search,
-          onSubmitted: (_) => _runFullTextSearch(state),
-          decoration: InputDecoration(
-            hintText: '筛选当前邮件，回车全文搜索',
-            prefixIcon: const Icon(Icons.search, size: 20),
-            suffixIcon: _search.text.isEmpty
-                ? null
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: '全文搜索已缓存邮件',
-                        onPressed: _fullTextSearching
-                            ? null
-                            : () => _runFullTextSearch(state),
-                        icon: _fullTextSearching
-                            ? const SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.manage_search, size: 19),
-                      ),
-                      IconButton(
-                        tooltip: '清空邮件筛选文字',
-                        onPressed: () {
-                          setState(() => _fullTextResults = null);
-                          _search.clear();
-                          state.setFilter('');
-                        },
-                        icon: const Icon(Icons.close, size: 18),
-                      ),
-                    ],
-                  ),
-            isDense: true,
-          ),
-        ),
-        const SizedBox(height: 8),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              ChoiceChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: const Text('人际', style: TextStyle(fontSize: 12)),
-                selected: _triageFilter == 'PEOPLE',
-                onSelected: (enabled) =>
-                    setState(() => _triageFilter = enabled ? 'PEOPLE' : null),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: const Text('通知', style: TextStyle(fontSize: 12)),
-                selected: _triageFilter == 'NOTIFICATIONS',
-                onSelected: (enabled) => setState(
-                  () => _triageFilter = enabled ? 'NOTIFICATIONS' : null,
-                ),
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: const Text('仅未读', style: TextStyle(fontSize: 12)),
-                selected: _unreadOnly,
-                onSelected: (enabled) => setState(() => _unreadOnly = enabled),
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: const Text('仅收藏', style: TextStyle(fontSize: 12)),
-                selected: _starredOnly,
-                onSelected: (enabled) => setState(() => _starredOnly = enabled),
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: const Text('含附件', style: TextStyle(fontSize: 12)),
-                selected: _attachmentsOnly,
-                onSelected: (enabled) =>
-                    setState(() => _attachmentsOnly = enabled),
-              ),
-              const SizedBox(width: 6),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: const Text('按主题聚合', style: TextStyle(fontSize: 12)),
-                selected: _threadMode,
-                onSelected: (enabled) => setState(() => _threadMode = enabled),
-              ),
-              if (state.labels.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                PopupMenuButton<String>(
-                  tooltip: '按标签筛选',
-                  onSelected: (value) => unawaited(
-                    _selectLabelFilter(state, value.isEmpty ? null : value),
-                  ),
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: '', child: Text('全部标签')),
-                    for (final l in state.labels)
-                      PopupMenuItem(
-                        value: l.id,
-                        child: Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 5,
-                              backgroundColor: parseHexColor(l.color),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(l.name),
-                          ],
+  Widget _searchBar(AppState state) {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _search,
+            focusNode: _searchFocus,
+            onChanged: (value) {
+              if (_fullTextResults != null && value.trim().isEmpty) {
+                setState(() => _fullTextResults = null);
+              }
+              state.setFilter(value);
+            },
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _runFullTextSearch(state),
+            decoration: InputDecoration(
+              hintText: t('筛选当前邮件，回车全文搜索', 'Filter mail, press Enter to search all'),
+              prefixIcon: const Icon(Icons.search, size: 20),
+              suffixIcon: _search.text.isEmpty
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: t('全文搜索已缓存邮件', 'Full-text search'),
+                          onPressed: _fullTextSearching
+                              ? null
+                              : () => _runFullTextSearch(state),
+                          icon: _fullTextSearching
+                              ? const SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.manage_search, size: 19),
                         ),
+                        IconButton(
+                          tooltip: t('清空邮件筛选文字', 'Clear search'),
+                          onPressed: () {
+                            setState(() => _fullTextResults = null);
+                            _search.clear();
+                            state.setFilter('');
+                          },
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                      ],
+                    ),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(t('人际', 'People'), style: const TextStyle(fontSize: 12)),
+                  selected: _triageFilter == 'PEOPLE',
+                  onSelected: (enabled) =>
+                      setState(() => _triageFilter = enabled ? 'PEOPLE' : null),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(t('通知', 'Updates'), style: const TextStyle(fontSize: 12)),
+                  selected: _triageFilter == 'NOTIFICATIONS',
+                  onSelected: (enabled) => setState(
+                    () => _triageFilter = enabled ? 'NOTIFICATIONS' : null,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(t('仅未读', 'Unread'), style: const TextStyle(fontSize: 12)),
+                  selected: _unreadOnly,
+                  onSelected: (enabled) => setState(() => _unreadOnly = enabled),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(t('仅收藏', 'Starred'), style: const TextStyle(fontSize: 12)),
+                  selected: _starredOnly,
+                  onSelected: (enabled) => setState(() => _starredOnly = enabled),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(t('含附件', 'Attachments'), style: const TextStyle(fontSize: 12)),
+                  selected: _attachmentsOnly,
+                  onSelected: (enabled) =>
+                      setState(() => _attachmentsOnly = enabled),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(t('按主题聚合', 'Threaded'), style: const TextStyle(fontSize: 12)),
+                  selected: _threadMode,
+                  onSelected: (enabled) => setState(() => _threadMode = enabled),
+                ),
+                if (state.labels.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  PopupMenuButton<String>(
+                    tooltip: t('按标签筛选', 'Filter by label'),
+                    onSelected: (value) => unawaited(
+                      _selectLabelFilter(state, value.isEmpty ? null : value),
+                    ),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(value: '', child: Text(t('全部标签', 'All labels'))),
+                      for (final l in state.labels)
+                        PopupMenuItem(
+                          value: l.id,
+                          child: Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 5,
+                                backgroundColor: parseHexColor(l.color),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(l.name),
+                            ],
+                          ),
+                        ),
+                    ],
+                    child: Chip(
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      avatar: const Icon(Icons.label_outline, size: 15),
+                      label: Text(
+                        _filterLabelId == null
+                            ? t('标签', 'Labels')
+                            : state.labels
+                                  .where((l) => l.id == _filterLabelId)
+                                  .map((l) => l.name)
+                                  .firstOrNull ??
+                              t('标签', 'Labels'),
+                        style: const TextStyle(fontSize: 12),
                       ),
-                  ],
-                  child: Chip(
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    avatar: const Icon(Icons.label_outline, size: 15),
-                    label: Text(
-                      _filterLabelId == null
-                          ? '标签'
-                          : state.labels
-                                .where((l) => l.id == _filterLabelId)
-                                .map((l) => l.name)
-                                .firstOrNull ??
-                            '标签',
-                      style: const TextStyle(fontSize: 12),
                     ),
                   ),
+                ],
+                const SizedBox(width: 6),
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  avatar: Icon(
+                    _selecting ? Icons.check_box : Icons.checklist_outlined,
+                    size: 16,
+                  ),
+                  label: Text(
+                    _selecting ? t('完成多选', 'Done') : t('多选', 'Select'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  onPressed: () => setState(() {
+                    _selecting = !_selecting;
+                    if (!_selecting) _selectedIds.clear();
+                  }),
                 ),
               ],
-              const SizedBox(width: 6),
-              ActionChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                avatar: Icon(
-                  _selecting ? Icons.check_box : Icons.checklist_outlined,
-                  size: 16,
-                ),
-                label: Text(
-                  _selecting ? '完成多选' : '多选',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                onPressed: () => setState(() {
-                  _selecting = !_selecting;
-                  if (!_selecting) _selectedIds.clear();
-                }),
-              ),
-            ],
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }

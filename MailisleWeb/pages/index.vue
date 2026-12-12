@@ -106,9 +106,9 @@ useHead({
             <a class="button primary" href="https://cnb.cool/answer/MailIsle" target="_blank" rel="noopener noreferrer">查看源码与部署文档</a>
           </article>
           <article id="hosted" class="choice">
-            <h3>官方托管</h3>
-            <p>面向希望直接连接邮箱的用户。官方服务处于邀请测试准备阶段，服务入口和支持的授权方式会在这里更新。</p>
-            <NuxtLink class="button" to="/privacy">查看数据处理说明</NuxtLink>
+            <h3>官方云服务 / Official Cloud</h3>
+            <p>免费注册 MailIsle 官方云服务即可直接连接你的现有邮箱，跨 iOS、macOS、Android、HarmonyOS 与 Web 自动同步草稿与新邮件通知；随时也可在登录页切换至自托管服务器。</p>
+            <NuxtLink class="button" to="/app">注册或登录 Web 版</NuxtLink>
           </article>
         </div>
       </div>

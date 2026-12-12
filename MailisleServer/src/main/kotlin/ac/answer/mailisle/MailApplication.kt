@@ -26,4 +26,5 @@ data class MailProperties(
     val allowedJmapHosts: List<String> = emptyList(),
     val allowPrivateMailHosts: Boolean = false,
     val allowInsecureMail: Boolean = false,
+    val allowRegistration: Boolean = false,
 )

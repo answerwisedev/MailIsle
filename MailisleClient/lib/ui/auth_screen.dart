@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
@@ -16,9 +17,11 @@ class _AuthScreenState extends State<AuthScreen> {
   final _server = TextEditingController(),
       _username = TextEditingController(),
       _password = TextEditingController(),
+      _confirmPassword = TextEditingController(),
       _setup = TextEditingController();
-  bool _bound = false, _busy = false, _obscure = true;
+  bool _bound = false, _busy = false, _obscure = true, _registerMode = false;
   String? _error;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -30,10 +33,15 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   void dispose() {
-    for (final c in [_server, _username, _password, _setup]) {
+    for (final c in [_server, _username, _password, _confirmPassword, _setup]) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _openExternal(String url) async {
+    final uri = Uri.parse(url);
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   Future<void> _connect() async {
@@ -53,6 +61,7 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> _submit() async {
     if (!_form.currentState!.validate()) return;
     final state = context.read<AppState>();
+    final locale = state.localeCode;
     final address = _server.text;
     var reusedStatus = false;
     setState(() {
@@ -62,21 +71,50 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       reusedStatus = state.canReuseLoginServer(address);
       if (!reusedStatus) await state.connect(address);
-      if (!state.initialized && _setup.text.trim().isEmpty) {
-        setState(() => _error = '首次使用请填写初始化口令');
-        return;
+      final isRegister =
+          state.allowRegistration && (_registerMode || !state.initialized);
+      final isSetup = !state.initialized && !state.allowRegistration;
+      if (isRegister) {
+        if (_password.text != _confirmPassword.text) {
+          setState(
+            () => _error = trCode(
+              locale,
+              '两次输入的密码不一致',
+              'Passwords do not match',
+            ),
+          );
+          return;
+        }
+        await state.register(_username.text, _password.text);
+      } else {
+        if (isSetup && _setup.text.trim().isEmpty) {
+          setState(
+            () => _error = trCode(
+              locale,
+              '首次使用请填写初始化口令',
+              'Please enter the server setup token for first-time initialization',
+            ),
+          );
+          return;
+        }
+        await state.authenticate(
+          _username.text,
+          _password.text,
+          setupToken: _setup.text.trim(),
+        );
       }
-      await state.authenticate(
-        _username.text,
-        _password.text,
-        setupToken: _setup.text.trim(),
-      );
     } catch (e) {
       var message = e.toString();
       if (mounted && reusedStatus && e is ApiFailure && e.status == 401) {
         try {
           await state.connect(address);
-          if (!state.initialized) message = '首次使用请填写初始化口令';
+          if (!state.initialized && !state.allowRegistration) {
+            message = trCode(
+              locale,
+              '首次使用请填写初始化口令',
+              'Please enter the setup token for first-time initialization',
+            );
+          }
         } catch (_) {
           // Keep the login error if checking the server again fails.
         }
@@ -90,6 +128,12 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final canRegister = state.allowRegistration;
+    final isRegister = canRegister && (_registerMode || !state.initialized);
+    final isSetup = !state.initialized && !canRegister;
+
     return Scaffold(
       body: SafeArea(
         child: LayoutBuilder(
@@ -105,44 +149,92 @@ class _AuthScreenState extends State<AuthScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const Row(
+                        Row(
                           children: [
-                            BrandMark(),
-                            SizedBox(width: 12),
+                            const BrandMark(),
+                            const SizedBox(width: 12),
                             Text(
-                              '信屿',
-                              style: TextStyle(
+                              t('信屿', 'MailIsle'),
+                              style: const TextStyle(
                                 fontSize: 24,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
-                            SizedBox(width: 10),
-                            Text(
-                              'MAILISLE',
-                              style: TextStyle(
-                                fontSize: 11,
-                                letterSpacing: 2,
-                                color: muted,
+                            if (lc != 'en') ...[
+                              const SizedBox(width: 10),
+                              const Text(
+                                'MAILISLE',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  letterSpacing: 2,
+                                  color: muted,
+                                ),
                               ),
+                            ],
+                            const Spacer(),
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => state.setLocaleCode(
+                                      lc == 'en' ? 'zh' : 'en',
+                                    ),
+                              child: Text(lc == 'en' ? '中文' : 'EN'),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 52),
+                        const SizedBox(height: 36),
                         Text(
-                          state.initialized ? '欢迎回到信屿' : '建立你的信屿',
+                          isRegister
+                              ? t('创建你的信屿账户', 'Create your MailIsle account')
+                              : isSetup
+                              ? t('建立你的信屿', 'Set up your MailIsle server')
+                              : t('欢迎回到信屿', 'Welcome to MailIsle'),
                           style: const TextStyle(
-                            fontSize: 30,
+                            fontSize: 28,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         Text(
-                          state.initialized
-                              ? '登录你的 MailIsle 服务，开始管理邮箱。'
-                              : '为你的 MailIsle 服务创建一个管理账户。',
+                          isRegister
+                              ? t(
+                                  '注册官方云服务账户，或展开下方切换为你的自托管服务器。',
+                                  'Sign up on the official cloud, or switch to your self-hosted server below.',
+                                )
+                              : isSetup
+                              ? t(
+                                  '为你的 MailIsle 服务创建一个管理账户。',
+                                  'Create the initial owner account for this self-hosted instance.',
+                                )
+                              : t(
+                                  '登录你的 MailIsle 服务，开始管理多个邮箱。',
+                                  'Sign in to manage all your mailboxes in one calm workspace.',
+                                ),
                           style: const TextStyle(color: muted),
                         ),
-                        const SizedBox(height: 30),
+                        const SizedBox(height: 22),
+                        if (canRegister) ...[
+                          SegmentedButton<bool>(
+                            segments: [
+                              ButtonSegment<bool>(
+                                value: false,
+                                label: Text(t('登录', 'Sign In')),
+                              ),
+                              ButtonSegment<bool>(
+                                value: true,
+                                label: Text(t('注册账号', 'Create Account')),
+                              ),
+                            ],
+                            selected: {isRegister},
+                            onSelectionChanged: _busy
+                                ? null
+                                : (values) => setState(() {
+                                    _registerMode = values.first;
+                                    _error = null;
+                                  }),
+                          ),
+                          const SizedBox(height: 18),
+                        ],
                         if (_server.text != defaultServerUrl()) ...[
                           OutlinedButton.icon(
                             onPressed: _busy
@@ -152,15 +244,17 @@ class _AuthScreenState extends State<AuthScreen> {
                                     await _connect();
                                   },
                             icon: const Icon(Icons.cloud_outlined),
-                            label: const Text('恢复默认服务地址'),
+                            label: Text(
+                              t('恢复官方默认服务地址', 'Use Official Cloud Server'),
+                            ),
                           ),
                           const SizedBox(height: 12),
                         ],
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
-                          title: const Text(
-                            '服务地址',
-                            style: TextStyle(fontSize: 13),
+                          title: Text(
+                            t('服务地址（支持自托管）', 'Server Address (Self-Hosted)'),
+                            style: const TextStyle(fontSize: 13),
                           ),
                           subtitle: Text(
                             _server.text,
@@ -171,32 +265,41 @@ class _AuthScreenState extends State<AuthScreen> {
                               controller: _server,
                               enabled: !_busy,
                               decoration: InputDecoration(
-                                labelText: '后端地址',
+                                labelText: t('后端地址', 'Server URL'),
                                 prefixIcon: const Icon(Icons.dns_outlined),
                                 suffixIcon: IconButton(
-                                  tooltip: '检查连接',
+                                  tooltip: t('检查连接', 'Test connection'),
                                   onPressed: _busy ? null : _connect,
                                   icon: const Icon(Icons.link_rounded),
                                 ),
                               ),
-                              validator: (v) =>
-                                  v == null || v.isEmpty ? '请输入后端地址' : null,
+                              validator: (v) => v == null || v.isEmpty
+                                  ? t('请输入后端地址', 'Enter a server URL')
+                                  : null,
                             ),
                             const SizedBox(height: 12),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 14),
                         TextFormField(
                           controller: _username,
                           enabled: !_busy,
                           textInputAction: TextInputAction.next,
                           autofillHints: const [AutofillHints.username],
-                          decoration: const InputDecoration(
-                            labelText: '用户名',
-                            prefixIcon: Icon(Icons.person_outline_rounded),
+                          decoration: InputDecoration(
+                            labelText: t('用户名', 'Username'),
+                            hintText: isRegister
+                                ? t(
+                                    '3–100 位字母、数字或 . _ @ -',
+                                    '3–100 chars: letters, digits, . _ @ -',
+                                  )
+                                : null,
+                            prefixIcon: const Icon(
+                              Icons.person_outline_rounded,
+                            ),
                           ),
                           validator: (v) => v == null || v.trim().length < 3
-                              ? '用户名至少 3 个字符'
+                              ? t('用户名至少 3 个字符', 'At least 3 characters')
                               : null,
                         ),
                         const SizedBox(height: 16),
@@ -204,17 +307,26 @@ class _AuthScreenState extends State<AuthScreen> {
                           controller: _password,
                           enabled: !_busy,
                           obscureText: _obscure,
-                          autofillHints: const [AutofillHints.password],
-                          onFieldSubmitted: (_) => _submit(),
+                          autofillHints: isRegister || isSetup
+                              ? const [AutofillHints.newPassword]
+                              : const [AutofillHints.password],
+                          textInputAction: isRegister
+                              ? TextInputAction.next
+                              : TextInputAction.done,
+                          onFieldSubmitted: isRegister
+                              ? null
+                              : (_) => _submit(),
                           decoration: InputDecoration(
-                            labelText: state.initialized
-                                ? '密码'
-                                : '密码（至少 6 个字符）',
+                            labelText: isRegister
+                                ? t('密码（至少 8 个字符）', 'Password (8+ characters)')
+                                : isSetup
+                                ? t('密码（至少 6 个字符）', 'Password (6+ characters)')
+                                : t('密码', 'Password'),
                             prefixIcon: const Icon(Icons.lock_outline_rounded),
                             suffixIcon: IconButton(
                               onPressed: () =>
                                   setState(() => _obscure = !_obscure),
-                              tooltip: '显示或隐藏密码',
+                              tooltip: t('显示或隐藏密码', 'Show or hide password'),
                               icon: Icon(
                                 _obscure
                                     ? Icons.visibility_off_outlined
@@ -222,31 +334,67 @@ class _AuthScreenState extends State<AuthScreen> {
                               ),
                             ),
                           ),
-                          validator: (v) => v == null || v.isEmpty
-                              ? '请输入密码'
-                              : !state.initialized && v.length < 6
-                              ? '密码至少 6 个字符'
-                              : null,
+                          validator: (v) {
+                            if (v == null || v.isEmpty) {
+                              return t('请输入密码', 'Enter your password');
+                            }
+                            if (isRegister && v.length < 8) {
+                              return t(
+                                '密码至少 8 个字符',
+                                'Password must be at least 8 characters',
+                              );
+                            }
+                            if (isSetup && v.length < 6) {
+                              return t(
+                                '密码至少 6 个字符',
+                                'Password must be at least 6 characters',
+                              );
+                            }
+                            return null;
+                          },
                         ),
-                        if (!state.initialized) ...[
+                        if (isRegister) ...[
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _confirmPassword,
+                            enabled: !_busy,
+                            obscureText: _obscure,
+                            autofillHints: const [AutofillHints.newPassword],
+                            onFieldSubmitted: (_) => _submit(),
+                            decoration: InputDecoration(
+                              labelText: t('确认密码', 'Confirm Password'),
+                              prefixIcon: const Icon(Icons.lock_reset_outlined),
+                            ),
+                            validator: (v) => v != _password.text
+                                ? t('两次输入的密码不一致', 'Passwords do not match')
+                                : null,
+                          ),
+                        ],
+                        if (isSetup) ...[
                           const SizedBox(height: 16),
                           TextFormField(
                             controller: _setup,
                             enabled: !_busy,
                             obscureText: true,
-                            decoration: const InputDecoration(
-                              labelText: '初始化口令',
-                              prefixIcon: Icon(Icons.key_outlined),
+                            decoration: InputDecoration(
+                              labelText: t('初始化口令', 'Setup Token'),
+                              prefixIcon: const Icon(Icons.key_outlined),
                             ),
                             validator: (v) => v == null || v.trim().isEmpty
-                                ? '请输入初始化口令'
+                                ? t('请输入初始化口令', 'Enter the setup token')
                                 : null,
                           ),
-                          const Padding(
-                            padding: EdgeInsets.only(top: 10),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 10),
                             child: SelectableText(
-                              '口令保存在服务端数据目录的 setup-token 文件中，请向该服务的管理员获取。',
-                              style: TextStyle(fontSize: 12, color: muted),
+                              t(
+                                '口令保存在服务端数据目录的 setup-token 文件中，请向该服务的管理员获取。',
+                                'Find the setup token in the server data directory (setup-token) or ask your server admin.',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: muted,
+                              ),
                             ),
                           ),
                         ],
@@ -264,7 +412,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 26),
+                        const SizedBox(height: 24),
                         FilledButton(
                           onPressed: _busy ? null : _submit,
                           child: _busy
@@ -275,13 +423,53 @@ class _AuthScreenState extends State<AuthScreen> {
                                     strokeWidth: 2,
                                   ),
                                 )
-                              : Text(state.initialized ? '登录' : '创建并登录'),
+                              : Text(
+                                  isRegister
+                                      ? t('创建账户并登录', 'Create Account')
+                                      : isSetup
+                                      ? t('创建并登录', 'Initialize & Sign In')
+                                      : t('登录', 'Sign In'),
+                                ),
                         ),
-                        const SizedBox(height: 22),
-                        const Text(
-                          '各设备登录同一服务和账号，已连接的邮箱会自动出现，无需重复填写授权码。',
-                          style: TextStyle(color: muted, fontSize: 12),
+                        const SizedBox(height: 18),
+                        Text(
+                          t(
+                            '各设备登录同一服务和账号，已连接的邮箱会自动出现，无需重复填写授权码。',
+                            'Sign in on any device to sync connected mailboxes, drafts, and instant alerts.',
+                          ),
+                          style: const TextStyle(color: muted, fontSize: 12),
                           textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 14),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 12,
+                          children: [
+                            TextButton(
+                              onPressed: () =>
+                                  _openExternal('https://mailisle.com/privacy'),
+                              child: Text(
+                                t('隐私政策', 'Privacy'),
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  _openExternal('https://mailisle.com/terms'),
+                              child: Text(
+                                t('服务条款', 'Terms'),
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  _openExternal('https://mailisle.com/support'),
+                              child: Text(
+                                t('技术支持', 'Support'),
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -321,35 +509,41 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                           const SizedBox(height: 34),
                           Text(
-                            '分散的来信，\n在这里靠岸。',
+                            t('分散的来信，\n在这里靠岸。', 'All your mail,\nin one calm harbor.'),
                             style: TextStyle(
-                              fontSize: 46,
+                              fontSize: 44,
                               fontWeight: FontWeight.w700,
-                              height: 1.3,
+                              height: 1.25,
                               color: inkColor(context),
                             ),
                           ),
                           const SizedBox(height: 24),
                           Text(
-                            '把不同账号、不同域名的邮件，\n放进同一个清晰、有序的工作空间。',
+                            t(
+                              '把不同账号、不同域名的邮件，\n放进同一个清晰、有序的工作空间。',
+                              'Bring every mailbox and domain together\nwith cross-device sync and optional self-hosting.',
+                            ),
                             style: TextStyle(
                               fontSize: 17,
-                              height: 1.8,
+                              height: 1.75,
                               color: mutedColor(context),
                             ),
                           ),
                           const Spacer(),
-                          const Row(
+                          Row(
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.devices_outlined,
                                 size: 18,
                                 color: accent,
                               ),
-                              SizedBox(width: 10),
+                              const SizedBox(width: 10),
                               Text(
-                                '一个客户端 · 多个邮箱',
-                                style: TextStyle(color: accent),
+                                t(
+                                  '一个客户端 · 多个邮箱',
+                                  'One client · Every mailbox',
+                                ),
+                                style: const TextStyle(color: accent),
                               ),
                             ],
                           ),

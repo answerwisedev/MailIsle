@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "信屿"
+      "value": "MailIsle"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "信屿"
+      "value": "MailIsle"
     },
     {
       "name": "EntryAbility_label",
-      "value": "信屿"
+      "value": "MailIsle"
     }
   ]
 }

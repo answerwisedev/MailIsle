@@ -15,7 +15,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 class WebConfiguration(private val auth: AuthInterceptor, private val properties: MailProperties) : WebMvcConfigurer {
     override fun addInterceptors(registry: InterceptorRegistry) {
         registry.addInterceptor(auth).addPathPatterns("/api/v1/**")
-            .excludePathPatterns("/api/v1/health", "/api/v1/system/status", "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/oauth/callback/*")
+            .excludePathPatterns("/api/v1/health", "/api/v1/system/status", "/api/v1/auth/setup", "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/oauth/callback/*")
     }
     override fun addCorsMappings(registry: CorsRegistry) {
         registry.addMapping("/api/v1/**").allowedOrigins(*properties.corsOrigins.toTypedArray())

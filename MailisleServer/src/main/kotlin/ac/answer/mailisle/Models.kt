@@ -18,6 +18,11 @@ data class SetupInput(
     @field:Size(min = 6, max = 72) val password: String,
     @field:NotBlank val setupToken: String,
 )
+data class RegisterInput(
+    @field:Size(min = 3, max = 100) val username: String,
+    @field:Size(min = 8, max = 72) val password: String,
+)
+data class DeleteAccountInput(@field:NotBlank val password: String)
 data class AuthView(val token: String, val expiresAt: Long, val owner: Owner)
 
 enum class MailProtocol { IMAP_SMTP, JMAP }

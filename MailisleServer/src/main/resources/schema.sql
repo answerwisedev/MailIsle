@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS app_owner (
     id VARCHAR(36) PRIMARY KEY,
-    singleton_slot INTEGER NOT NULL UNIQUE,
+    singleton_slot INTEGER UNIQUE,
     username VARCHAR(100) NOT NULL UNIQUE,
     password_hash VARCHAR(100) NOT NULL,
     created_at BIGINT NOT NULL
