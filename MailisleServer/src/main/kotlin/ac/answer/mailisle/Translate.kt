@@ -19,6 +19,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.UUID
 
 @ConfigurationProperties("mailisle.translate")
 data class TranslateProperties(
@@ -26,7 +27,9 @@ data class TranslateProperties(
     val provider: String = "auto",
     val apiUrl: String = "",
     val apiKey: String = "",
+    val taskCode: String = "",
     val model: String = "gpt-4o-mini",
+    val maxChunkChars: Int = 2_000,
     val timeoutMs: Long = 20_000,
     val googleEndpoint: String = "https://translate.googleapis.com/translate_a/single",
 )
@@ -110,6 +113,7 @@ class MailTranslateService(
         }
 
         val result = when (activeProvider) {
+            "gateway" -> translateWithGateway(rawSubject, bodyText, targetLang, sourceLang, truncated)
             "openai" -> translateWithOpenAi(rawSubject, bodyText, targetLang, sourceLang, truncated)
             "deepl" -> translateWithDeepL(rawSubject, bodyText, targetLang, truncated)
             "libretranslate" -> translateWithLibreTranslate(rawSubject, bodyText, targetLang, sourceLang, truncated)
@@ -122,13 +126,28 @@ class MailTranslateService(
 
     internal fun resolveProvider(): String {
         val explicit = properties.provider.trim().lowercase()
+        if (explicit == "console" || explicit == "answer-console") return "gateway"
         if (explicit != "auto" && explicit.isNotEmpty()) return explicit
         if (properties.apiKey.isNotBlank()) {
+            if (properties.taskCode.isNotBlank() || properties.apiUrl.contains("/translation/gateway", ignoreCase = true)) {
+                return "gateway"
+            }
             if (properties.apiUrl.contains("deepl", ignoreCase = true)) return "deepl"
             return "openai"
         }
         if (properties.apiUrl.isNotBlank()) return "libretranslate"
         return "google"
+    }
+
+    internal fun resolveGatewayEndpoint(): String {
+        val base = properties.apiUrl.trim().trimEnd('/')
+        if (base.isEmpty()) throw ApiException(501, "未配置翻译网关地址（mailisle.translate.api-url）")
+        return when {
+            base.endsWith("/api/translation/gateway/text") -> base
+            base.endsWith("/api/translation/gateway") -> "$base/text"
+            base.endsWith("/api/translation") -> "$base/gateway/text"
+            else -> "$base/api/translation/gateway/text"
+        }
     }
 
     internal fun splitChunks(text: String, maxLen: Int = GOOGLE_CHUNK_CHARS): List<String> {
@@ -167,6 +186,111 @@ class MailTranslateService(
         }
         flush()
         return chunks
+    }
+
+    private fun translateWithGateway(
+        subject: String,
+        body: String,
+        targetLang: String,
+        sourceLang: String,
+        truncated: Boolean,
+    ): TranslateResult {
+        val endpoint = resolveGatewayEndpoint()
+        val apiKey = properties.apiKey.trim()
+        val taskCode = properties.taskCode.trim()
+        if (apiKey.isEmpty()) throw ApiException(501, "未配置翻译网关凭据（mailisle.translate.api-key）")
+        if (taskCode.isEmpty()) throw ApiException(501, "未配置翻译任务编码（mailisle.translate.task-code）")
+
+        var detected = sourceLang
+        val translatedSubject = if (subject.isBlank()) "" else {
+            val (t, lang) = callGatewayChunk(endpoint, apiKey, taskCode, subject, targetLang, sourceLang)
+            if (lang.isNotBlank() && lang != "auto") detected = lang
+            t
+        }
+        val chunkLimit = properties.maxChunkChars.coerceIn(500, 3_500)
+        val translatedBody = if (body.isBlank()) "" else {
+            val parts = splitChunks(body, chunkLimit)
+            val joined = StringBuilder()
+            for ((index, chunk) in parts.withIndex()) {
+                val (t, lang) = callGatewayChunk(endpoint, apiKey, taskCode, chunk, targetLang, sourceLang)
+                if ((detected == "auto" || detected.isBlank()) && lang.isNotBlank() && lang != "auto") detected = lang
+                if (index > 0) joined.append("\n\n")
+                joined.append(t)
+            }
+            joined.toString()
+        }
+        return TranslateResult(
+            translatedSubject = translatedSubject,
+            translatedText = translatedBody,
+            detectedSourceLang = detected.ifBlank { "auto" },
+            targetLang = targetLang,
+            provider = "gateway",
+            cached = false,
+            truncated = truncated,
+        )
+    }
+
+    private fun callGatewayChunk(
+        endpoint: String,
+        apiKey: String,
+        taskCode: String,
+        chunk: String,
+        targetLang: String,
+        sourceLang: String,
+    ): Pair<String, String> {
+        val requestId = "mi-${UUID.randomUUID()}"
+        val payload = mapper.writeValueAsString(
+            mapOf(
+                "requestId" to requestId,
+                "taskCode" to taskCode,
+                "sourceText" to chunk,
+                "sourceLanguage" to sourceLang.ifBlank { "auto" },
+                "targetLanguage" to targetLang,
+            ),
+        )
+        val timeout = Duration.ofMillis(properties.timeoutMs.coerceIn(5_000, 45_000))
+        val uri = URI.create(endpoint)
+        for (attempt in 0..3) {
+            val req = HttpRequest.newBuilder(uri)
+                .timeout(timeout)
+                .header("Content-Type", "application/json")
+                .header("X-App-Key", apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                .build()
+            val res = try {
+                http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            } catch (e: Exception) {
+                log.warn("Translate gateway error: {}", e.javaClass.simpleName)
+                throw ApiException(502, "翻译网关暂时不可达，请稍后重试")
+            }
+            val parsed = runCatching { mapper.readTree(res.body()) }.getOrNull()
+            if (res.statusCode() == 202 || parsed?.path("status")?.asText() == "running") {
+                if (attempt < 3) {
+                    Thread.sleep(600)
+                    continue
+                }
+                throw ApiException(504, "翻译处理超时，请稍后重试")
+            }
+            if (res.statusCode() == 429) {
+                val msg = parsed?.path("message")?.asText("").orEmpty().ifBlank { "翻译额度已用尽或请求过于频繁，请稍后再试" }
+                throw ApiException(429, msg)
+            }
+            if (res.statusCode() !in 200..299) {
+                log.warn("Translate gateway status={} errorCode={}", res.statusCode(), parsed?.path("errorCode")?.asText(""))
+                val msg = parsed?.path("message")?.asText("").orEmpty().ifBlank { "翻译网关返回错误（HTTP ${res.statusCode()}）" }
+                throw ApiException(if (res.statusCode() == 503) 503 else 502, msg)
+            }
+            val status = parsed?.path("status")?.asText("") ?: ""
+            if (status != "succeeded") {
+                val errCode = parsed?.path("errorCode")?.asText("").orEmpty()
+                log.warn("Translate gateway non-succeeded status={} errorCode={}", status, errCode)
+                throw ApiException(502, "翻译服务暂不可用，请稍后重试")
+            }
+            val targetText = parsed?.path("targetText")?.asText("") ?: ""
+            val detected = parsed?.path("sourceLanguage")?.asText("auto") ?: "auto"
+            return targetText to detected
+        }
+        throw ApiException(504, "翻译处理超时，请稍后重试")
     }
 
     private fun translateWithGoogle(

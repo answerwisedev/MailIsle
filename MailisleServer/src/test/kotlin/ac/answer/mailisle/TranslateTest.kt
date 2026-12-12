@@ -108,6 +108,87 @@ class TranslateTest {
     }
 
     @Test
+    fun `gateway provider authenticates with X-App-Key, polls running 202, and returns translated text`() {
+        val requests = mutableListOf<Map<*, *>>()
+        val authHeaders = mutableListOf<String?>()
+        val bodyHits = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/translation/gateway/text") { exchange ->
+            authHeaders.add(exchange.requestHeaders.getFirst("X-App-Key"))
+            val reqBody = mapper.readValue(exchange.requestBody.readAllBytes(), Map::class.java)
+            requests.add(reqBody)
+            val sourceText = reqBody["sourceText"]?.toString().orEmpty()
+            val requestId = reqBody["requestId"]?.toString().orEmpty()
+            val (statusCode, payload) = if (sourceText == "Release Notes") {
+                200 to mapOf(
+                    "requestId" to requestId,
+                    "status" to "succeeded",
+                    "sourceLanguage" to "en",
+                    "targetLanguage" to "zh-CN",
+                    "characters" to sourceText.length,
+                    "targetText" to "版本发布说明",
+                )
+            } else if (bodyHits.incrementAndGet() == 1) {
+                202 to mapOf(
+                    "requestId" to requestId,
+                    "status" to "running",
+                    "sourceLanguage" to "auto",
+                    "targetLanguage" to "zh-CN",
+                    "characters" to sourceText.length,
+                )
+            } else {
+                200 to mapOf(
+                    "requestId" to requestId,
+                    "status" to "succeeded",
+                    "sourceLanguage" to "en",
+                    "targetLanguage" to "zh-CN",
+                    "characters" to sourceText.length,
+                    "targetText" to "我们已正式上线中台翻译服务。",
+                )
+            }
+            val bytes = mapper.writeValueAsBytes(payload)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(statusCode, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val service = MailTranslateService(
+                TranslateProperties(
+                    enabled = true,
+                    provider = "auto",
+                    apiUrl = "http://127.0.0.1:${server.address.port}",
+                    apiKey = "ak_test_app_key",
+                    taskCode = "MAILISLE_EMAIL_TRANSLATE",
+                ),
+                mapper,
+            )
+            assertThat(service.resolveProvider()).isEqualTo("gateway")
+            assertThat(service.resolveGatewayEndpoint())
+                .isEqualTo("http://127.0.0.1:${server.address.port}/api/translation/gateway/text")
+
+            val result = service.translate(
+                TranslateInput(
+                    subject = "Release Notes",
+                    text = "We have launched the unified translation gateway.",
+                    targetLang = "zh-CN",
+                ),
+            )
+            assertThat(result.provider).isEqualTo("gateway")
+            assertThat(result.translatedSubject).isEqualTo("版本发布说明")
+            assertThat(result.translatedText).isEqualTo("我们已正式上线中台翻译服务。")
+            assertThat(result.detectedSourceLang).isEqualTo("en")
+            assertThat(authHeaders).containsOnly("ak_test_app_key")
+            // Body hit once with 202 and polled once with the exact same requestId
+            assertThat(requests).hasSize(3)
+            assertThat(requests[1]["requestId"]).isEqualTo(requests[2]["requestId"])
+            assertThat(requests[0]["taskCode"]).isEqualTo("MAILISLE_EMAIL_TRANSLATE")
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `validates target language and empty input`() {
         val service = MailTranslateService(TranslateProperties(enabled = true), mapper)
         assertThatThrownBy {
