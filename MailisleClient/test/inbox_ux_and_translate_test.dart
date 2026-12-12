@@ -142,7 +142,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Trigger translation
+      // Trigger translation: replaces original subject and body in-place (no duplicate original text)
       final translateBtn = find.byIcon(Icons.translate_rounded);
       expect(translateBtn, findsOneWidget);
       await tester.tap(translateBtn);
@@ -152,6 +152,22 @@ void main() {
       expect(translateRequests.first['targetLang'], 'zh-CN');
       expect(find.text('项目进度更新'), findsOneWidget);
       expect(find.text('你好，我们计划在本周末发布新版本。'), findsOneWidget);
+      expect(find.text('Project Release Update'), findsNothing);
+      expect(
+        find.text('Hello, we plan to ship the new release this weekend.'),
+        findsNothing,
+      );
+
+      // Toggle back to original text and then back to translated text without re-requesting
+      await tester.tap(find.text('查看原文'));
+      await tester.pumpAndSettle();
+      expect(find.text('Project Release Update'), findsOneWidget);
+      expect(find.text('项目进度更新'), findsNothing);
+      expect(translateRequests, hasLength(1));
+
+      await tester.tap(find.text('查看译文'));
+      await tester.pumpAndSettle();
+      expect(find.text('项目进度更新'), findsOneWidget);
 
       // Switch target language to Japanese
       await tester.tap(find.text('简体中文'));
@@ -164,10 +180,11 @@ void main() {
       expect(find.text('プロジェクト更新'), findsOneWidget);
       expect(find.text('こんにちは、今週末にリリース予定です。'), findsOneWidget);
 
-      // Collapse translation card
+      // Close translation restores original email cleanly
       await tester.tap(find.byIcon(Icons.close_rounded));
       await tester.pumpAndSettle();
       expect(find.text('プロジェクト更新'), findsNothing);
+      expect(find.text('Project Release Update'), findsOneWidget);
     },
   );
 }

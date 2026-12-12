@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeVisitor
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.stereotype.Service
@@ -37,6 +42,7 @@ data class TranslateProperties(
 data class TranslateInput(
     val subject: String = "",
     val text: String = "",
+    val html: String? = null,
     @field:NotBlank val targetLang: String,
     val sourceLang: String = "auto",
 )
@@ -44,6 +50,7 @@ data class TranslateInput(
 data class TranslateResult(
     val translatedSubject: String,
     val translatedText: String,
+    val translatedHtml: String? = null,
     val detectedSourceLang: String,
     val targetLang: String,
     val provider: String,
@@ -74,6 +81,18 @@ private val SUPPORTED_TARGET_LANGS = mapOf(
 private const val MAX_TRANSLATE_CHARS = 16_000
 private const val GOOGLE_CHUNK_CHARS = 1_500
 private const val TRANSLATE_CACHE_MAX = 256
+private const val MAX_HTML_INPUT_CHARS = 400_000
+private val SKIP_HTML_TAGS = setOf("script", "style", "noscript", "svg", "title", "head", "code", "pre", "kbd", "samp", "textarea")
+private val LETTER_REGEX = Regex("\\p{L}")
+private val PURE_URL_REGEX = Regex("^https?://\\S+$", RegexOption.IGNORE_CASE)
+private val PURE_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+
+private data class HtmlTextSlot(
+    val node: TextNode,
+    val lead: String,
+    val core: String,
+    val trail: String,
+)
 
 @Service
 class MailTranslateService(
@@ -99,29 +118,197 @@ class MailTranslateService(
             ?: throw ApiException(400, "暂不支持的目标语言：${input.targetLang}")
         val rawSubject = input.subject.trim().take(500)
         val rawText = input.text.replace("\r\n", "\n").trim()
-        if (rawSubject.isEmpty() && rawText.isEmpty()) {
+        val rawHtml = input.html?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_HTML_INPUT_CHARS && it.contains('<') && it.contains('>') }
+        if (rawSubject.isEmpty() && rawText.isEmpty() && rawHtml == null) {
             throw ApiException(400, "没有可供翻译的邮件内容")
         }
         val truncated = rawText.length > MAX_TRANSLATE_CHARS
         val bodyText = if (truncated) rawText.substring(0, MAX_TRANSLATE_CHARS) else rawText
         val sourceLang = input.sourceLang.trim().ifEmpty { "auto" }
         val activeProvider = resolveProvider()
-        val cacheKey = sha256("$activeProvider|$targetLang|$sourceLang|$rawSubject|$bodyText")
+        val cacheKey = sha256("$activeProvider|$targetLang|$sourceLang|$rawSubject|$bodyText|${rawHtml ?: ""}")
 
         synchronized(cache) {
             cache[cacheKey]?.let { return it.copy(cached = true) }
         }
 
-        val result = when (activeProvider) {
-            "gateway" -> translateWithGateway(rawSubject, bodyText, targetLang, sourceLang, truncated)
-            "openai" -> translateWithOpenAi(rawSubject, bodyText, targetLang, sourceLang, truncated)
-            "deepl" -> translateWithDeepL(rawSubject, bodyText, targetLang, truncated)
-            "libretranslate" -> translateWithLibreTranslate(rawSubject, bodyText, targetLang, sourceLang, truncated)
-            else -> translateWithGoogle(rawSubject, bodyText, targetLang, sourceLang, truncated)
+        val result = if (rawHtml != null) {
+            translateHtmlEmail(activeProvider, rawSubject, rawHtml, bodyText, targetLang, sourceLang)
+        } else {
+            when (activeProvider) {
+                "gateway" -> translateWithGateway(rawSubject, bodyText, targetLang, sourceLang, truncated)
+                "openai" -> translateWithOpenAi(rawSubject, bodyText, targetLang, sourceLang, truncated)
+                "deepl" -> translateWithDeepL(rawSubject, bodyText, targetLang, truncated)
+                "libretranslate" -> translateWithLibreTranslate(rawSubject, bodyText, targetLang, sourceLang, truncated)
+                else -> translateWithGoogle(rawSubject, bodyText, targetLang, sourceLang, truncated)
+            }
         }
 
         synchronized(cache) { cache[cacheKey] = result }
         return result
+    }
+
+    private fun isTranslatableText(core: String): Boolean {
+        if (core.isEmpty()) return false
+        if (!LETTER_REGEX.containsMatchIn(core)) return false
+        if (PURE_URL_REGEX.matches(core) || PURE_EMAIL_REGEX.matches(core)) return false
+        return true
+    }
+
+    private fun translateHtmlEmail(
+        activeProvider: String,
+        subject: String,
+        rawHtml: String,
+        fallbackPlainText: String,
+        targetLang: String,
+        sourceLang: String,
+    ): TranslateResult {
+        val doc = Jsoup.parse(rawHtml)
+        doc.outputSettings().prettyPrint(false)
+        val slots = mutableListOf<HtmlTextSlot>()
+        var totalChars = 0
+        var htmlTruncated = false
+
+        doc.body().traverse(object : NodeVisitor {
+            override fun head(node: Node, depth: Int) {
+                if (node !is TextNode) return
+                var parent = node.parent()
+                while (parent is Element) {
+                    if (parent.normalName() in SKIP_HTML_TAGS) return
+                    parent = parent.parent()
+                }
+                val whole = node.wholeText
+                val collapsed = whole.replace(Regex("[\\r\\n]+"), " ")
+                val core = collapsed.trim()
+                if (!isTranslatableText(core)) return
+                if (totalChars + core.length > MAX_TRANSLATE_CHARS) {
+                    htmlTruncated = true
+                    return
+                }
+                val lead = if (collapsed.firstOrNull()?.isWhitespace() == true) " " else ""
+                val trail = if (collapsed.lastOrNull()?.isWhitespace() == true) " " else ""
+                totalChars += core.length
+                slots.add(HtmlTextSlot(node, lead, core, trail))
+            }
+
+            override fun tail(node: Node, depth: Int) {}
+        })
+
+        // If HTML had no translatable text nodes, fall back to plain-text path.
+        if (slots.isEmpty() && fallbackPlainText.isNotBlank()) {
+            val plainTruncated = fallbackPlainText.length > MAX_TRANSLATE_CHARS
+            return when (activeProvider) {
+                "gateway" -> translateWithGateway(subject, fallbackPlainText, targetLang, sourceLang, plainTruncated)
+                "openai" -> translateWithOpenAi(subject, fallbackPlainText, targetLang, sourceLang, plainTruncated)
+                "deepl" -> translateWithDeepL(subject, fallbackPlainText, targetLang, plainTruncated)
+                "libretranslate" -> translateWithLibreTranslate(subject, fallbackPlainText, targetLang, sourceLang, plainTruncated)
+                else -> translateWithGoogle(subject, fallbackPlainText, targetLang, sourceLang, plainTruncated)
+            }
+        }
+
+        val chunkLimit = when (activeProvider) {
+            "gateway" -> properties.maxChunkChars.coerceIn(500, 3_500)
+            "google" -> GOOGLE_CHUNK_CHARS
+            else -> 3_000
+        }
+        val translateChunk: (String) -> Pair<String, String> = createSingleChunkTranslator(activeProvider, targetLang, sourceLang)
+
+        var detected = sourceLang
+        val translatedSubject = if (subject.isBlank()) "" else {
+            val (t, lang) = translateChunk(subject)
+            if (lang.isNotBlank() && lang != "auto") detected = lang
+            t
+        }
+
+        val batches = mutableListOf<List<HtmlTextSlot>>()
+        var currentBatch = mutableListOf<HtmlTextSlot>()
+        var currentLen = 0
+        for (slot in slots) {
+            val addLen = if (currentBatch.isEmpty()) slot.core.length else slot.core.length + 1
+            if (currentBatch.isNotEmpty() && (currentLen + addLen > chunkLimit || currentBatch.size >= 40)) {
+                batches.add(currentBatch)
+                currentBatch = mutableListOf()
+                currentLen = 0
+            }
+            currentBatch.add(slot)
+            currentLen += if (currentBatch.size == 1) slot.core.length else slot.core.length + 1
+        }
+        if (currentBatch.isNotEmpty()) batches.add(currentBatch)
+
+        fun applyBatch(batch: List<HtmlTextSlot>) {
+            if (batch.isEmpty()) return
+            if (batch.size == 1) {
+                val item = batch[0]
+                val (t, lang) = translateChunk(item.core)
+                if ((detected == "auto" || detected.isBlank()) && lang.isNotBlank() && lang != "auto") detected = lang
+                item.node.text(item.lead + t.trim() + item.trail)
+                return
+            }
+            val joined = batch.joinToString("\n") { it.core }
+            val (translated, lang) = translateChunk(joined)
+            if ((detected == "auto" || detected.isBlank()) && lang.isNotBlank() && lang != "auto") detected = lang
+            val lines = translated.replace("\r\n", "\n").split("\n").let { list ->
+                if (list.size == batch.size + 1 && list.last().isBlank()) list.dropLast(1) else list
+            }
+            if (lines.size == batch.size) {
+                for (i in batch.indices) {
+                    val item = batch[i]
+                    item.node.text(item.lead + lines[i].trim() + item.trail)
+                }
+            } else {
+                val mid = batch.size / 2
+                applyBatch(batch.subList(0, mid))
+                applyBatch(batch.subList(mid, batch.size))
+            }
+        }
+
+        for (batch in batches) {
+            applyBatch(batch)
+        }
+
+        val translatedHtml = doc.outerHtml()
+        val translatedPlain = doc.body().text().trim()
+        return TranslateResult(
+            translatedSubject = translatedSubject,
+            translatedText = translatedPlain,
+            translatedHtml = translatedHtml,
+            detectedSourceLang = detected.ifBlank { "auto" },
+            targetLang = targetLang,
+            provider = activeProvider,
+            cached = false,
+            truncated = htmlTruncated,
+        )
+    }
+
+    private fun createSingleChunkTranslator(
+        activeProvider: String,
+        targetLang: String,
+        sourceLang: String,
+    ): (String) -> Pair<String, String> = when (activeProvider) {
+        "gateway" -> {
+            val endpoint = resolveGatewayEndpoint()
+            val apiKey = properties.apiKey.trim()
+            val taskCode = properties.taskCode.trim()
+            if (apiKey.isEmpty()) throw ApiException(501, "未配置翻译网关凭据（mailisle.translate.api-key）")
+            if (taskCode.isEmpty()) throw ApiException(501, "未配置翻译任务编码（mailisle.translate.task-code）")
+            val translator: (String) -> Pair<String, String> = { chunk ->
+                callGatewayChunk(endpoint, apiKey, taskCode, chunk, targetLang, sourceLang)
+            }
+            translator
+        }
+        "openai" -> { chunk ->
+            val res = translateWithOpenAi("", chunk, targetLang, sourceLang, false)
+            res.translatedText to res.detectedSourceLang
+        }
+        "deepl" -> { chunk ->
+            val res = translateWithDeepL("", chunk, targetLang, false)
+            res.translatedText to res.detectedSourceLang
+        }
+        "libretranslate" -> { chunk ->
+            val res = translateWithLibreTranslate("", chunk, targetLang, sourceLang, false)
+            res.translatedText to res.detectedSourceLang
+        }
+        else -> { chunk -> callGoogleChunk(chunk, targetLang, sourceLang) }
     }
 
     internal fun resolveProvider(): String {

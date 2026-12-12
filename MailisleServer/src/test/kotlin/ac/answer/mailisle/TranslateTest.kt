@@ -189,6 +189,84 @@ class TranslateTest {
     }
 
     @Test
+    fun `html translation preserves tags, inline styles, cid images, links, and code blocks`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/translation/gateway/text") { exchange ->
+            val reqBody = mapper.readValue(exchange.requestBody.readAllBytes(), Map::class.java)
+            val sourceText = reqBody["sourceText"]?.toString().orEmpty()
+            val requestId = reqBody["requestId"]?.toString().orEmpty()
+            val translated = sourceText
+                .split("\n")
+                .joinToString("\n") { line ->
+                    when (line.trim()) {
+                        "Welcome to MailIsle" -> "欢迎使用信屿"
+                        "Hello" -> "你好"
+                        "team" -> "团队"
+                        "Please review your invoice." -> "请查收您的账单。"
+                        "Open Dashboard" -> "打开控制台"
+                        else -> line
+                    }
+                }
+            val bytes = mapper.writeValueAsBytes(
+                mapOf(
+                    "requestId" to requestId,
+                    "status" to "succeeded",
+                    "sourceLanguage" to "en",
+                    "targetLanguage" to "zh-CN",
+                    "characters" to sourceText.length,
+                    "targetText" to translated,
+                )
+            )
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val service = MailTranslateService(
+                TranslateProperties(
+                    enabled = true,
+                    provider = "gateway",
+                    apiUrl = "http://127.0.0.1:${server.address.port}",
+                    apiKey = "ak_test",
+                    taskCode = "MAILISLE_EMAIL_TRANSLATE",
+                ),
+                mapper,
+            )
+            val rawHtml = """
+                <html><head><style>.btn{color:#fff}</style></head>
+                <body>
+                  <img src="cid:logo" alt="Logo"/>
+                  <p>Hello <b>team</b>!</p>
+                  <p>Please review your invoice.</p>
+                  <a class="btn" href="https://mailisle.com/billing">Open Dashboard</a>
+                  <code>KEEP_UNTRANSLATED_CODE</code>
+                </body></html>
+            """.trimIndent()
+
+            val result = service.translate(
+                TranslateInput(
+                    subject = "Welcome to MailIsle",
+                    text = "Hello team! Please review your invoice.",
+                    html = rawHtml,
+                    targetLang = "zh-CN",
+                ),
+            )
+            assertThat(result.translatedSubject).isEqualTo("欢迎使用信屿")
+            assertThat(result.translatedHtml).isNotNull()
+            assertThat(result.translatedHtml).contains("<style>.btn{color:#fff}</style>")
+            assertThat(result.translatedHtml).contains("""src="cid:logo"""")
+            assertThat(result.translatedHtml).contains("""href="https://mailisle.com/billing"""")
+            assertThat(result.translatedHtml).contains("你好 <b>团队</b>!")
+            assertThat(result.translatedHtml).contains("请查收您的账单。")
+            assertThat(result.translatedHtml).contains(">打开控制台</a>")
+            assertThat(result.translatedHtml).contains("<code>KEEP_UNTRANSLATED_CODE</code>")
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `validates target language and empty input`() {
         val service = MailTranslateService(TranslateProperties(enabled = true), mapper)
         assertThatThrownBy {

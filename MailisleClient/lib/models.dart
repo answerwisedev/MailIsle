@@ -619,6 +619,23 @@ class MailDetail {
   final UnsubscribeInfo? unsubscribe;
   final CalendarInviteView? calendarInvite;
   final MailAuthStatus? authStatus;
+
+  MailDetail withTranslatedContent({
+    required String bodyText,
+    String? bodyHtml,
+  }) => MailDetail(
+    summary,
+    to,
+    cc,
+    bodyText,
+    bodyHtml,
+    attachments,
+    messageId,
+    contentVersion: contentVersion,
+    unsubscribe: unsubscribe,
+    calendarInvite: calendarInvite,
+    authStatus: authStatus,
+  );
   factory MailDetail.fromJson(Json j) => MailDetail(
     MailSummary.fromJson(j['summary']),
     (j['to'] as List).map((e) => SenderIdentity.fromJson(e)).toList(),
@@ -772,6 +789,7 @@ class MailTranslation {
   const MailTranslation({
     required this.translatedSubject,
     required this.translatedText,
+    this.translatedHtml,
     required this.detectedSourceLang,
     required this.targetLang,
     required this.provider,
@@ -780,6 +798,7 @@ class MailTranslation {
   });
   final String translatedSubject;
   final String translatedText;
+  final String? translatedHtml;
   final String detectedSourceLang;
   final String targetLang;
   final String provider;
@@ -789,6 +808,7 @@ class MailTranslation {
   factory MailTranslation.fromJson(Json j) => MailTranslation(
     translatedSubject: j['translatedSubject'] as String? ?? '',
     translatedText: j['translatedText'] as String? ?? '',
+    translatedHtml: j['translatedHtml'] as String?,
     detectedSourceLang: j['detectedSourceLang'] as String? ?? 'auto',
     targetLang: j['targetLang'] as String? ?? 'zh-CN',
     provider: j['provider'] as String? ?? 'google',

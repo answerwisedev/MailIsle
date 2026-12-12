@@ -537,6 +537,7 @@ export interface DraftView {
 export interface TranslateResult {
   translatedSubject: string
   translatedText: string
+  translatedHtml?: string | null
   detectedSourceLang: string
   targetLang: string
   provider: string

@@ -2805,6 +2805,7 @@ class AppState extends ChangeNotifier {
   Future<MailTranslation> translateMail({
     required String subject,
     required String text,
+    String? html,
     required String targetLang,
     String sourceLang = 'auto',
   }) async {
@@ -2815,6 +2816,7 @@ class AppState extends ChangeNotifier {
       body: {
         'subject': subject,
         'text': text,
+        if (html != null && html.trim().isNotEmpty) 'html': html,
         'targetLang': targetLang,
         'sourceLang': sourceLang,
       },

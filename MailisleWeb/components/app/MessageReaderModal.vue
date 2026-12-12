@@ -66,9 +66,26 @@ const translateLanguages = [
   { code: 'es', label: 'Español' }
 ] as const
 const translating = ref(false)
+const showTranslated = ref(true)
 const translationResult = ref<TranslateResult | null>(null)
 const translateError = ref<string | null>(null)
 const translateTargetLang = ref<string>('zh-CN')
+
+const showingTranslation = computed(() => Boolean(translationResult.value && showTranslated.value))
+
+const displayedSubject = computed(() => {
+  if (showingTranslation.value && translationResult.value?.translatedSubject?.trim()) {
+    return translationResult.value.translatedSubject.trim()
+  }
+  return props.detail?.summary.subject || ''
+})
+
+const displayedPlainBody = computed(() => {
+  if (showingTranslation.value && translationResult.value?.translatedText) {
+    return translationResult.value.translatedText
+  }
+  return props.detail?.bodyText || '(无正文内容)'
+})
 
 function extractPlainForTranslate(detail: MessageDetail): string {
   const plain = (detail.bodyText || '').trim()
@@ -102,8 +119,10 @@ async function handleTranslate(targetLang?: string) {
     translationResult.value = await auth.api.translateMail({
       subject: props.detail.summary.subject || '',
       text: extractPlainForTranslate(props.detail),
+      html: props.detail.bodyHtml || null,
       targetLang: chosen
     })
+    showTranslated.value = true
   } catch (err) {
     translateError.value = err instanceof Error ? err.message : '翻译失败，请稍后重试'
   } finally {
@@ -112,10 +131,12 @@ async function handleTranslate(targetLang?: string) {
 }
 
 function toggleTranslate() {
-  if (translationResult.value || translateError.value) {
-    translationResult.value = null
-    translateError.value = null
+  if (translationResult.value) {
+    showTranslated.value = !showTranslated.value
     return
+  }
+  if (translateError.value) {
+    translateError.value = null
   }
   handleTranslate()
 }
@@ -497,6 +518,7 @@ watch(
       translationResult.value = null
       translateError.value = null
       translating.value = false
+      showTranslated.value = true
     }
     if (next) loadCidImages(next)
     else revokeBlobUrls()
@@ -509,10 +531,13 @@ onBeforeUnmount(() => {
 })
 
 const sanitized = computed(() => {
-  if (!props.detail?.bodyHtml) {
+  const activeHtml = showingTranslation.value
+    ? (translationResult.value?.translatedHtml || '')
+    : (props.detail?.bodyHtml || '')
+  if (!activeHtml) {
     return { html: '', blockedExternalImages: 0 }
   }
-  return sanitizeMailHtml(props.detail.bodyHtml, {
+  return sanitizeMailHtml(activeHtml, {
     allowExternalImages: showExternalImages.value,
     cidMap: cidBlobUrls.value
   })
@@ -608,7 +633,7 @@ async function handlePreview(att: AttachmentView) {
       <div class="flex items-start justify-between gap-4 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-4">
         <div class="min-w-0 flex-1">
           <h2 class="truncate text-lg font-bold text-[#142e2a]">
-            {{ detail?.summary.subject || (loading ? '正在加载邮件正文…' : '邮件正文') }}
+            {{ displayedSubject || (loading ? '正在加载邮件正文…' : '邮件正文') }}
           </h2>
           <div v-if="detail" class="mt-1.5 space-y-0.5 text-xs text-[#52635c]">
             <div><strong>发件人：</strong>{{ formatAddress(detail.summary.from) }}</div>
@@ -698,11 +723,11 @@ async function handlePreview(att: AttachmentView) {
         <button
           type="button"
           class="rounded-lg border px-2.5 py-1.5 font-semibold"
-          :class="translationResult ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+          :class="showingTranslation ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
           :disabled="translating"
           @click="toggleTranslate"
         >
-          {{ translating ? '翻译中…' : translationResult ? '收起译文' : '翻译' }}
+          {{ translating ? '翻译中…' : showingTranslation ? '查看原文' : '翻译' }}
         </button>
         <button
           v-if="detail.bodyHtml"
@@ -936,26 +961,31 @@ async function handlePreview(att: AttachmentView) {
 
       <!-- Body -->
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <!-- Translation Card -->
+        <!-- Compact in-place translation bar -->
         <div
           v-if="detail && (translating || translationResult || translateError)"
-          class="mb-4 rounded-xl border border-[#bcd8c5] bg-[#eef8f1] p-4 text-sm text-[#142e2a]"
+          class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#bcd8c5] bg-[#eef8f1] px-3.5 py-2 text-xs text-[#142e2a]"
         >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-[#145a46]">邮件翻译</span>
-              <span
-                v-if="translationResult?.detectedSourceLang"
-                class="text-[11px] text-[#52635c]"
+          <div class="flex flex-wrap items-center gap-2">
+            <template v-if="translating">
+              <span class="font-semibold text-[#145a46]">正在翻译当前邮件…</span>
+            </template>
+            <template v-else-if="translateError">
+              <span class="text-[#8a3a26]">{{ translateError }}</span>
+              <button
+                type="button"
+                class="rounded-md border border-[#d6907e] bg-white px-2 py-0.5 font-semibold text-[#8a3a26] hover:bg-[#fdf5f2]"
+                @click="handleTranslate(translateTargetLang)"
               >
-                {{ translationResult.detectedSourceLang }} → {{ translationResult.targetLang }}
-              </span>
-            </div>
-            <div class="flex items-center gap-2">
+                重试
+              </button>
+            </template>
+            <template v-else-if="translationResult">
+              <span class="font-semibold text-[#145a46]">{{ showingTranslation ? '已译为' : '当前为原文' }}</span>
               <select
                 :value="translateTargetLang"
                 :disabled="translating"
-                class="rounded-md border border-[#b9cabd] bg-white px-2 py-1 text-xs text-[#142e2a]"
+                class="rounded-md border border-[#b9cabd] bg-white px-2 py-0.5 text-xs text-[#142e2a]"
                 @change="handleTranslate(($event.target as HTMLSelectElement).value)"
               >
                 <option v-for="lang in translateLanguages" :key="lang.code" :value="lang.code">
@@ -964,37 +994,23 @@ async function handlePreview(att: AttachmentView) {
               </select>
               <button
                 type="button"
-                class="rounded-md border border-[#c3d3c6] bg-white px-2 py-1 text-xs text-[#52635c] hover:bg-[#e9f1e9]"
-                @click="translationResult = null; translateError = null; translating = false"
+                class="rounded-md border border-[#b9cabd] bg-white px-2 py-0.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
+                @click="showTranslated = !showTranslated"
               >
-                收起
+                {{ showingTranslation ? '查看原文' : '查看译文' }}
               </button>
-            </div>
+              <span v-if="translationResult.truncated" class="text-[11px] text-[#52635c]">
+                · 已译前 16,000 字
+              </span>
+            </template>
           </div>
-          <div v-if="translating" class="mt-2 text-xs text-[#52635c]">
-            正在翻译邮件内容…
-          </div>
-          <div v-else-if="translateError" class="mt-2 flex items-center justify-between gap-2 text-xs text-[#8a3a26]">
-            <span>{{ translateError }}</span>
-            <button
-              type="button"
-              class="rounded-md border border-[#d6907e] bg-white px-2.5 py-1 font-semibold hover:bg-[#fdf5f2]"
-              @click="handleTranslate(translateTargetLang)"
-            >
-              重试
-            </button>
-          </div>
-          <div v-else-if="translationResult" class="mt-3 space-y-2">
-            <div v-if="translationResult.translatedSubject" class="text-sm font-bold text-[#142e2a]">
-              {{ translationResult.translatedSubject }}
-            </div>
-            <div v-if="translationResult.translatedText" class="whitespace-pre-wrap text-sm leading-relaxed text-[#1f3b36]">
-              {{ translationResult.translatedText }}
-            </div>
-            <div v-if="translationResult.truncated" class="text-[11px] text-[#52635c]">
-              正文较长，已翻译前 16,000 个字符。
-            </div>
-          </div>
+          <button
+            type="button"
+            class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-xs text-[#52635c] hover:bg-[#e9f1e9]"
+            @click="translationResult = null; translateError = null; translating = false; showTranslated = true"
+          >
+            关闭
+          </button>
         </div>
 
         <div v-if="loading" class="py-12 text-center text-sm text-[#52635c]">
@@ -1043,7 +1059,7 @@ async function handlePreview(att: AttachmentView) {
           <pre
             v-else
             class="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-[#142e2a]"
-          >{{ detail.bodyText || '(无正文内容)' }}</pre>
+          >{{ displayedPlainBody }}</pre>
 
           <!-- Attachments -->
           <div v-if="downloadableAttachments.length > 0" class="mt-6 border-t border-[#d4ded5] pt-4">

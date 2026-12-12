@@ -560,12 +560,13 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       ),
 
     // Translation
-    translateMail: (input: { subject: string; text: string; targetLang: string; sourceLang?: string }) =>
+    translateMail: (input: { subject: string; text: string; html?: string | null; targetLang: string; sourceLang?: string }) =>
       request<TranslateResult>('/api/v1/translate', {
         method: 'POST',
         body: {
           subject: input.subject,
           text: input.text,
+          ...(input.html ? { html: input.html } : {}),
           targetLang: input.targetLang,
           sourceLang: input.sourceLang || 'auto'
         },
