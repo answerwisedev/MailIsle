@@ -23,11 +23,13 @@ class MessageReader extends StatefulWidget {
     this.initialDetail,
     this.allowPermanentDelete = false,
     this.onDeleted,
+    this.translateTrigger,
   });
   final Future<MailDetail> future;
   final MailDetail? initialDetail;
   final bool allowPermanentDelete;
   final VoidCallback? onDeleted;
+  final Listenable? translateTrigger;
   @override
   State<MessageReader> createState() => _MessageReaderState();
 }
@@ -66,8 +68,30 @@ class _MessageReaderState extends State<MessageReader> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    widget.translateTrigger?.addListener(_handleExternalTranslateTrigger);
+  }
+
+  void _handleExternalTranslateTrigger() {
+    final mail = _displayedMail;
+    if (!mounted || mail == null || _translating) return;
+    if (_translation != null) {
+      setState(() => _showTranslated = !_showTranslated);
+    } else {
+      unawaited(_translateCurrent(mail));
+    }
+  }
+
+  @override
   void didUpdateWidget(MessageReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.translateTrigger != widget.translateTrigger) {
+      oldWidget.translateTrigger?.removeListener(
+        _handleExternalTranslateTrigger,
+      );
+      widget.translateTrigger?.addListener(_handleExternalTranslateTrigger);
+    }
     if (!identical(oldWidget.future, widget.future)) {
       _overrideFuture = null;
       _historyBackStack.clear();
@@ -83,6 +107,7 @@ class _MessageReaderState extends State<MessageReader> {
 
   @override
   void dispose() {
+    widget.translateTrigger?.removeListener(_handleExternalTranslateTrigger);
     _quickReply.dispose();
     _downloadLifetime.complete();
     super.dispose();

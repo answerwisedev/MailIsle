@@ -328,6 +328,9 @@ class MailController(private val service: MailService, private val send: SendSer
     @PatchMapping("/messages/{id}/seen") fun seen(@PathVariable id: String, @RequestBody input: SeenInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.seen(owner(request).id,id,input.seen); return ApiResponse(data = true)
     }
+    @PatchMapping("/messages/{id}/starred") fun starred(@PathVariable id: String, @Valid @RequestBody input: StarredInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        service.starred(owner(request).id,id,input.starred!!); return ApiResponse(data = true)
+    }
     @PostMapping("/messages/{id}/trash") fun trash(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
         service.trash(owner(request).id,id); return ApiResponse(data = true)
     }

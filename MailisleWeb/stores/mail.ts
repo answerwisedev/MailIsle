@@ -554,6 +554,16 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  async function setMailStarred(messageId: string, starred: boolean) {
+    await auth.api.setMessageStarred(messageId, starred)
+    const msg = mailMessages.value.find(m => m.id === messageId)
+    if (msg) msg.starred = starred
+    if (detailCache.value[messageId]) {
+      detailCache.value[messageId].summary.starred = starred
+    }
+    showToast(starred ? '已添加星标' : '已取消星标', 'success')
+  }
+
   async function trashMail(messageId: string) {
     await auth.api.trashMessage(messageId)
     mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
@@ -1220,6 +1230,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     loadFolders,
     loadMailList,
     setMailSeen,
+    setMailStarred,
     trashMail,
     archiveMail,
     spamMail,

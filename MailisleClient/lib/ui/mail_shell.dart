@@ -9,6 +9,7 @@ import '../models.dart';
 import '../platform/desktop_notifications.dart';
 import 'account_dialog.dart';
 import 'compose_dialog.dart';
+import 'desktop_efficiency.dart';
 import 'message_reader.dart';
 import 'settings_dialog.dart';
 import 'theme.dart';
@@ -46,6 +47,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   bool _desktopSeeded = false;
   bool _desktopShowPreview = true;
   bool _markingAllRead = false;
+  String? _hoveredMessageId;
+  double _sidebarWidth = 232;
+  double _listPaneWidth = 396;
+  final _translateSignal = ValueNotifier<int>(0);
+  final _shellFocus = FocusNode();
   int _lastDesktopBadge = -1;
   Timer? _syncTimer;
   int _watchGeneration = 0;
@@ -57,45 +63,57 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.autoSync) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final state = context.read<AppState>();
-        if (state.authenticated) {
-          if (DesktopNotifications.supported) {
-            unawaited(DesktopNotifications.requestPermission());
-            unawaited(
-              state
-                  .loadPushSettings()
-                  .then((data) {
-                    if (mounted) {
-                      _desktopShowPreview = data['showPreview'] != false;
-                    }
-                  })
-                  .catchError((Object _) {}),
-            );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final state = context.read<AppState>();
+      unawaited(
+        state.loadDesktopPaneWidths().then((widths) {
+          if (!mounted) return;
+          final nextSidebar = widths.sidebar?.clamp(180.0, 340.0);
+          final nextList = widths.list?.clamp(300.0, 560.0);
+          if ((nextSidebar != null && nextSidebar != _sidebarWidth) ||
+              (nextList != null && nextList != _listPaneWidth)) {
+            setState(() {
+              if (nextSidebar != null) _sidebarWidth = nextSidebar;
+              if (nextList != null) _listPaneWidth = nextList;
+            });
           }
-          if (state.accounts.isNotEmpty) {
-            unawaited(
-              state
-                  .loadInbox(showCached: true, cached: true)
-                  .then((_) {
-                    if (!mounted) return;
-                    _handleDesktopNotifications(state);
-                    unawaited(state.prefetchTopMessages());
-                  })
-                  .catchError((Object _) {}),
-            );
-          }
-          if (state.labels.isEmpty) {
-            unawaited(state.loadLabels().catchError((_) {}));
-          }
-          unawaited(state.registerMobilePush());
-          _scheduleAutoSync();
-          unawaited(_watchChanges());
+        }).catchError((Object _) {}),
+      );
+      if (widget.autoSync && state.authenticated) {
+        if (DesktopNotifications.supported) {
+          unawaited(DesktopNotifications.requestPermission());
+          unawaited(
+            state
+                .loadPushSettings()
+                .then((data) {
+                  if (mounted) {
+                    _desktopShowPreview = data['showPreview'] != false;
+                  }
+                })
+                .catchError((Object _) {}),
+          );
         }
-      });
-    }
+        if (state.accounts.isNotEmpty) {
+          unawaited(
+            state
+                .loadInbox(showCached: true, cached: true)
+                .then((_) {
+                  if (!mounted) return;
+                  _handleDesktopNotifications(state);
+                  unawaited(state.prefetchTopMessages());
+                })
+                .catchError((Object _) {}),
+          );
+        }
+        if (state.labels.isEmpty) {
+          unawaited(state.loadLabels().catchError((_) {}));
+        }
+        unawaited(state.registerMobilePush());
+        _scheduleAutoSync();
+        unawaited(_watchChanges());
+      }
+    });
   }
 
   void _scheduleAutoSync() {
@@ -229,6 +247,8 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     _cancelDetail?.call();
     _search.dispose();
     _searchFocus.dispose();
+    _translateSignal.dispose();
+    _shellFocus.dispose();
     super.dispose();
   }
 
@@ -387,6 +407,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           future: future,
           initialDetail: preview,
           allowPermanentDelete: inTrash,
+          translateTrigger: _translateSignal,
           onDeleted: () {
             if (mounted && identical(_detail?.future, future)) {
               setState(() {
@@ -924,11 +945,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     await _runBatch(state, visible, 'MOVE', folder: picked);
   }
 
-  Widget _list(AppState state, bool wide) {
-    final matchingText =
-        _filterLabelId != null
-            ? (_labelResults ?? const <MailSummary>[])
-            : (_fullTextResults ?? state.visibleMessages);
+  List<MailSummary> _filteredMessages(AppState state) {
+    final matchingText = _filterLabelId != null
+        ? (_labelResults ?? const <MailSummary>[])
+        : (_fullTextResults ?? state.visibleMessages);
     final filteringStatus =
         _unreadOnly ||
         _starredOnly ||
@@ -940,7 +960,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             for (final c in state.conversations)
               c.contactEmail.trim().toLowerCase(): c.category,
           };
-    final messages = (filteringStatus || _pendingArchiveIds.isNotEmpty)
+    return (filteringStatus || _pendingArchiveIds.isNotEmpty)
         ? matchingText
               .where((message) {
                 if (_pendingArchiveIds.contains(message.id)) return false;
@@ -953,6 +973,686 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               })
               .toList(growable: false)
         : matchingText;
+  }
+
+  bool _canArchive(AppState state, MailSummary m) =>
+      !state.isTrashMessage(m) &&
+      !state.folder.toLowerCase().contains('archive') &&
+      state.folder != '归档';
+
+  void _advanceAfterRemoval(
+    AppState state,
+    MailSummary removed,
+    List<MailSummary> visible,
+    bool wide,
+  ) {
+    if (!wide || state.selectedMessageId != removed.id) return;
+    final idx = visible.indexWhere((item) => item.id == removed.id);
+    if (idx < 0) return;
+    final next = idx + 1 < visible.length
+        ? visible[idx + 1]
+        : (idx > 0 ? visible[idx - 1] : null);
+    if (next != null) {
+      _open(next, true);
+    } else {
+      setState(() {
+        _detail = null;
+        _cancelDetail = null;
+      });
+    }
+  }
+
+  Future<void> _toggleReadRow(AppState state, MailSummary m) async {
+    final markRead = m.unread;
+    try {
+      await state.markSeen(m, markRead);
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 1600),
+          content: Text(
+            trCode(
+              state.localeCode,
+              markRead ? '已标为已读' : '已标为未读',
+              markRead ? 'Marked as read' : 'Marked as unread',
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _toggleStarRow(AppState state, MailSummary m) async {
+    try {
+      await state.setStarred(m, !m.starred);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _trashRow(
+    AppState state,
+    MailSummary m, {
+    required bool wide,
+    List<MailSummary>? visible,
+  }) async {
+    final list = visible ?? _filteredMessages(state);
+    _advanceAfterRemoval(state, m, list, wide);
+    try {
+      if (state.isTrashMessage(m)) {
+        await state.permanentlyDelete(m);
+      } else {
+        await state.trashMessage(m);
+      }
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 1800),
+          content: Text(
+            state.isTrashMessage(m)
+                ? trCode(state.localeCode, '已永久删除', 'Permanently deleted')
+                : trCode(state.localeCode, '已移入垃圾箱', 'Moved to Trash'),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _spamRow(
+    AppState state,
+    MailSummary m, {
+    required bool wide,
+  }) async {
+    final list = _filteredMessages(state);
+    _advanceAfterRemoval(state, m, list, wide);
+    try {
+      await state.spamMessage(m);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            trCode(state.localeCode, '已标记为垃圾邮件', 'Marked as spam'),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _moveRowToFolder(
+    AppState state,
+    MailSummary m, {
+    required bool wide,
+  }) async {
+    List<Json> folders;
+    try {
+      folders = await state.fetchAccountFolders(m.accountId);
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return;
+    }
+    if (!mounted || folders.isEmpty) return;
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Text(trCode(state.localeCode, '移动到文件夹', 'Move to folder')),
+        children: [
+          for (final f in folders)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, f['path'] as String),
+              child: Text(
+                (f['name'] as String?)?.isNotEmpty == true
+                    ? f['name'] as String
+                    : f['path'] as String,
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
+    try {
+      await state.moveMessage(m, picked);
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              trCode(state.localeCode, '已移动至 $picked', 'Moved to $picked'),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _manageRowLabels(AppState state, MailSummary m) async {
+    if (state.labels.isEmpty) {
+      try {
+        await state.loadLabels();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (state.labels.isEmpty) {
+      showError(context, '请先在「设置 → 标签」中创建标签');
+      return;
+    }
+    final selected = Set<String>.from(
+      state.labelAssignments[m.id] ?? const <String>[],
+    );
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: Text(trCode(state.localeCode, '设置邮件标签', 'Manage labels')),
+          content: SizedBox(
+            width: 320,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final label in state.labels)
+                  CheckboxListTile(
+                    dense: true,
+                    value: selected.contains(label.id),
+                    title: Row(
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: parseHexColor(label.color),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(label.name)),
+                      ],
+                    ),
+                    onChanged: (checked) => setModalState(() {
+                      if (checked == true) {
+                        selected.add(label.id);
+                      } else {
+                        selected.remove(label.id);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(trCode(state.localeCode, '取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(trCode(state.localeCode, '保存', 'Save')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (saved != true || !mounted) return;
+    try {
+      await state.setMessageLabels(m.id, selected.toList());
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _composeForSummary(
+    AppState state,
+    MailSummary m, {
+    bool reply = false,
+    bool replyAll = false,
+    bool forward = false,
+  }) async {
+    try {
+      final detail = state.messagePreview(m) ?? await state.openMessage(m);
+      if (!mounted) return;
+      if (forward) {
+        await showCompose(context, forward: detail);
+      } else {
+        await showCompose(context, reply: detail, replyAll: replyAll);
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _showRowContextMenu(
+    BuildContext context,
+    AppState state,
+    MailSummary m,
+    Offset globalPosition,
+    bool wide,
+  ) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final inTrash = state.isTrashMessage(m);
+    final canArchive = _canArchive(state, m);
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+      Offset.zero & overlay.size,
+    );
+    final chosen = await showMenu<String>(
+      context: context,
+      position: position,
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem(
+          value: 'reply',
+          child: Row(
+            children: [
+              const Icon(Icons.reply_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('回复', 'Reply')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'replyAll',
+          child: Row(
+            children: [
+              const Icon(Icons.reply_all_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('回复全部', 'Reply all')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'forward',
+          child: Row(
+            children: [
+              const Icon(Icons.forward_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('转发', 'Forward')),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'toggleRead',
+          child: Row(
+            children: [
+              Icon(
+                m.unread
+                    ? Icons.mark_email_read_outlined
+                    : Icons.mark_email_unread_outlined,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Text(
+                m.unread
+                    ? t('标为已读', 'Mark as read')
+                    : t('标为未读', 'Mark as unread'),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'toggleStar',
+          child: Row(
+            children: [
+              Icon(
+                m.starred ? Icons.star_border_rounded : Icons.star_rounded,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Text(
+                m.starred
+                    ? t('取消星标', 'Remove star')
+                    : t('添加星标', 'Add star'),
+              ),
+            ],
+          ),
+        ),
+        if (canArchive)
+          PopupMenuItem(
+            value: 'archive',
+            child: Row(
+              children: [
+                const Icon(Icons.archive_outlined, size: 18),
+                const SizedBox(width: 10),
+                Text(t('归档', 'Archive')),
+              ],
+            ),
+          ),
+        PopupMenuItem(
+          value: 'move',
+          child: Row(
+            children: [
+              const Icon(Icons.drive_file_move_outline, size: 18),
+              const SizedBox(width: 10),
+              Text(t('移动到文件夹…', 'Move to folder…')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'labels',
+          child: Row(
+            children: [
+              const Icon(Icons.label_outline, size: 18),
+              const SizedBox(width: 10),
+              Text(t('设置标签…', 'Labels…')),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        if (!inTrash)
+          PopupMenuItem(
+            value: 'spam',
+            child: Row(
+              children: [
+                const Icon(Icons.report_gmailerrorred_outlined, size: 18),
+                const SizedBox(width: 10),
+                Text(t('标记为垃圾邮件', 'Mark as spam')),
+              ],
+            ),
+          ),
+        PopupMenuItem(
+          value: 'trash',
+          child: Row(
+            children: [
+              Icon(
+                inTrash
+                    ? Icons.delete_forever_outlined
+                    : Icons.delete_outline,
+                size: 18,
+                color: Theme.of(context).colorScheme.error,
+              ),
+              const SizedBox(width: 10),
+              Text(
+                inTrash
+                    ? t('永久删除', 'Delete permanently')
+                    : t('移入垃圾箱', 'Move to Trash'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (chosen == null || !mounted) return;
+    switch (chosen) {
+      case 'reply':
+        unawaited(_composeForSummary(state, m, reply: true));
+      case 'replyAll':
+        unawaited(_composeForSummary(state, m, reply: true, replyAll: true));
+      case 'forward':
+        unawaited(_composeForSummary(state, m, forward: true));
+      case 'toggleRead':
+        unawaited(_toggleReadRow(state, m));
+      case 'toggleStar':
+        unawaited(_toggleStarRow(state, m));
+      case 'archive':
+        _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
+        _scheduleSwipeArchive(state, m);
+      case 'move':
+        unawaited(_moveRowToFolder(state, m, wide: wide));
+      case 'labels':
+        unawaited(_manageRowLabels(state, m));
+      case 'spam':
+        unawaited(_spamRow(state, m, wide: wide));
+      case 'trash':
+        unawaited(_trashRow(state, m, wide: wide));
+    }
+  }
+
+  MailSummary? _activeMessage(AppState state, List<MailSummary> visible) {
+    final id = state.selectedMessageId;
+    if (id == null) return null;
+    for (final item in visible) {
+      if (item.id == id) return item;
+    }
+    return null;
+  }
+
+  KeyEventResult _handleShellKeyEvent(
+    KeyEvent event,
+    AppState state,
+    bool wide,
+  ) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final hw = HardwareKeyboard.instance;
+    final hasMetaOrCtrl = hw.isMetaPressed || hw.isControlPressed;
+    final hasShift = hw.isShiftPressed;
+    final hasAlt = hw.isAltPressed;
+
+    // Modifier shortcuts work even when search is focused.
+    if (hasMetaOrCtrl && !hasAlt) {
+      if (key == LogicalKeyboardKey.keyN) {
+        if (state.accounts.isNotEmpty) unawaited(showCompose(context));
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyK) {
+        _searchFocus.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.slash) {
+        unawaited(
+          showKeyboardShortcutsDialog(context, localeCode: state.localeCode),
+        );
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (key == LogicalKeyboardKey.escape) {
+      if (_searchFocus.hasFocus) {
+        _searchFocus.unfocus();
+        _shellFocus.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (_selecting) {
+        setState(() {
+          _selecting = false;
+          _selectedIds.clear();
+        });
+        return KeyEventResult.handled;
+      }
+      if (_unreadOnly ||
+          _starredOnly ||
+          _attachmentsOnly ||
+          _triageFilter != null ||
+          _filterLabelId != null ||
+          _fullTextResults != null ||
+          _search.text.isNotEmpty) {
+        _clearFilters(state);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    // Never hijack single-key shortcuts when typing inside any text field.
+    if (isTextInputFocused() || hasAlt) return KeyEventResult.ignored;
+
+    if (event.character == '?' ||
+        (hasShift && key == LogicalKeyboardKey.slash)) {
+      unawaited(
+        showKeyboardShortcutsDialog(context, localeCode: state.localeCode),
+      );
+      return KeyEventResult.handled;
+    }
+    if (hasShift && key == LogicalKeyboardKey.keyR) {
+      if (!state.refreshing) {
+        unawaited(state.accounts.isEmpty ? state.refresh() : state.loadInbox());
+      }
+      return KeyEventResult.handled;
+    }
+    if (hasShift) return KeyEventResult.ignored;
+
+    if (key == LogicalKeyboardKey.slash) {
+      _searchFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyC) {
+      if (state.accounts.isNotEmpty) unawaited(showCompose(context));
+      return KeyEventResult.handled;
+    }
+
+    final visible = _filteredMessages(state);
+    if (visible.isEmpty) return KeyEventResult.ignored;
+
+    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.keyJ) {
+      final currentIdx = visible.indexWhere(
+        (m) => m.id == state.selectedMessageId,
+      );
+      final nextIdx = currentIdx < 0
+          ? 0
+          : (currentIdx + 1).clamp(0, visible.length - 1);
+      _open(visible[nextIdx], wide);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.keyK) {
+      final currentIdx = visible.indexWhere(
+        (m) => m.id == state.selectedMessageId,
+      );
+      final prevIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
+      _open(visible[prevIdx], wide);
+      return KeyEventResult.handled;
+    }
+
+    final active = _activeMessage(state, visible);
+    if (active == null) return KeyEventResult.ignored;
+
+    if (key == LogicalKeyboardKey.keyE) {
+      if (_canArchive(state, active)) {
+        _advanceAfterRemoval(state, active, visible, wide);
+        _scheduleSwipeArchive(state, active);
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.backspace || key == LogicalKeyboardKey.delete) {
+      unawaited(_trashRow(state, active, wide: wide, visible: visible));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyS) {
+      unawaited(_toggleStarRow(state, active));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyU) {
+      unawaited(_toggleReadRow(state, active));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyR) {
+      unawaited(_composeForSummary(state, active, reply: true));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyA) {
+      unawaited(_composeForSummary(state, active, reply: true, replyAll: true));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      unawaited(_composeForSummary(state, active, forward: true));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyT) {
+      if (_detail != null) {
+        _translateSignal.value++;
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _hoverQuickActions(
+    BuildContext context,
+    AppState state,
+    MailSummary m,
+    bool wide,
+    bool canArchive,
+  ) {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final inTrash = state.isTrashMessage(m);
+    Widget btn({
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback onPressed,
+      Color? color,
+    }) => IconButton(
+      onPressed: onPressed,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+      icon: Icon(icon, size: 16, color: color ?? mutedColor(context)),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      decoration: BoxDecoration(
+        color: subtleBg(context),
+        border: Border.all(color: borderLine(context)),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          btn(
+            icon: m.unread
+                ? Icons.mark_email_read_outlined
+                : Icons.mark_email_unread_outlined,
+            tooltip: m.unread
+                ? t('标为已读 (U)', 'Mark as read (U)')
+                : t('标为未读 (U)', 'Mark as unread (U)'),
+            onPressed: () => unawaited(_toggleReadRow(state, m)),
+          ),
+          btn(
+            icon: m.starred ? Icons.star_rounded : Icons.star_border_rounded,
+            tooltip: m.starred
+                ? t('取消星标 (S)', 'Remove star (S)')
+                : t('添加星标 (S)', 'Star (S)'),
+            color: m.starred ? const Color(0xFF805638) : null,
+            onPressed: () => unawaited(_toggleStarRow(state, m)),
+          ),
+          if (canArchive)
+            btn(
+              icon: Icons.archive_outlined,
+              tooltip: t('归档 (E)', 'Archive (E)'),
+              onPressed: () {
+                _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
+                _scheduleSwipeArchive(state, m);
+              },
+            ),
+          if (!inTrash)
+            btn(
+              icon: Icons.delete_outline,
+              tooltip: t('移入垃圾箱 (⌫)', 'Move to Trash'),
+              onPressed: () => unawaited(_trashRow(state, m, wide: wide)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _list(AppState state, bool wide) {
+    final filteringStatus =
+        _unreadOnly ||
+        _starredOnly ||
+        _attachmentsOnly ||
+        _triageFilter != null;
+    final messages = _filteredMessages(state);
     final filtering =
         filteringStatus ||
         _filterLabelId != null ||
@@ -1306,172 +2006,212 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                           ? '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}'
                           : '${date.month}/${date.day}';
                       final selected = _selectedIds.contains(m.id);
-                      final rowWidget = Material(
+                      final canArchive = _canArchive(state, m);
+                      final hovered = !_selecting && _hoveredMessageId == m.id;
+                      final rowWidget = MouseRegion(
                         key: _selecting ? ValueKey(m.id) : null,
-                        color: selected || (wide && state.selectedMessageId == m.id)
-                            ? selectedTileBg(context)
-                            : surfaceBg(context),
-                        child: InkWell(
-                          onTap: () => _selecting
-                              ? _toggleSelection(m.id)
-                              : _open(m, wide),
-                          onLongPress: () {
-                            setState(() {
-                              _selecting = true;
-                              _selectedIds.add(m.id);
-                            });
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 22,
-                              vertical: 20,
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
+                        onEnter: (_) {
+                          if (_hoveredMessageId != m.id) {
+                            setState(() => _hoveredMessageId = m.id);
+                          }
+                        },
+                        onExit: (_) {
+                          if (_hoveredMessageId == m.id) {
+                            setState(() => _hoveredMessageId = null);
+                          }
+                        },
+                        child: GestureDetector(
+                          onSecondaryTapUp: (details) => _showRowContextMenu(
+                            context,
+                            state,
+                            m,
+                            details.globalPosition,
+                            wide,
+                          ),
+                          child: Material(
+                            color:
+                                selected ||
+                                    (wide && state.selectedMessageId == m.id)
+                                ? selectedTileBg(context)
+                                : hovered
+                                ? subtleBg(context)
+                                : surfaceBg(context),
+                            child: InkWell(
+                              onTap: () => _selecting
+                                  ? _toggleSelection(m.id)
+                                  : _open(m, wide),
+                              onLongPress: () {
+                                setState(() {
+                                  _selecting = true;
+                                  _selectedIds.add(m.id);
+                                });
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 22,
+                                  vertical: 20,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    if (_selecting) ...[
-                                      SizedBox(
-                                        width: 22,
-                                        height: 22,
-                                        child: Checkbox(
-                                          value: selected,
-                                          visualDensity: VisualDensity.compact,
-                                          onChanged: (_) =>
-                                              _toggleSelection(m.id),
+                                    Row(
+                                      children: [
+                                        if (_selecting) ...[
+                                          SizedBox(
+                                            width: 22,
+                                            height: 22,
+                                            child: Checkbox(
+                                              value: selected,
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onChanged: (_) =>
+                                                  _toggleSelection(m.id),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        if (m.unread) ...[
+                                          Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: const BoxDecoration(
+                                              color: accent,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        Expanded(
+                                          child: Text(
+                                            m.from.name.isEmpty
+                                                ? m.from.email
+                                                : m.from.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: m.unread
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    if (m.unread) ...[
-                                      Container(
-                                        width: 6,
-                                        height: 6,
-                                        decoration: const BoxDecoration(
-                                          color: accent,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    Expanded(
-                                      child: Text(
-                                        m.from.name.isEmpty
-                                            ? m.from.email
-                                            : m.from.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: m.unread
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                        ),
-                                      ),
+                                        if (hovered) ...[
+                                          const SizedBox(width: 6),
+                                          _hoverQuickActions(
+                                            context,
+                                            state,
+                                            m,
+                                            wide,
+                                            canArchive,
+                                          ),
+                                        ] else ...[
+                                          if (m.attachmentNames.isNotEmpty) ...[
+                                            const SizedBox(width: 6),
+                                            Icon(
+                                              Icons.attach_file,
+                                              size: 15,
+                                              color: mutedColor(context),
+                                              semanticLabel: '含附件',
+                                            ),
+                                          ],
+                                          if (m.starred) ...[
+                                            const SizedBox(width: 8),
+                                            const Icon(
+                                              Icons.star_rounded,
+                                              size: 17,
+                                              color: Color(0xFF805638),
+                                              semanticLabel: '已收藏',
+                                            ),
+                                          ],
+                                          const SizedBox(width: 10),
+                                          Text(
+                                            time,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
-                                    if (m.attachmentNames.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      Icon(
-                                        Icons.attach_file,
-                                        size: 15,
-                                        color: mutedColor(context),
-                                        semanticLabel: '含附件',
-                                      ),
-                                    ],
-                                    if (m.starred) ...[
-                                      const SizedBox(width: 8),
-                                      const Icon(
-                                        Icons.star_rounded,
-                                        size: 17,
-                                        color: Color(0xFF805638),
-                                        semanticLabel: '已收藏',
-                                      ),
-                                    ],
-                                    const SizedBox(width: 10),
+                                    const SizedBox(height: 8),
                                     Text(
-                                      time,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: muted,
+                                      m.subject,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        height: 1.5,
+                                        fontWeight: m.unread
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
                                       ),
                                     ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  m.subject,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    height: 1.5,
-                                    fontWeight: m.unread
-                                        ? FontWeight.w700
-                                        : FontWeight.w400,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: chipBg(context),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: Text(
-                                        m.accountName,
-                                        style: const TextStyle(
-                                          color: muted,
-                                          fontSize: 10,
-                                        ),
-                                      ),
-                                    ),
-                                    for (final lid
-                                        in state.labelAssignments[m.id] ??
-                                            const <String>[])
-                                      if (labelsById[lid] case final lbl?)
+                                    const SizedBox(height: 12),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
                                         Container(
                                           padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 2,
+                                            horizontal: 8,
+                                            vertical: 3,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: parseHexColor(
-                                              lbl.color,
-                                            ).withValues(alpha: 0.14),
+                                            color: chipBg(context),
                                             borderRadius: BorderRadius.circular(
-                                              999,
+                                              5,
                                             ),
                                           ),
                                           child: Text(
-                                            lbl.name,
-                                            style: TextStyle(
+                                            m.accountName,
+                                            style: const TextStyle(
+                                              color: muted,
                                               fontSize: 10,
-                                              fontWeight: FontWeight.w600,
-                                              color: parseHexColor(lbl.color),
                                             ),
                                           ),
                                         ),
+                                        for (final lid
+                                            in state.labelAssignments[m.id] ??
+                                                const <String>[])
+                                          if (labelsById[lid] case final lbl?)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 7,
+                                                    vertical: 2,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: parseHexColor(
+                                                  lbl.color,
+                                                ).withValues(alpha: 0.14),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                lbl.name,
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: parseHexColor(
+                                                    lbl.color,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                      ],
+                                    ),
                                   ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
                         ),
                       );
                       if (_selecting) return rowWidget;
-                      final canArchive =
-                          !state.isTrashMessage(m) &&
-                          !state.folder.toLowerCase().contains('archive') &&
-                          state.folder != '归档';
                       final archiveInk = isDarkTheme(context)
                           ? const Color(0xFFF0B97A)
                           : const Color(0xFF805638);
@@ -1625,6 +2365,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+                  if (sidebar)
+                    IconButton(
+                      onPressed: () => unawaited(
+                        showKeyboardShortcutsDialog(context, localeCode: lc),
+                      ),
+                      icon: const Icon(Icons.keyboard_alt_outlined),
+                      tooltip: t('键盘快捷键 (?)', 'Keyboard shortcuts (?)'),
+                    ),
                   if (view.accounts.isNotEmpty)
                     IconButton(
                       onPressed: _markingAllRead
@@ -1713,66 +2461,89 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                     border: Border.all(color: borderLine(context)),
                     borderRadius: BorderRadius.circular(20),
                   ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: wide
-                            ? (constraints.maxWidth >= 1280 ? 396 : 372)
-                            : null,
-                        child: wide
-                            ? Column(
-                                children: [
-                                  _searchBar(state, wrapFilters: true),
-                                  const Divider(),
-                                  Expanded(child: _list(state, true)),
-                                ],
-                              )
-                            : null,
-                      ),
-                      if (!wide)
-                        Expanded(
-                          child: Column(
-                            children: [
-                              _searchBar(state, wrapFilters: sidebar),
-                              const Divider(),
-                              Expanded(child: _list(state, false)),
-                            ],
+                  child: LayoutBuilder(
+                    builder: (context, paneConstraints) {
+                      final maxListWidth = (paneConstraints.maxWidth - 360)
+                          .clamp(300.0, 560.0);
+                      final effectiveListWidth = _listPaneWidth.clamp(
+                        300.0,
+                        maxListWidth,
+                      );
+                      return Row(
+                        children: [
+                          SizedBox(
+                            width: wide ? effectiveListWidth : null,
+                            child: wide
+                                ? Column(
+                                    children: [
+                                      _searchBar(state, wrapFilters: true),
+                                      const Divider(),
+                                      Expanded(child: _list(state, true)),
+                                    ],
+                                  )
+                                : null,
                           ),
-                        ),
-                      if (wide) ...[
-                        const VerticalDivider(width: 1),
-                        Expanded(
-                          child:
-                              view.messageId == null || _detail == null
-                              ? _empty(
-                                  title: t('留一点空间，读一封信', 'Select a message to read'),
-                                  detail: t(
-                                    '从左侧选择邮件，或写下新的消息。',
-                                    'Pick any email from the list, or compose a new one.',
-                                  ),
-                                )
-                              : _detail!,
-                        ),
-                      ],
-                    ],
+                          if (!wide)
+                            Expanded(
+                              child: Column(
+                                children: [
+                                  _searchBar(state, wrapFilters: sidebar),
+                                  const Divider(),
+                                  Expanded(child: _list(state, false)),
+                                ],
+                              ),
+                            ),
+                          if (wide) ...[
+                            SplitPaneHandle(
+                              tooltip: t(
+                                '拖动调整列表宽度（双击恢复默认）',
+                                'Drag to resize list (double-click to reset)',
+                              ),
+                              onDelta: (dx) => setState(() {
+                                _listPaneWidth = (effectiveListWidth + dx)
+                                    .clamp(300.0, maxListWidth);
+                              }),
+                              onDragEnd: () => unawaited(
+                                state.saveDesktopPaneWidths(
+                                  list: _listPaneWidth,
+                                ),
+                              ),
+                              onReset: () {
+                                setState(() => _listPaneWidth = 396);
+                                unawaited(
+                                  state.saveDesktopPaneWidths(list: 396),
+                                );
+                              },
+                            ),
+                            Expanded(
+                              child:
+                                  view.messageId == null || _detail == null
+                                  ? _empty(
+                                      title: t(
+                                        '留一点空间，读一封信',
+                                        'Select a message to read',
+                                      ),
+                                      detail: t(
+                                        '从左侧选择邮件，或按 J / K 键盘切换，按 ? 查看快捷键。',
+                                        'Pick an email, press J / K to navigate, or ? for shortcuts.',
+                                      ),
+                                    )
+                                  : _detail!,
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
           ],
         );
-        return CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () {
-              if (view.accounts.isNotEmpty) unawaited(showCompose(context));
-            },
-            const SingleActivator(LogicalKeyboardKey.keyN, control: true): () {
-              if (view.accounts.isNotEmpty) unawaited(showCompose(context));
-            },
-            const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
-                _searchFocus.requestFocus(),
-            const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-                _searchFocus.requestFocus(),
-          },
+        final effectiveSidebarWidth = _sidebarWidth.clamp(180.0, 340.0);
+        return Focus(
+          focusNode: _shellFocus,
+          autofocus: true,
+          onKeyEvent: (_, event) => _handleShellKeyEvent(event, state, wide),
           child: Scaffold(
             drawer: sidebar
                 ? null
@@ -1784,8 +2555,29 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   if (sidebar) ...[
-                    SizedBox(width: 232, child: _navigation(state)),
-                    const VerticalDivider(width: 1),
+                    SizedBox(
+                      width: effectiveSidebarWidth,
+                      child: _navigation(state),
+                    ),
+                    SplitPaneHandle(
+                      tooltip: t(
+                        '拖动调整侧栏宽度（双击恢复默认）',
+                        'Drag to resize sidebar (double-click to reset)',
+                      ),
+                      onDelta: (dx) => setState(() {
+                        _sidebarWidth = (effectiveSidebarWidth + dx).clamp(
+                          180.0,
+                          340.0,
+                        );
+                      }),
+                      onDragEnd: () => unawaited(
+                        state.saveDesktopPaneWidths(sidebar: _sidebarWidth),
+                      ),
+                      onReset: () {
+                        setState(() => _sidebarWidth = 232);
+                        unawaited(state.saveDesktopPaneWidths(sidebar: 232));
+                      },
+                    ),
                   ],
                   Expanded(child: content),
                 ],

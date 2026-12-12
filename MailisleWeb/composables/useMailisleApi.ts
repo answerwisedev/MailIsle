@@ -391,6 +391,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         method: 'PUT',
         body: { labelIds }
       }),
+    setMessageStarred: (id: string, starred: boolean) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/starred`, {
+        method: 'PATCH',
+        body: { starred }
+      }),
 
     // Labels, Rules & Templates
     listLabels: () => request<MailLabelView[]>('/api/v1/labels'),

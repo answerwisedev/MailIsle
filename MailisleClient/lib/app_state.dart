@@ -1575,6 +1575,26 @@ class AppState extends ChangeNotifier {
     await storage.setPreference('ui_home_mode', homeMode);
   }
 
+  Future<({double? sidebar, double? list})> loadDesktopPaneWidths() async {
+    final values = await Future.wait([
+      storage.preference('ui_sidebar_width'),
+      storage.preference('ui_list_width'),
+    ]);
+    return (
+      sidebar: double.tryParse(values[0] ?? ''),
+      list: double.tryParse(values[1] ?? ''),
+    );
+  }
+
+  Future<void> saveDesktopPaneWidths({double? sidebar, double? list}) async {
+    if (sidebar != null) {
+      await storage.setPreference('ui_sidebar_width', sidebar.round().toString());
+    }
+    if (list != null) {
+      await storage.setPreference('ui_list_width', list.round().toString());
+    }
+  }
+
   static String normalizeSubjectKey(String subject) => subject
       .trim()
       .replaceAll(
@@ -2127,6 +2147,46 @@ class AppState extends ChangeNotifier {
 
   Future<void> markSeen(MailSummary summary, bool seen) =>
       _setMessageSeen(summary, seen);
+
+  Future<void> setStarred(MailSummary summary, bool starred) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final version = _sessionVersion;
+    final currentScope = scope;
+    final previous = summary.starred;
+    void applyFlag(bool flag) {
+      List<MailSummary> transform(List<MailSummary> list) =>
+          List<MailSummary>.unmodifiable(
+            list.map(
+              (item) => item.id == summary.id
+                  ? item.withFlags(starred: flag)
+                  : item,
+            ),
+          );
+      messages = transform(messages);
+      _recentInboxes.updateAll((_, list) => transform(list));
+      notifyListeners();
+    }
+
+    applyFlag(starred);
+    try {
+      await api.request(
+        'PATCH',
+        '/messages/${Uri.encodeComponent(summary.id)}/starred',
+        body: {'starred': starred},
+      );
+      if (version != _sessionVersion) return;
+      try {
+        await storage.cache(
+          currentScope,
+          inboxKey,
+          messages.map((item) => item.toJson()).toList(),
+        );
+      } catch (_) {}
+    } catch (_) {
+      if (version == _sessionVersion) applyFlag(previous);
+      rethrow;
+    }
+  }
 
   Future<void> trashMessage(MailSummary summary) => _mutateMessageRemoval(
     summary,

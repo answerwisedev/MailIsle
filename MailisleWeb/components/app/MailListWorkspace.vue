@@ -15,6 +15,10 @@ const filterAttachments = ref(false)
 const threadMode = ref(false)
 const expandedThreads = ref<Record<string, boolean>>({})
 const quickSearch = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
+const focusedId = ref<string | null>(null)
+const showShortcutsModal = ref(false)
+const contextMenu = ref<{ x: number; y: number; msg: MessageSummary } | null>(null)
 const fullTextMode = ref(false)
 const fullTextSearching = ref(false)
 const fullTextResults = ref<MessageSummary[]>([])
@@ -246,10 +250,163 @@ async function onFolderChange(folderPath: string) {
   await mail.loadMailList(mail.selectedMailAccountId, folderPath)
 }
 
+async function quickToggleSeen(msg: MessageSummary) {
+  try {
+    await mail.setMailSeen(msg.id, msg.unread)
+    mail.showToast(msg.unread ? '已标为已读' : '已标为未读', 'info')
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+  }
+}
+
+async function quickToggleStar(msg: MessageSummary) {
+  try {
+    await mail.setMailStarred(msg.id, !msg.starred)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '星标更新失败', 'error')
+  }
+}
+
+async function quickArchive(msg: MessageSummary) {
+  try {
+    await mail.archiveMail(msg.id)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '归档失败', 'error')
+  }
+}
+
+async function quickTrash(msg: MessageSummary) {
+  try {
+    await mail.trashMail(msg.id)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '移入垃圾箱失败', 'error')
+  }
+}
+
+async function quickSpam(msg: MessageSummary) {
+  try {
+    await mail.spamMail(msg.id)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
+  }
+}
+
+function openRowContextMenu(e: MouseEvent, msg: MessageSummary) {
+  e.preventDefault()
+  focusedId.value = msg.id
+  const menuW = 190
+  const menuH = 260
+  const x = Math.min(e.clientX, window.innerWidth - menuW - 8)
+  const y = Math.min(e.clientY, window.innerHeight - menuH - 8)
+  contextMenu.value = { x: Math.max(8, x), y: Math.max(8, y), msg }
+}
+
+function closeContextMenu() {
+  contextMenu.value = null
+}
+
+function runContextAction(action: 'open' | 'seen' | 'star' | 'archive' | 'spam' | 'trash') {
+  const target = contextMenu.value?.msg
+  contextMenu.value = null
+  if (!target) return
+  if (action === 'open') emit('openMessage', target)
+  else if (action === 'seen') quickToggleSeen(target)
+  else if (action === 'star') quickToggleStar(target)
+  else if (action === 'archive') quickArchive(target)
+  else if (action === 'spam') quickSpam(target)
+  else if (action === 'trash') quickTrash(target)
+}
+
+function isEditableTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    if (contextMenu.value) {
+      contextMenu.value = null
+      return
+    }
+    if (showShortcutsModal.value) {
+      showShortcutsModal.value = false
+      return
+    }
+    if (selectedIds.value.length > 0) {
+      selectedIds.value = []
+      return
+    }
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    searchInputRef.value?.focus()
+    return
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return
+
+  if (e.key === '?') {
+    e.preventDefault()
+    showShortcutsModal.value = !showShortcutsModal.value
+    return
+  }
+  if (e.key === '/') {
+    e.preventDefault()
+    searchInputRef.value?.focus()
+    return
+  }
+  if (e.shiftKey && e.key.toLowerCase() === 'r') {
+    e.preventDefault()
+    mail.loadMailList()
+    return
+  }
+  const list = filteredMessages.value
+  if (list.length === 0) return
+
+  if (e.key === 'ArrowDown' || e.key === 'j') {
+    e.preventDefault()
+    const idx = list.findIndex(m => m.id === focusedId.value)
+    focusedId.value = list[idx < 0 ? 0 : Math.min(idx + 1, list.length - 1)].id
+    return
+  }
+  if (e.key === 'ArrowUp' || e.key === 'k') {
+    e.preventDefault()
+    const idx = list.findIndex(m => m.id === focusedId.value)
+    focusedId.value = list[idx <= 0 ? 0 : idx - 1].id
+    return
+  }
+  const active = list.find(m => m.id === focusedId.value)
+  if (!active) return
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    emit('openMessage', active)
+  } else if (e.key === 'e') {
+    e.preventDefault()
+    quickArchive(active)
+  } else if (e.key === 's') {
+    e.preventDefault()
+    quickToggleStar(active)
+  } else if (e.key === 'u') {
+    e.preventDefault()
+    quickToggleSeen(active)
+  } else if (e.key === 'Backspace' || e.key === 'Delete') {
+    e.preventDefault()
+    quickTrash(active)
+  }
+}
+
 onMounted(() => {
   if (mail.mailMessages.length === 0 && mail.accounts.length > 0) {
     mail.loadMailList(null, 'INBOX')
   }
+  window.addEventListener('keydown', onWindowKeydown)
+  window.addEventListener('click', closeContextMenu)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
+  window.removeEventListener('click', closeContextMenu)
 })
 </script>
 
@@ -345,9 +502,10 @@ onMounted(() => {
       </button>
 
       <input
+        ref="searchInputRef"
         v-model="quickSearch"
         type="search"
-        placeholder="筛选或回车全文搜索（支持 from: / has:attachment / is:unread）"
+        placeholder="筛选或回车全文搜索（按 / 聚焦，支持 from: / has:attachment / is:unread）"
         class="min-w-[12rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
         @keyup.enter="runLocalFullTextSearch"
       >
@@ -378,6 +536,15 @@ onMounted(() => {
         @click="handleMarkAllRead"
       >
         {{ markingAllRead ? '处理中…' : unreadInCurrentView.length > 0 ? `全部已读 (${unreadInCurrentView.length})` : '全部已读' }}
+      </button>
+
+      <button
+        type="button"
+        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+        title="查看键盘快捷键 (?)"
+        @click="showShortcutsModal = true"
+      >
+        ⌨ 快捷键
       </button>
 
       <button
@@ -551,8 +718,12 @@ onMounted(() => {
       <div
         v-for="msg in (threadMode ? [] : filteredMessages)"
         :key="msg.id"
-        class="flex items-start gap-2.5 px-4 py-3 transition hover:bg-[#f6f8f2]"
-        :class="selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : ''"
+        class="group flex items-start gap-2.5 px-4 py-3 transition hover:bg-[#f6f8f2]"
+        :class="[
+          selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : '',
+          focusedId === msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : ''
+        ]"
+        @contextmenu="openRowContextMenu($event, msg)"
       >
         <input
           type="checkbox"
@@ -563,7 +734,7 @@ onMounted(() => {
         <button
           type="button"
           class="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
-          @click="emit('openMessage', msg)"
+          @click="focusedId = msg.id; emit('openMessage', msg)"
         >
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
@@ -587,10 +758,106 @@ onMounted(() => {
               {{ formatAddress(msg.from) }} · {{ msg.accountName }}
             </div>
           </div>
-          <div class="shrink-0 text-xs text-[#52635c]">
+          <div class="shrink-0 text-xs text-[#52635c] group-hover:hidden">
             {{ formatMailTime(msg.receivedAt) }}
           </div>
         </button>
+        <!-- Hover Quick Actions -->
+        <div class="hidden shrink-0 items-center gap-1 rounded-lg border border-[#d4ded5] bg-white px-1 py-0.5 shadow-sm group-hover:flex">
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[#145a46] hover:bg-[#e8f3ea]"
+            :title="msg.unread ? '标为已读 (U)' : '标为未读 (U)'"
+            @click.stop="quickToggleSeen(msg)"
+          >
+            {{ msg.unread ? '已读' : '未读' }}
+          </button>
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[#805638] hover:bg-[#fdf5e8]"
+            :title="msg.starred ? '取消星标 (S)' : '添加星标 (S)'"
+            @click.stop="quickToggleStar(msg)"
+          >
+            {{ msg.starred ? '★' : '☆' }}
+          </button>
+          <button
+            v-if="!msg.inTrash"
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[#142e2a] hover:bg-[#e9f1e9]"
+            title="归档 (E)"
+            @click.stop="quickArchive(msg)"
+          >
+            归档
+          </button>
+          <button
+            v-if="!msg.inTrash"
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[#8a3a26] hover:bg-[#fdf5f2]"
+            title="移入垃圾箱 (Delete)"
+            @click.stop="quickTrash(msg)"
+          >
+            删除
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right-Click Context Menu -->
+    <div
+      v-if="contextMenu"
+      class="fixed z-50 w-44 rounded-xl border border-[#d4ded5] bg-white py-1 text-xs text-[#142e2a] shadow-xl"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      @click.stop
+    >
+      <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('open')">
+        <span>打开邮件</span><span class="text-[10px] text-[#52635c]">Enter</span>
+      </button>
+      <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('seen')">
+        <span>{{ contextMenu.msg.unread ? '标为已读' : '标为未读' }}</span><span class="text-[10px] text-[#52635c]">U</span>
+      </button>
+      <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('star')">
+        <span>{{ contextMenu.msg.starred ? '取消星标' : '添加星标' }}</span><span class="text-[10px] text-[#52635c]">S</span>
+      </button>
+      <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('archive')">
+        <span>归档</span><span class="text-[10px] text-[#52635c]">E</span>
+      </button>
+      <div class="my-1 border-t border-[#e6ede7]" />
+      <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#fdf5f2] text-[#8a3a26]" @click="runContextAction('spam')">
+        <span>标记为垃圾邮件</span>
+      </button>
+      <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#fdf5f2] text-[#8a3a26]" @click="runContextAction('trash')">
+        <span>移入垃圾箱</span><span class="text-[10px]">⌫</span>
+      </button>
+    </div>
+
+    <!-- Shortcuts Cheat Sheet Modal -->
+    <div
+      v-if="showShortcutsModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      @click.self="showShortcutsModal = false"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-[#d4ded5] bg-white p-5 shadow-2xl">
+        <div class="mb-3 flex items-center justify-between">
+          <h3 class="text-base font-bold text-[#142e2a]">键盘快捷键</h3>
+          <button
+            type="button"
+            class="rounded-lg border border-[#c3d3c6] px-2.5 py-1 text-xs text-[#52635c] hover:bg-[#e9f1e9]"
+            @click="showShortcutsModal = false"
+          >
+            关闭
+          </button>
+        </div>
+        <div class="space-y-2 text-xs text-[#142e2a]">
+          <div class="flex items-center justify-between py-1"><span>下一封 / 上一封邮件</span><span class="font-mono font-semibold text-[#145a46]">↓ / ↑ 或 J / K</span></div>
+          <div class="flex items-center justify-between py-1"><span>打开选中邮件</span><span class="font-mono font-semibold text-[#145a46]">Enter</span></div>
+          <div class="flex items-center justify-between py-1"><span>归档选中邮件</span><span class="font-mono font-semibold text-[#145a46]">E</span></div>
+          <div class="flex items-center justify-between py-1"><span>添加 / 取消星标</span><span class="font-mono font-semibold text-[#145a46]">S</span></div>
+          <div class="flex items-center justify-between py-1"><span>标记已读 / 未读</span><span class="font-mono font-semibold text-[#145a46]">U</span></div>
+          <div class="flex items-center justify-between py-1"><span>移入垃圾箱</span><span class="font-mono font-semibold text-[#145a46]">Backspace / Delete</span></div>
+          <div class="flex items-center justify-between py-1"><span>聚焦搜索框</span><span class="font-mono font-semibold text-[#145a46]">/ 或 ⌘K</span></div>
+          <div class="flex items-center justify-between py-1"><span>刷新列表</span><span class="font-mono font-semibold text-[#145a46]">Shift + R</span></div>
+          <div class="flex items-center justify-between py-1"><span>打开 / 关闭此面板</span><span class="font-mono font-semibold text-[#145a46]">?</span></div>
+        </div>
       </div>
     </div>
   </div>
