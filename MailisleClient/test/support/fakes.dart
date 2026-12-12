@@ -253,6 +253,18 @@ AppState testState({
       if (path.startsWith('/api/v1/messages/') && onInboxMessage != null) {
         return onInboxMessage(request);
       }
+      if (path.endsWith('/translate')) {
+        if (onMailAction != null) return onMailAction(request);
+        final body = jsonDecode(request.body) as Json;
+        return jsonResponse({
+          'translatedSubject': body['subject'] ?? '',
+          'translatedText': body['text'] ?? '',
+          'detectedSourceLang': 'en',
+          'targetLang': body['targetLang'] ?? 'zh-CN',
+          'provider': 'google',
+          'truncated': false,
+        });
+      }
       if (path.endsWith('/contacts')) {
         if (onMailAction != null) return onMailAction(request);
         return jsonResponse([

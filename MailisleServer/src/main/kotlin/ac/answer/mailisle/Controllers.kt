@@ -59,7 +59,7 @@ internal class ResponseCache<T : Any>(private val mapper: ObjectMapper, private 
 @RestController
 @RequestMapping("/api/v1")
 class SystemController(private val auth: AuthService, private val oauth: OAuthProviders, private val discovery: MailboxDiscovery,
-    private val gateways: GatewayRegistry, private val mobilePush: MobilePush? = null) {
+    private val gateways: GatewayRegistry, private val mobilePush: MobilePush? = null, private val translator: MailTranslateService? = null) {
     @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.0"))
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
@@ -99,6 +99,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "folderManagement" to true,
         "localSearch" to true,
         "pushNotifications" to true,
+        "translation" to (translator?.isEnabled() ?: false),
         "nativePushPlatforms" to (mobilePush?.platforms?.sorted() ?: emptyList<String>()),
         "maxAttachmentBytes" to 10 * 1024 * 1024,
         "maxSendAttachmentBytes" to MAX_SEND_ATTACHMENT_BYTES,

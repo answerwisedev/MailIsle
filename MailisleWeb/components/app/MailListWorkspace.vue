@@ -47,7 +47,38 @@ async function onLabelFilterChange(id: string) {
   }
 }
 const batchBusy = ref(false)
+const markingAllRead = ref(false)
 const showBatchMoveMenu = ref(false)
+
+const unreadInCurrentView = computed(() => filteredMessages.value.filter(m => m.unread))
+
+async function handleMarkAllRead() {
+  if (markingAllRead.value) return
+  const targets = unreadInCurrentView.value
+  const isInbox = (mail.selectedFolder || 'INBOX').toUpperCase() === 'INBOX'
+  if (targets.length === 0 && !isInbox) {
+    mail.showToast('当前列表没有未读邮件', 'info')
+    return
+  }
+  if (targets.length > 3 && !window.confirm(`确认将当前列表中的 ${targets.length} 封未读邮件全部标为已读？`)) {
+    return
+  }
+  markingAllRead.value = true
+  try {
+    const ids = targets.map(m => m.id)
+    for (let i = 0; i < ids.length; i += 50) {
+      await mail.batchMail(ids.slice(i, i + 50), 'MARK_READ')
+    }
+    if (isInbox) {
+      await mail.markAllRead(mail.selectedMailAccountId).catch(() => {})
+    }
+    mail.showToast('已全部标为已读', 'success')
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '全部标为已读失败', 'error')
+  } finally {
+    markingAllRead.value = false
+  }
+}
 
 const currentFolders = computed(() => {
   if (!mail.selectedMailAccountId) return []
@@ -337,6 +368,16 @@ onMounted(() => {
         @click="fullTextMode = false; fullTextResults = []"
       >
         返回列表
+      </button>
+
+      <button
+        type="button"
+        class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e9f1e9] disabled:opacity-50"
+        :disabled="markingAllRead || mail.loadingMail"
+        title="将当前视图未读邮件一键标为已读"
+        @click="handleMarkAllRead"
+      >
+        {{ markingAllRead ? '处理中…' : unreadInCurrentView.length > 0 ? `全部已读 (${unreadInCurrentView.length})` : '全部已读' }}
       </button>
 
       <button

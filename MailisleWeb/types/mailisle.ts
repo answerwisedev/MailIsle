@@ -48,6 +48,7 @@ export interface SystemCapabilities {
   templates?: boolean
   folderManagement?: boolean
   localSearch?: boolean
+  translation?: boolean
   pushNotifications: boolean
   maxAttachmentBytes: number
   maxSendAttachmentBytes: number
@@ -531,4 +532,13 @@ export interface DraftView {
   content: DraftContent
   files: DraftFile[]
   fileRevalidation?: boolean
+}
+
+export interface TranslateResult {
+  translatedSubject: string
+  translatedText: string
+  detectedSourceLang: string
+  targetLang: string
+  provider: string
+  truncated?: boolean
 }

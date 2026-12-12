@@ -2766,6 +2766,63 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  Future<({int marked, bool hasFailures})> markInboxAllRead(
+    List<MailSummary> unreadTargets,
+  ) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    var marked = 0;
+    var hasFailures = false;
+    if (unreadTargets.isNotEmpty) {
+      // Optimistically clear unread flags on the visible inbox right away.
+      final targetIds = unreadTargets.map((m) => m.id).toSet();
+      messages = List<MailSummary>.unmodifiable(
+        messages.map(
+          (item) => targetIds.contains(item.id) ? item.withUnread(false) : item,
+        ),
+      );
+      notifyListeners();
+      // Batch in chunks of 80 so large inboxes stay well within server limits.
+      for (var i = 0; i < unreadTargets.length; i += 80) {
+        final end = (i + 80).clamp(0, unreadTargets.length);
+        final chunk = unreadTargets.sublist(i, end);
+        final batch = await batchMailAction(chunk, 'MARK_READ');
+        marked += batch.succeeded.length;
+        if (batch.failed.isNotEmpty) hasFailures = true;
+      }
+    }
+    if (folder == 'INBOX') {
+      try {
+        final convRes = await markAllRead(selectedAccountId);
+        if (convRes.marked > marked) marked = convRes.marked;
+        if (convRes.hasFailures) hasFailures = true;
+      } catch (_) {
+        // Ignore if conversation cache is empty or unsupported on older server.
+      }
+    }
+    return (marked: marked, hasFailures: hasFailures);
+  }
+
+  Future<MailTranslation> translateMail({
+    required String subject,
+    required String text,
+    required String targetLang,
+    String sourceLang = 'auto',
+  }) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final data = await api.request(
+      'POST',
+      '/translate',
+      body: {
+        'subject': subject,
+        'text': text,
+        'targetLang': targetLang,
+        'sourceLang': sourceLang,
+      },
+      timeout: const Duration(seconds: 30),
+    );
+    return MailTranslation.fromJson(data as Json);
+  }
+
   Future<void> _refreshReadCounts(
     ApiClient client,
     int version,

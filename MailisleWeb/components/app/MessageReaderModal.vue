@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
-import type { AttachmentView, ContactHistoryItem, ContactHistoryResponse, FolderView, MailAddress, MessageDetail } from '~/types/mailisle'
+import type { AttachmentView, ContactHistoryItem, ContactHistoryResponse, FolderView, MailAddress, MessageDetail, TranslateResult } from '~/types/mailisle'
 import {
   extractVerificationCode,
   formatAddress,
@@ -53,6 +53,72 @@ const unsubscribing = ref(false)
 const rsvpSending = ref(false)
 const rawSourceText = ref<string | null>(null)
 const loadingRaw = ref(false)
+
+// Translation state
+const translateLanguages = [
+  { code: 'zh-CN', label: '简体中文' },
+  { code: 'zh-TW', label: '繁體中文' },
+  { code: 'en', label: 'English' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+  { code: 'es', label: 'Español' }
+] as const
+const translating = ref(false)
+const translationResult = ref<TranslateResult | null>(null)
+const translateError = ref<string | null>(null)
+const translateTargetLang = ref<string>('zh-CN')
+
+function extractPlainForTranslate(detail: MessageDetail): string {
+  const plain = (detail.bodyText || '').trim()
+  if (plain) return plain
+  const html = detail.bodyHtml || ''
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function pickSmartTargetLang(detail: MessageDetail): string {
+  const sample = `${detail.summary.subject || ''}\n${extractPlainForTranslate(detail)}`
+  const cjkCount = (sample.match(/[\u4e00-\u9fff]/g) || []).length
+  const latinCount = (sample.match(/[A-Za-z]/g) || []).length
+  return cjkCount >= 6 && cjkCount * 3 >= latinCount ? 'en' : 'zh-CN'
+}
+
+async function handleTranslate(targetLang?: string) {
+  if (!props.detail || translating.value) return
+  const chosen = targetLang || pickSmartTargetLang(props.detail)
+  translateTargetLang.value = chosen
+  translating.value = true
+  translateError.value = null
+  try {
+    translationResult.value = await auth.api.translateMail({
+      subject: props.detail.summary.subject || '',
+      text: extractPlainForTranslate(props.detail),
+      targetLang: chosen
+    })
+  } catch (err) {
+    translateError.value = err instanceof Error ? err.message : '翻译失败，请稍后重试'
+  } finally {
+    translating.value = false
+  }
+}
+
+function toggleTranslate() {
+  if (translationResult.value || translateError.value) {
+    translationResult.value = null
+    translateError.value = null
+    return
+  }
+  handleTranslate()
+}
 
 // Contact history sidebar + quick reply
 const showHistorySidebar = ref(false)
@@ -426,7 +492,12 @@ async function loadCidImages(detail: MessageDetail) {
 
 watch(
   () => props.detail,
-  (next) => {
+  (next, prev) => {
+    if (next?.summary.id !== prev?.summary.id) {
+      translationResult.value = null
+      translateError.value = null
+      translating.value = false
+    }
     if (next) loadCidImages(next)
     else revokeBlobUrls()
   },
@@ -623,6 +694,15 @@ async function handlePreview(att: AttachmentView) {
           @click="emit('toggleStar', detail)"
         >
           {{ detail.summary.starred ? '★ 已收藏' : '☆ 收藏' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border px-2.5 py-1.5 font-semibold"
+          :class="translationResult ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+          :disabled="translating"
+          @click="toggleTranslate"
+        >
+          {{ translating ? '翻译中…' : translationResult ? '收起译文' : '翻译' }}
         </button>
         <button
           v-if="detail.bodyHtml"
@@ -856,6 +936,67 @@ async function handlePreview(att: AttachmentView) {
 
       <!-- Body -->
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <!-- Translation Card -->
+        <div
+          v-if="detail && (translating || translationResult || translateError)"
+          class="mb-4 rounded-xl border border-[#bcd8c5] bg-[#eef8f1] p-4 text-sm text-[#142e2a]"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-bold text-[#145a46]">邮件翻译</span>
+              <span
+                v-if="translationResult?.detectedSourceLang"
+                class="text-[11px] text-[#52635c]"
+              >
+                {{ translationResult.detectedSourceLang }} → {{ translationResult.targetLang }}
+              </span>
+            </div>
+            <div class="flex items-center gap-2">
+              <select
+                :value="translateTargetLang"
+                :disabled="translating"
+                class="rounded-md border border-[#b9cabd] bg-white px-2 py-1 text-xs text-[#142e2a]"
+                @change="handleTranslate(($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="lang in translateLanguages" :key="lang.code" :value="lang.code">
+                  {{ lang.label }}
+                </option>
+              </select>
+              <button
+                type="button"
+                class="rounded-md border border-[#c3d3c6] bg-white px-2 py-1 text-xs text-[#52635c] hover:bg-[#e9f1e9]"
+                @click="translationResult = null; translateError = null; translating = false"
+              >
+                收起
+              </button>
+            </div>
+          </div>
+          <div v-if="translating" class="mt-2 text-xs text-[#52635c]">
+            正在翻译邮件内容…
+          </div>
+          <div v-else-if="translateError" class="mt-2 flex items-center justify-between gap-2 text-xs text-[#8a3a26]">
+            <span>{{ translateError }}</span>
+            <button
+              type="button"
+              class="rounded-md border border-[#d6907e] bg-white px-2.5 py-1 font-semibold hover:bg-[#fdf5f2]"
+              @click="handleTranslate(translateTargetLang)"
+            >
+              重试
+            </button>
+          </div>
+          <div v-else-if="translationResult" class="mt-3 space-y-2">
+            <div v-if="translationResult.translatedSubject" class="text-sm font-bold text-[#142e2a]">
+              {{ translationResult.translatedSubject }}
+            </div>
+            <div v-if="translationResult.translatedText" class="whitespace-pre-wrap text-sm leading-relaxed text-[#1f3b36]">
+              {{ translationResult.translatedText }}
+            </div>
+            <div v-if="translationResult.truncated" class="text-[11px] text-[#52635c]">
+              正文较长，已翻译前 16,000 个字符。
+            </div>
+          </div>
+        </div>
+
         <div v-if="loading" class="py-12 text-center text-sm text-[#52635c]">
           正在从后端读取邮件正文…
         </div>

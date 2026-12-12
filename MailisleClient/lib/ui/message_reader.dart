@@ -41,13 +41,28 @@ class _MessageReaderState extends State<MessageReader> {
   bool _showHistoryPane = false;
   bool _threadExpanded = false;
   bool _quickSending = false;
+  bool _translating = false;
   String? _historyEmailOverride;
   String? _downloading;
+  String? _translateError;
+  String _translateTargetLang = 'zh-CN';
+  MailTranslation? _translation;
   MailDetail? _displayedMail;
   Future<MailDetail>? _overrideFuture;
   final List<MailDetail> _historyBackStack = [];
   final _quickReply = TextEditingController();
   final _downloadLifetime = Completer<void>();
+
+  static const _translateLanguages = <({String code, String label})>[
+    (code: 'zh-CN', label: '简体中文'),
+    (code: 'zh-TW', label: '繁體中文'),
+    (code: 'en', label: 'English'),
+    (code: 'ja', label: '日本語'),
+    (code: 'ko', label: '한국어'),
+    (code: 'fr', label: 'Français'),
+    (code: 'de', label: 'Deutsch'),
+    (code: 'es', label: 'Español'),
+  ];
 
   @override
   void didUpdateWidget(MessageReader oldWidget) {
@@ -57,6 +72,9 @@ class _MessageReaderState extends State<MessageReader> {
       _historyBackStack.clear();
       _historyEmailOverride = null;
       _threadExpanded = false;
+      _translation = null;
+      _translateError = null;
+      _translating = false;
       _quickReply.clear();
     }
   }
@@ -87,6 +105,9 @@ class _MessageReaderState extends State<MessageReader> {
       _historyBackStack.add(current);
       _overrideFuture = state.openHistoryEntry(conversationId, item);
       _threadExpanded = false;
+      _translation = null;
+      _translateError = null;
+      _translating = false;
     });
   }
 
@@ -97,6 +118,9 @@ class _MessageReaderState extends State<MessageReader> {
       _historyBackStack.add(current);
       _overrideFuture = state.openMessage(summary);
       _threadExpanded = false;
+      _translation = null;
+      _translateError = null;
+      _translating = false;
     });
   }
 
@@ -109,7 +133,211 @@ class _MessageReaderState extends State<MessageReader> {
           : Future.value(previous);
       _displayedMail = previous;
       _threadExpanded = false;
+      _translation = null;
+      _translateError = null;
+      _translating = false;
     });
+  }
+
+  String _pickSmartTargetLang(MailDetail mail, String uiLocale) {
+    final sample = '${mail.summary.subject}\n${mailBodyDocument(mail).text}';
+    final cjkCount = RegExp(r'[\u4e00-\u9fff]').allMatches(sample).length;
+    final latinCount = RegExp(r'[A-Za-z]').allMatches(sample).length;
+    final looksChinese = cjkCount >= 6 && cjkCount * 3 >= latinCount;
+    if (looksChinese) return 'en';
+    return uiLocale == 'en' ? 'en' : 'zh-CN';
+  }
+
+  Future<void> _translateCurrent(MailDetail mail, {String? targetLang}) async {
+    final state = _maybeState(context);
+    if (state == null || _translating) return;
+    final chosen = targetLang ?? _pickSmartTargetLang(mail, state.localeCode);
+    final bodyText = mailBodyDocument(mail).text.trim().isNotEmpty
+        ? mailBodyDocument(mail).text.trim()
+        : mail.bodyText.trim();
+    setState(() {
+      _translateTargetLang = chosen;
+      _translating = true;
+      _translateError = null;
+    });
+    try {
+      final result = await state.translateMail(
+        subject: mail.summary.subject,
+        text: bodyText,
+        targetLang: chosen,
+      );
+      if (!mounted) return;
+      setState(() {
+        _translation = result;
+        _translating = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _translateError = e.toString();
+        _translating = false;
+      });
+    }
+  }
+
+  Widget _buildTranslationCard(
+    BuildContext context,
+    MailDetail mail,
+    String localeCode,
+  ) {
+    final result = _translation;
+    final accent = accentColor(context);
+    final selectedCode = _translateLanguages.any((l) => l.code == _translateTargetLang)
+        ? _translateTargetLang
+        : _translateLanguages.first.code;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 14),
+      decoration: BoxDecoration(
+        color: softAccentBg(context),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.translate_rounded, size: 17, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      trCode(localeCode, '邮件翻译', 'Translation'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: accent,
+                      ),
+                    ),
+                    if (result != null && result.detectedSourceLang.isNotEmpty)
+                      Text(
+                        '${result.detectedSourceLang} → ${result.targetLang}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: mutedColor(context),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: selectedCode,
+                  isDense: true,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: inkColor(context),
+                  ),
+                  items: [
+                    for (final lang in _translateLanguages)
+                      DropdownMenuItem<String>(
+                        value: lang.code,
+                        child: Text(lang.label),
+                      ),
+                  ],
+                  onChanged: _translating
+                      ? null
+                      : (next) {
+                          if (next == null || next == _translateTargetLang) {
+                            return;
+                          }
+                          unawaited(_translateCurrent(mail, targetLang: next));
+                        },
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: trCode(localeCode, '收起译文', 'Hide translation'),
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () => setState(() {
+                  _translation = null;
+                  _translateError = null;
+                  _translating = false;
+                }),
+              ),
+            ],
+          ),
+          if (_translating) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const SizedBox.square(
+                  dimension: 15,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  trCode(localeCode, '正在翻译邮件内容…', 'Translating email…'),
+                  style: TextStyle(fontSize: 13, color: mutedColor(context)),
+                ),
+              ],
+            ),
+          ] else if (_translateError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _translateError!,
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: () => unawaited(
+                _translateCurrent(mail, targetLang: _translateTargetLang),
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: Text(trCode(localeCode, '重试翻译', 'Retry')),
+            ),
+          ] else if (result != null) ...[
+            if (result.translatedSubject.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              SelectableText(
+                result.translatedSubject.trim(),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: inkColor(context),
+                ),
+              ),
+            ],
+            if (result.translatedText.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SelectableText(
+                result.translatedText.trim(),
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.68,
+                  color: inkColor(context),
+                ),
+              ),
+            ],
+            if (result.truncated) ...[
+              const SizedBox(height: 8),
+              Text(
+                trCode(
+                  localeCode,
+                  '正文较长，已翻译前 16,000 个字符。',
+                  'Long message: translated the first 16,000 characters.',
+                ),
+                style: TextStyle(fontSize: 11, color: mutedColor(context)),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _sendQuickReply(MailDetail mail) async {
@@ -695,6 +923,43 @@ class _MessageReaderState extends State<MessageReader> {
                           size: 20,
                         ),
                       ),
+                      if (state != null && state.authenticated)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _translating
+                              ? null
+                              : () {
+                                  if (_translation != null) {
+                                    setState(() {
+                                      _translation = null;
+                                      _translateError = null;
+                                    });
+                                  } else {
+                                    unawaited(_translateCurrent(mail));
+                                  }
+                                },
+                          tooltip: trCode(
+                            state.localeCode,
+                            _translation != null ? '收起译文' : '翻译邮件',
+                            _translation != null
+                                ? 'Hide translation'
+                                : 'Translate email',
+                          ),
+                          icon: _translating
+                              ? const SizedBox.square(
+                                  dimension: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.translate_rounded,
+                                  size: 20,
+                                  color: _translation != null
+                                      ? accentColor(context)
+                                      : null,
+                                ),
+                        ),
                       if (state != null && state.authenticated)
                         IconButton(
                           visualDensity: VisualDensity.compact,
@@ -1415,6 +1680,16 @@ class _MessageReaderState extends State<MessageReader> {
                                   ],
                                   const SizedBox(height: 22),
                                   const Divider(),
+                                  if (_translating ||
+                                      _translation != null ||
+                                      _translateError != null) ...[
+                                    const SizedBox(height: 16),
+                                    _buildTranslationCard(
+                                      context,
+                                      mail,
+                                      state?.localeCode ?? 'zh',
+                                    ),
+                                  ],
                                   const SizedBox(height: 24),
                                   if (plain == null)
                                     MailHtmlBody(

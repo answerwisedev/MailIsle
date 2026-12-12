@@ -41,6 +41,7 @@ import type {
   SendResult,
   SystemCapabilities,
   SystemStatus,
+  TranslateResult,
   UnsubscribeResult
 } from '../types/mailisle'
 
@@ -556,7 +557,20 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     downloadDraftFileBlob: (id: string, fileId: string, revision: string) =>
       fetchBlob(
         `/api/v1/drafts/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}?revision=${encodeURIComponent(revision)}`
-      )
+      ),
+
+    // Translation
+    translateMail: (input: { subject: string; text: string; targetLang: string; sourceLang?: string }) =>
+      request<TranslateResult>('/api/v1/translate', {
+        method: 'POST',
+        body: {
+          subject: input.subject,
+          text: input.text,
+          targetLang: input.targetLang,
+          sourceLang: input.sourceLang || 'auto'
+        },
+        timeoutMs: 30_000
+      })
   }
 }
 

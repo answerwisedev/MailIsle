@@ -767,3 +767,32 @@ class ContactHistoryResponse {
         .toList(),
   );
 }
+
+class MailTranslation {
+  const MailTranslation({
+    required this.translatedSubject,
+    required this.translatedText,
+    required this.detectedSourceLang,
+    required this.targetLang,
+    required this.provider,
+    this.cached = false,
+    this.truncated = false,
+  });
+  final String translatedSubject;
+  final String translatedText;
+  final String detectedSourceLang;
+  final String targetLang;
+  final String provider;
+  final bool cached;
+  final bool truncated;
+
+  factory MailTranslation.fromJson(Json j) => MailTranslation(
+    translatedSubject: j['translatedSubject'] as String? ?? '',
+    translatedText: j['translatedText'] as String? ?? '',
+    detectedSourceLang: j['detectedSourceLang'] as String? ?? 'auto',
+    targetLang: j['targetLang'] as String? ?? 'zh-CN',
+    provider: j['provider'] as String? ?? 'google',
+    cached: j['cached'] == true,
+    truncated: j['truncated'] == true,
+  );
+}
