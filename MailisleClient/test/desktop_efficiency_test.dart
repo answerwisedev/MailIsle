@@ -157,4 +157,65 @@ void main() {
       expect(find.text('归档当前邮件（可撤销）'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'MailShell displays snippet preview, sidebar unread badges, compact toggle, and reader font scale',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final state = testState(
+        withAccount: true,
+        onInboxList: (_) async => jsonResponse({
+          'messages': [
+            {
+              ...messageJson,
+              'unread': true,
+              'snippet': '这是来自服务端的两行邮件摘要预览，用于快速浏览内容。',
+            },
+          ],
+          'failures': [],
+        }),
+        onInboxMessage: (_) async => jsonResponse(incomingDetailJson),
+      );
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Snippet preview is shown in list row
+      expect(
+        find.text('这是来自服务端的两行邮件摘要预览，用于快速浏览内容。'),
+        findsOneWidget,
+      );
+
+      // 2. Sidebar unread badge shows '1' for Unified Inbox and account
+      expect(find.text('1'), findsAtLeastNWidgets(2));
+
+      // 3. Toggle compact list density and verify state persists
+      expect(state.compactList, isFalse);
+      await tester.tap(find.byTooltip('切换为紧凑视图'));
+      await tester.pumpAndSettle();
+      expect(state.compactList, isTrue);
+      expect(find.byTooltip('切换为舒适视图'), findsOneWidget);
+
+      // 4. Open email and adjust reader font scale to Large (115%)
+      await tester.tap(find.text('跨平台邮件测试'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('调整阅读字号'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('大 (115%)'));
+      await tester.pumpAndSettle();
+      expect(state.readerFontScale, closeTo(1.15, 0.001));
+    },
+  );
 }

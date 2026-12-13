@@ -165,6 +165,7 @@ export interface MessageSummary {
   starred?: boolean
   inTrash?: boolean
   attachmentNames?: string[] | null
+  snippet?: string | null
 }
 
 export interface AttachmentView {

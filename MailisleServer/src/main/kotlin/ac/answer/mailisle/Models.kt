@@ -71,6 +71,8 @@ data class MessageSummary(
     val clientRequestId: String? = null,
     val starred: Boolean = false, val inTrash: Boolean = false,
     val attachmentNames: List<String>? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val snippet: String? = null,
 )
 data class AttachmentView(val part: String, val name: String, val contentType: String, val size: Int, val contentId: String? = null,
     val inline: Boolean = false, val downloadMessageId: String? = null)

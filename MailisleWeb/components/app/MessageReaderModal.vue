@@ -53,6 +53,22 @@ const unsubscribing = ref(false)
 const rsvpSending = ref(false)
 const rawSourceText = ref<string | null>(null)
 const loadingRaw = ref(false)
+const readerFontScale = ref(1)
+
+function adjustFontScale(delta: number) {
+  const next = Math.min(1.3, Math.max(0.9, Math.round((readerFontScale.value + delta) * 100) / 100))
+  readerFontScale.value = next
+  try {
+    localStorage.setItem('mailisle_reader_font_scale', String(next))
+  } catch {}
+}
+
+onMounted(() => {
+  try {
+    const saved = Number(localStorage.getItem('mailisle_reader_font_scale'))
+    if (Number.isFinite(saved) && saved >= 0.9 && saved <= 1.3) readerFontScale.value = saved
+  } catch {}
+})
 
 // Translation state
 const translateLanguages = [
@@ -737,6 +753,27 @@ async function handlePreview(att: AttachmentView) {
         >
           {{ preferPlainText ? 'HTML' : '纯文本' }}
         </button>
+        <div class="inline-flex items-center rounded-lg border border-[#c3d3c6] bg-white">
+          <button
+            type="button"
+            class="px-2 py-1.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
+            title="缩小阅读字号"
+            :disabled="readerFontScale <= 0.9"
+            @click="adjustFontScale(-0.1)"
+          >
+            A-
+          </button>
+          <span class="border-x border-[#e6ede7] px-1.5 text-[11px] text-[#52635c]">{{ Math.round(readerFontScale * 100) }}%</span>
+          <button
+            type="button"
+            class="px-2 py-1.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
+            title="放大阅读字号"
+            :disabled="readerFontScale >= 1.3"
+            @click="adjustFontScale(0.1)"
+          >
+            A+
+          </button>
+        </div>
         <div v-if="mail.labels.length > 0" class="relative">
           <button
             type="button"
@@ -1053,12 +1090,14 @@ async function handlePreview(att: AttachmentView) {
           </div>
           <div
             v-if="!preferPlainText && sanitized.html"
-            class="mail-html-body overflow-x-auto text-sm leading-relaxed text-[#142e2a]"
+            class="mail-html-body overflow-x-auto leading-relaxed text-[#142e2a]"
+            :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
             v-html="sanitized.html"
           />
           <pre
             v-else
-            class="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-[#142e2a]"
+            class="whitespace-pre-wrap break-words font-sans leading-relaxed text-[#142e2a]"
+            :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
           >{{ displayedPlainBody }}</pre>
 
           <!-- Attachments -->

@@ -136,13 +136,14 @@ class MailSummary {
     this.starred = false,
     this.inTrash = false,
     this.attachmentNames = const [],
+    this.snippet,
   });
   final String id, accountId, accountName, accountEmail, folder, subject;
   final SenderIdentity from;
   final int receivedAt;
   final bool unread;
   final List<SenderIdentity> to, cc, replyTo;
-  final String? messageId, inReplyTo;
+  final String? messageId, inReplyTo, snippet;
   final bool outgoing, starred, inTrash;
   final List<String> attachmentNames;
   factory MailSummary.fromJson(Json j) => MailSummary(
@@ -170,6 +171,7 @@ class MailSummary {
     starred: j['starred'] ?? false,
     inTrash: j['inTrash'] ?? false,
     attachmentNames: (j['attachmentNames'] as List? ?? []).cast<String>(),
+    snippet: j['snippet'] as String?,
   );
   Json toJson() => {
     'id': id,
@@ -190,6 +192,7 @@ class MailSummary {
     'starred': starred,
     'inTrash': inTrash,
     if (attachmentNames.isNotEmpty) 'attachmentNames': attachmentNames,
+    if (snippet != null && snippet!.isNotEmpty) 'snippet': snippet,
   };
   MailSummary withUnread(bool value) => withFlags(unread: value);
 
@@ -212,6 +215,7 @@ class MailSummary {
     starred: starred ?? this.starred,
     inTrash: inTrash,
     attachmentNames: attachmentNames,
+    snippet: snippet,
   );
 }
 
@@ -815,4 +819,18 @@ class MailTranslation {
     cached: j['cached'] == true,
     truncated: j['truncated'] == true,
   );
+}
+
+String? extractSnippetPreview(String? bodyText) {
+  if (bodyText == null || bodyText.trim().isEmpty) return null;
+  final cleaned = bodyText
+      .replaceAll(RegExp(r'[\u034F\u200B-\u200F\uFEFF\u00AD\u061C]'), '')
+      .split(RegExp(r'\r?\n'))
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty && !line.startsWith('>'))
+      .join(' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (cleaned.isEmpty) return null;
+  return cleaned.length <= 160 ? cleaned : '${cleaned.substring(0, 159).trimRight()}…';
 }

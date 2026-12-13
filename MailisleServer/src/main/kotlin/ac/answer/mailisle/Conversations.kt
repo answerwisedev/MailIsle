@@ -577,6 +577,22 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
     }
 
+    private fun extractMailSnippet(bodyText: String?, bodyHtml: String?): String? {
+        val raw = bodyText?.takeIf { it.isNotBlank() }
+            ?: bodyHtml?.takeIf { it.isNotBlank() }?.let { org.jsoup.Jsoup.parse(it).text() }
+            ?: return null
+        val cleaned = raw
+            .replace(Regex("[\u034F\u200B-\u200F\uFEFF\u00AD\u061C]"), "")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith(">") }
+            .joinToString(" ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return null
+        return if (cleaned.length <= 160) cleaned else cleaned.take(159).trimEnd() + "…"
+    }
+
     private fun writeSummary(account: StoredAccount, input: MessageSummary, keys: CacheKeys,
         previous: Map<String,PreviousMail>, detail: MessageDetail? = null, notifyNewMail: Boolean = false): CachedMail {
         val (id,sourceId) = keys
@@ -586,6 +602,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val summary = input.copy(
             bcc=if (input.outgoing && previousSummary?.outgoing == true && input.bcc.isEmpty()) previousSummary.bcc else input.bcc,
             attachmentNames=input.attachmentNames ?: previousSummary?.attachmentNames,
+            snippet=input.snippet ?: previousSummary?.snippet,
         )
         val people = ConversationKeys.participants(account.view,summary)
         val blind = summary.bcc.isNotEmpty()
@@ -684,7 +701,44 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         return summary
     }
 
-    /** Fast PostgreSQL/H2 cache read for INBOX listings without blocking on remote IMAP. */
+    /** Enrich summaries with clean body preview snippets from cached detail_json when missing. */
+    fun hydrateSnippets(ownerId: String, summaries: List<MessageSummary>): List<MessageSummary> {
+        if (summaries.isEmpty()) return summaries
+        val missing = summaries.filter { it.snippet.isNullOrBlank() }
+        if (missing.isEmpty()) return summaries
+        val byCacheId = missing.associateBy { s ->
+            sha256(s.accountId + "|" + (s.messageId?.takeIf { it.isNotBlank() } ?: s.id))
+        }
+        val byRawId = missing.associateBy { s -> sha256(s.accountId + "|" + s.id) }
+        val queryIds = (byCacheId.keys + byRawId.keys).distinct()
+        val found = mutableMapOf<String, String>()
+        for (batch in queryIds.chunked(200)) {
+            val placeholders = batch.joinToString(",") { "?" }
+            jdbc.query(
+                "SELECT id, detail_json FROM mail_cache WHERE owner_id=? AND detail_json IS NOT NULL AND id IN ($placeholders)",
+                { rs ->
+                    val cid = rs.getString(1)
+                    val node = runCatching { mapper.readTree(rs.getString(2)) }.getOrNull()
+                    val snippet = extractMailSnippet(
+                        node?.path("bodyText")?.takeIf { it.isTextual }?.asText(),
+                        node?.path("bodyHtml")?.takeIf { it.isTextual }?.asText(),
+                    )
+                    if (!snippet.isNullOrBlank()) {
+                        val target = byCacheId[cid] ?: byRawId[cid]
+                        if (target != null) found[target.id] = snippet
+                    }
+                },
+                ownerId,
+                *batch.toTypedArray(),
+            )
+        }
+        if (found.isEmpty()) return summaries
+        return summaries.map { s ->
+            if (!s.snippet.isNullOrBlank()) s else found[s.id]?.let { s.copy(snippet = it) } ?: s
+        }
+    }
+
+    /** Fast PostgreSQL/MySQL/H2 cache read for INBOX listings without blocking on remote IMAP. */
     fun cachedInbox(
         ownerId: String,
         activeAccountIds: Set<String>,
@@ -693,14 +747,40 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         limit: Int,
     ): List<MessageSummary> {
         if (activeAccountIds.isEmpty() || limit <= 0) return emptyList()
-        return collectRecent(ownerId, limit, includeParticipantMetadata = false) { row ->
+        val rows = collectRecent(ownerId, limit, includeParticipantMetadata = false) { row ->
             val summary = row.summary
             val matches = summary.accountId in activeAccountIds &&
                 (accountId == null || summary.accountId == accountId) &&
                 !summary.inTrash &&
                 summary.folder.equals(folder, ignoreCase = true)
             if (matches) row else null
-        }.map { it.summary }
+        }
+        val missingIds = rows.filter { it.summary.snippet.isNullOrBlank() }.map { it.id }
+        val hydrated = if (missingIds.isEmpty()) emptyMap() else {
+            val placeholders = missingIds.joinToString(",") { "?" }
+            val result = mutableMapOf<String, String>()
+            jdbc.query(
+                "SELECT id, detail_json FROM mail_cache WHERE owner_id=? AND detail_json IS NOT NULL AND id IN ($placeholders)",
+                { rs ->
+                    val id = rs.getString(1)
+                    val json = rs.getString(2)
+                    val node = runCatching { mapper.readTree(json) }.getOrNull()
+                    val snippet = extractMailSnippet(
+                        node?.path("bodyText")?.takeIf { it.isTextual }?.asText(),
+                        node?.path("bodyHtml")?.takeIf { it.isTextual }?.asText(),
+                    )
+                    if (!snippet.isNullOrBlank()) result[id] = snippet
+                },
+                ownerId,
+                *missingIds.toTypedArray(),
+            )
+            result
+        }
+        return rows.map { row ->
+            val s = row.summary
+            if (!s.snippet.isNullOrBlank()) s
+            else hydrated[row.id]?.let { s.copy(snippet = it) } ?: s
+        }
     }
 
     /** O(1) lookup of a cached body by encoded message summary ID, preserving latest summary flags. */

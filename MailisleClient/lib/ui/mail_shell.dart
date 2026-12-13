@@ -447,6 +447,30 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
   }
 
+  Widget _unreadBadge(BuildContext context, String? accountId, {bool selected = false}) =>
+      Selector<AppState, int>(
+        selector: (_, s) => s.unreadCountForAccount(accountId),
+        builder: (ctx, count, _) {
+          if (count <= 0) return const SizedBox.shrink();
+          final label = count > 99 ? '99+' : '$count';
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: selected ? accentColor(ctx) : chipBg(ctx),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: selected ? Colors.white : accentColor(ctx),
+              ),
+            ),
+          );
+        },
+      );
+
   Widget _navigation(AppState state, {bool drawer = false}) => SafeArea(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -502,6 +526,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               trCode(state.localeCode, '统一收件箱', 'Unified Inbox'),
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
+            trailing: _unreadBadge(
+              context,
+              null,
+              selected: state.selectedAccountId == null,
+            ),
             onTap: () {
               _search.clear();
               state.selectMailbox(null);
@@ -549,6 +578,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 10, color: muted),
+                  ),
+                  trailing: _unreadBadge(
+                    context,
+                    a.id,
+                    selected: state.selectedAccountId == a.id,
                   ),
                   onTap: () {
                     _search.clear();
@@ -2047,9 +2081,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                 });
                               },
                               child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 22,
-                                  vertical: 20,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: state.compactList ? 16 : 22,
+                                  vertical: state.compactList ? 10 : 16,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2135,20 +2169,38 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                         ],
                                       ],
                                     ),
-                                    const SizedBox(height: 8),
+                                    SizedBox(height: state.compactList ? 4 : 6),
                                     Text(
                                       m.subject,
-                                      maxLines: 2,
+                                      maxLines: state.compactList ? 1 : 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 14,
-                                        height: 1.5,
+                                        fontSize: state.compactList ? 13 : 14,
+                                        height: 1.45,
                                         fontWeight: m.unread
                                             ? FontWeight.w700
-                                            : FontWeight.w400,
+                                            : FontWeight.w500,
                                       ),
                                     ),
-                                    const SizedBox(height: 12),
+                                    if (m.snippet case final preview?
+                                        when preview.isNotEmpty) ...[
+                                      SizedBox(
+                                        height: state.compactList ? 2 : 4,
+                                      ),
+                                      Text(
+                                        preview,
+                                        maxLines: state.compactList ? 1 : 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          height: 1.45,
+                                          color: mutedColor(context),
+                                        ),
+                                      ),
+                                    ],
+                                    SizedBox(
+                                      height: state.compactList ? 6 : 10,
+                                    ),
                                     Wrap(
                                       spacing: 6,
                                       runSpacing: 4,
@@ -2324,6 +2376,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         labels: state.labels,
         labelAssignments: state.labelAssignments,
         localeCode: state.localeCode,
+        compactList: state.compactList,
       ),
     );
     final lc = view.localeCode;
@@ -2365,6 +2418,19 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+                  if (view.accounts.isNotEmpty)
+                    IconButton(
+                      onPressed: () =>
+                          unawaited(state.setCompactList(!view.compactList)),
+                      icon: Icon(
+                        view.compactList
+                            ? Icons.view_agenda_outlined
+                            : Icons.view_headline_rounded,
+                      ),
+                      tooltip: view.compactList
+                          ? t('切换为舒适视图', 'Comfortable density')
+                          : t('切换为紧凑视图', 'Compact density'),
+                    ),
                   if (sidebar)
                     IconButton(
                       onPressed: () => unawaited(

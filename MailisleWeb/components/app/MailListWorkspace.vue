@@ -17,6 +17,7 @@ const expandedThreads = ref<Record<string, boolean>>({})
 const quickSearch = ref('')
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const focusedId = ref<string | null>(null)
+const compactDensity = ref(false)
 const showShortcutsModal = ref(false)
 const contextMenu = ref<{ x: number; y: number; msg: MessageSummary } | null>(null)
 const fullTextMode = ref(false)
@@ -396,7 +397,37 @@ function onWindowKeydown(e: KeyboardEvent) {
   }
 }
 
+const unreadByAccount = computed(() => {
+  const counts: Record<string, number> = {}
+  let total = 0
+  for (const c of mail.conversations) {
+    const n = c.unreadCount || 0
+    if (n <= 0) continue
+    total += n
+    counts[c.accountId] = (counts[c.accountId] || 0) + n
+  }
+  if (total === 0) {
+    for (const m of mail.mailMessages) {
+      if (m.unread && !m.inTrash) {
+        total += 1
+        counts[m.accountId] = (counts[m.accountId] || 0) + 1
+      }
+    }
+  }
+  return { total, byAccount: counts }
+})
+
+function toggleCompactDensity() {
+  compactDensity.value = !compactDensity.value
+  try {
+    localStorage.setItem('mailisle_compact_list', compactDensity.value ? '1' : '0')
+  } catch {}
+}
+
 onMounted(() => {
+  try {
+    compactDensity.value = localStorage.getItem('mailisle_compact_list') === '1'
+  } catch {}
   if (mail.mailMessages.length === 0 && mail.accounts.length > 0) {
     mail.loadMailList(null, 'INBOX')
   }
@@ -419,9 +450,11 @@ onBeforeUnmount(() => {
         class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
         @change="onAccountChange(($event.target as HTMLSelectElement).value)"
       >
-        <option value="">全部邮箱（统一收件箱）</option>
+        <option value="">
+          全部邮箱（统一收件箱{{ unreadByAccount.total > 0 ? ` · ${unreadByAccount.total} 未读` : '' }}）
+        </option>
         <option v-for="acc in mail.accounts" :key="acc.id" :value="acc.id">
-          {{ acc.name }} ({{ acc.email }})
+          {{ acc.name }} ({{ acc.email }}){{ unreadByAccount.byAccount[acc.id] ? ` · ${unreadByAccount.byAccount[acc.id]} 未读` : '' }}
         </option>
       </select>
 
@@ -536,6 +569,15 @@ onBeforeUnmount(() => {
         @click="handleMarkAllRead"
       >
         {{ markingAllRead ? '处理中…' : unreadInCurrentView.length > 0 ? `全部已读 (${unreadInCurrentView.length})` : '全部已读' }}
+      </button>
+
+      <button
+        type="button"
+        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+        :title="compactDensity ? '切换为舒适视图' : '切换为紧凑视图'"
+        @click="toggleCompactDensity"
+      >
+        {{ compactDensity ? '舒适视图' : '紧凑视图' }}
       </button>
 
       <button
@@ -718,8 +760,9 @@ onBeforeUnmount(() => {
       <div
         v-for="msg in (threadMode ? [] : filteredMessages)"
         :key="msg.id"
-        class="group flex items-start gap-2.5 px-4 py-3 transition hover:bg-[#f6f8f2]"
+        class="group flex items-start gap-2.5 px-4 transition hover:bg-[#f6f8f2]"
         :class="[
+          compactDensity ? 'py-2' : 'py-3',
           selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : '',
           focusedId === msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : ''
         ]"
@@ -756,6 +799,13 @@ onBeforeUnmount(() => {
             </div>
             <div class="mt-0.5 truncate text-xs text-[#52635c]">
               {{ formatAddress(msg.from) }} · {{ msg.accountName }}
+            </div>
+            <div
+              v-if="msg.snippet"
+              class="mt-0.5 text-xs text-[#6e7e77]"
+              :class="compactDensity ? 'truncate' : 'line-clamp-2'"
+            >
+              {{ msg.snippet }}
             </div>
           </div>
           <div class="shrink-0 text-xs text-[#52635c] group-hover:hidden">

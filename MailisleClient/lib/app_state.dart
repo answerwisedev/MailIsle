@@ -84,6 +84,8 @@ class AppState extends ChangeNotifier {
       localeCode,
       homeMode = 'mail';
   ThemeMode themeMode = ThemeMode.system;
+  bool compactList = false;
+  double readerFontScale = 1.0;
   String? error, selectedAccountId, selectedMessageId;
   List<MailAccount> accounts = [];
   int _accountMutationRevision = 0;
@@ -362,6 +364,8 @@ class AppState extends ChangeNotifier {
         storage.preference('ui_theme'),
         storage.preference('ui_locale'),
         storage.preference('ui_home_mode'),
+        storage.preference('ui_compact_list'),
+        storage.preference('ui_reader_font_scale'),
       ]);
       themeMode = switch (session[2]) {
         'dark' => ThemeMode.dark,
@@ -373,6 +377,11 @@ class AppState extends ChangeNotifier {
       }
       if (session[4] == 'mail' || session[4] == 'chat') {
         homeMode = session[4]!;
+      }
+      compactList = session[5] == '1' || session[5] == 'true';
+      final savedFontScale = double.tryParse(session[6] ?? '');
+      if (savedFontScale != null) {
+        readerFontScale = savedFontScale.clamp(0.85, 1.4);
       }
       api.token = session[0];
       final savedOwner = session[1];
@@ -1573,6 +1582,38 @@ class AppState extends ChangeNotifier {
     homeMode = mode == 'chat' ? 'chat' : 'mail';
     notifyListeners();
     await storage.setPreference('ui_home_mode', homeMode);
+  }
+
+  Future<void> setCompactList(bool value) async {
+    if (compactList == value) return;
+    compactList = value;
+    notifyListeners();
+    await storage.setPreference('ui_compact_list', value ? '1' : '0');
+  }
+
+  Future<void> setReaderFontScale(double value) async {
+    final next = value.clamp(0.85, 1.4);
+    if ((readerFontScale - next).abs() < 0.001) return;
+    readerFontScale = next;
+    notifyListeners();
+    await storage.setPreference('ui_reader_font_scale', next.toStringAsFixed(2));
+  }
+
+  int unreadCountForAccount(String? accountId) {
+    final convUnread = visibleConversations
+        .where((c) => accountId == null || c.includesAccount(accountId))
+        .fold<int>(0, (sum, c) => sum + c.unreadCount);
+    final listUnread = messages
+        .where(
+          (m) =>
+              m.unread &&
+              !m.inTrash &&
+              m.folder.toUpperCase() == 'INBOX' &&
+              (accountId == null || m.accountId == accountId),
+        )
+        .length;
+    if (convUnread > 0) return convUnread;
+    return listUnread;
   }
 
   Future<({double? sidebar, double? list})> loadDesktopPaneWidths() async {

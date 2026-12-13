@@ -947,6 +947,54 @@ class _MessageReaderState extends State<MessageReader> {
                           size: 20,
                         ),
                       ),
+                      if (state != null && wide)
+                        PopupMenuButton<double>(
+                          tooltip: trCode(
+                            state.localeCode,
+                            '调整阅读字号',
+                            'Reading text size',
+                          ),
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(
+                            minWidth: 34,
+                            minHeight: 34,
+                          ),
+                          icon: const Icon(Icons.format_size_rounded, size: 19),
+                          onSelected: (scale) =>
+                              unawaited(state.setReaderFontScale(scale)),
+                          itemBuilder: (ctx) {
+                            final current = state.readerFontScale;
+                            final lc = state.localeCode;
+                            final options = <({double scale, String label})>[
+                              (scale: 0.9, label: trCode(lc, '小 (90%)', 'Small (90%)')),
+                              (scale: 1.0, label: trCode(lc, '标准 (100%)', 'Default (100%)')),
+                              (scale: 1.15, label: trCode(lc, '大 (115%)', 'Large (115%)')),
+                              (scale: 1.3, label: trCode(lc, '特大 (130%)', 'Extra Large (130%)')),
+                            ];
+                            return [
+                              for (final opt in options)
+                                PopupMenuItem<double>(
+                                  value: opt.scale,
+                                  child: Row(
+                                    children: [
+                                      SizedBox(
+                                        width: 18,
+                                        child: (current - opt.scale).abs() < 0.03
+                                            ? Icon(
+                                                Icons.check_rounded,
+                                                size: 16,
+                                                color: accentColor(ctx),
+                                              )
+                                            : null,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(opt.label),
+                                    ],
+                                  ),
+                                ),
+                            ];
+                          },
+                        ),
                       if (state != null && state.authenticated)
                         IconButton(
                           visualDensity: VisualDensity.compact,
@@ -1714,19 +1762,38 @@ class _MessageReaderState extends State<MessageReader> {
                                     ),
                                   ],
                                   const SizedBox(height: 20),
-                                  if (plain == null)
-                                    MailHtmlBody(
-                                      key: ValueKey(m.id),
-                                      mail: displayMail,
-                                    )
-                                  else
-                                    Text(
-                                      plain.isEmpty ? '（此邮件没有可显示的文本正文）' : plain,
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        height: 1.75,
-                                      ),
-                                    ),
+                                  Builder(
+                                    builder: (bodyCtx) {
+                                      double fontScale = 1.0;
+                                      try {
+                                        fontScale = bodyCtx.select<AppState, double>(
+                                          (s) => s.readerFontScale,
+                                        );
+                                      } on ProviderNotFoundException {
+                                        fontScale = 1.0;
+                                      }
+                                      if (plain == null) {
+                                        return MediaQuery(
+                                          data: MediaQuery.of(bodyCtx).copyWith(
+                                            textScaler: TextScaler.linear(fontScale),
+                                          ),
+                                          child: MailHtmlBody(
+                                            key: ValueKey(m.id),
+                                            mail: displayMail,
+                                          ),
+                                        );
+                                      }
+                                      return Text(
+                                        plain.isEmpty
+                                            ? '（此邮件没有可显示的文本正文）'
+                                            : plain,
+                                        style: TextStyle(
+                                          fontSize: 15 * fontScale,
+                                          height: 1.75,
+                                        ),
+                                      );
+                                    },
+                                  ),
                                   if (attachments.isNotEmpty) ...[
                                     const SizedBox(height: 32),
                                     const Divider(),

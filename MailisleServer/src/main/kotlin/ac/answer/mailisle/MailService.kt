@@ -26,7 +26,7 @@ class MailService(private val accounts: AccountRepository, private val gateways:
                 val current = accounts.get(ownerId,id)
                 val messages = gateways.forAccount(current).messages(current,folder,limit)
                 cache.upsertSummaries(current,messages)
-                InboxView(messages,emptyList())
+                InboxView(cache.hydrateSnippets(ownerId,messages),emptyList())
             }
         } catch (e: ApiException) {
             InboxView(emptyList(),listOf(MailboxFailure(id,name,e.message)))
