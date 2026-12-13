@@ -1,6 +1,8 @@
 import type {
   AccountInput,
   AccountView,
+  AiReplyDraftResult,
+  AiSummaryResult,
   ApiResponse,
   AuthView,
   BatchMailInput,
@@ -29,6 +31,7 @@ import type {
   MarkReadResult,
   MessageDetail,
   MessageSummary,
+  MessageTriageState,
   OAuthFlowView,
   OAuthProviderView,
   OAuthStartInput,
@@ -396,6 +399,17 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         method: 'PATCH',
         body: { starred }
       }),
+    getMessageTriageState: () => request<MessageTriageState>('/api/v1/messages/triage-state'),
+    setMessagePinned: (id: string, pinned: boolean) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/pin`, {
+        method: 'PATCH',
+        body: { pinned }
+      }),
+    setMessageSnoozed: (id: string, until: number | null) =>
+      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/snooze`, {
+        method: 'PATCH',
+        body: { until }
+      }),
 
     // Labels, Rules & Templates
     listLabels: () => request<MailLabelView[]>('/api/v1/labels'),
@@ -564,7 +578,7 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         `/api/v1/drafts/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}?revision=${encodeURIComponent(revision)}`
       ),
 
-    // Translation
+    // Translation & AI Assistant
     translateMail: (input: { subject: string; text: string; html?: string | null; targetLang: string; sourceLang?: string }) =>
       request<TranslateResult>('/api/v1/translate', {
         method: 'POST',
@@ -576,6 +590,30 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
           sourceLang: input.sourceLang || 'auto'
         },
         timeoutMs: 30_000
+      }),
+    summarizeMail: (input: { subject: string; from: string; text: string; language?: string }) =>
+      request<AiSummaryResult>('/api/v1/ai/summarize', {
+        method: 'POST',
+        body: {
+          subject: input.subject,
+          from: input.from,
+          text: input.text,
+          language: input.language || 'zh-CN'
+        },
+        timeoutMs: 40_000
+      }),
+    draftAiReply: (input: { subject: string; from: string; text: string; tone: string; instruction?: string; language?: string }) =>
+      request<AiReplyDraftResult>('/api/v1/ai/reply-draft', {
+        method: 'POST',
+        body: {
+          subject: input.subject,
+          from: input.from,
+          text: input.text,
+          tone: input.tone,
+          instruction: input.instruction || '',
+          language: input.language || 'zh-CN'
+        },
+        timeoutMs: 40_000
       })
   }
 }

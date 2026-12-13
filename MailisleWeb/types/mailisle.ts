@@ -49,6 +49,9 @@ export interface SystemCapabilities {
   folderManagement?: boolean
   localSearch?: boolean
   translation?: boolean
+  aiAssistant?: boolean
+  pin?: boolean
+  messageSnooze?: boolean
   pushNotifications: boolean
   maxAttachmentBytes: number
   maxSendAttachmentBytes: number
@@ -543,4 +546,22 @@ export interface TranslateResult {
   targetLang: string
   provider: string
   truncated?: boolean
+}
+
+export interface AiSummaryResult {
+  summary: string
+  keyPoints: string[]
+  actionItems: string[]
+  provider: string
+  cached?: boolean
+}
+
+export interface AiReplyDraftResult {
+  draftText: string
+  provider: string
+}
+
+export interface MessageTriageState {
+  pinnedIds: string[]
+  snoozed: Record<string, number>
 }

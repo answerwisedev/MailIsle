@@ -218,4 +218,95 @@ void main() {
       expect(state.readerFontScale, closeTo(1.15, 0.001));
     },
   );
+
+  testWidgets(
+    'MailShell supports Pin (P), Snooze (B), AI Summary, and AI Reply Draft',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final calls = <String>[];
+      final state = testState(
+        withAccount: true,
+        onInboxList: (_) async => jsonResponse({
+          'messages': [
+            {...messageJson, 'id': 'msg-1', 'subject': '普通邮件一'},
+            {...messageJson, 'id': 'msg-2', 'subject': '重要待办二'},
+          ],
+          'failures': [],
+        }),
+        onInboxMessage: (_) async => jsonResponse(incomingDetailJson),
+        onMailAction: (request) async {
+          calls.add('${request.method} ${request.url.path}');
+          if (request.url.path.endsWith('/ai/summarize')) {
+            return jsonResponse({
+              'summary': '确认下周三产品评审会议。',
+              'keyPoints': ['时间：下周三 14:00'],
+              'actionItems': ['准备 Demo 演示'],
+              'provider': 'ai-gateway',
+              'cached': false,
+            });
+          }
+          if (request.url.path.endsWith('/ai/reply-draft')) {
+            return jsonResponse({
+              'draftText': '收到，下周三 14:00 准时参加并演示 Demo。',
+              'provider': 'ai-gateway',
+            });
+          }
+          return jsonResponse(true);
+        },
+      );
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open second message, pin it with P -> floats to top
+      await tester.tap(find.text('重要待办二'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await tester.pumpAndSettle();
+      expect(calls, contains('PATCH /api/v1/messages/msg-2/pin'));
+      expect(state.isMessagePinned('msg-2'), isTrue);
+      expect(
+        tester.getTopLeft(find.text('重要待办二')).dy,
+        lessThan(tester.getTopLeft(find.text('普通邮件一')).dy),
+      );
+
+      // AI Summary button on MessageReader
+      await tester.tap(find.byTooltip('AI 一键摘要'));
+      await tester.pumpAndSettle();
+      expect(calls, contains('POST /api/v1/ai/summarize'));
+      expect(find.text('确认下周三产品评审会议。'), findsOneWidget);
+      expect(find.text('准备 Demo 演示'), findsOneWidget);
+
+      // AI Reply Draft populates Quick Reply box (let Pin SnackBar dismiss first)
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('AI 帮我拟回复'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('礼貌确认收到并配合'));
+      await tester.pumpAndSettle();
+      expect(calls, contains('POST /api/v1/ai/reply-draft'));
+      expect(find.text('收到，下周三 14:00 准时参加并演示 Demo。'), findsOneWidget);
+
+      // Snooze msg-2 via B shortcut -> hides from Inbox and shows Snoozed chip
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3 小时后'));
+      await tester.pumpAndSettle();
+      expect(calls, contains('PATCH /api/v1/messages/msg-2/snooze'));
+      expect(state.activeSnoozedCount, 1);
+      expect(find.text('稍后提醒 (1)'), findsOneWidget);
+    },
+  );
 }

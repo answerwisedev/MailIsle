@@ -77,6 +77,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   const scheduledSends = ref<ScheduledSendView[]>([])
   const labels = ref<MailLabelView[]>([])
   const labelAssignments = ref<Record<string, string[]>>({})
+  const pinnedMessageIds = ref<string[]>([])
+  const snoozedMessages = ref<Record<string, number>>({})
   const rules = ref<MailRuleView[]>([])
   const templates = ref<MailTemplateView[]>([])
 
@@ -562,6 +564,46 @@ export const useMailStore = defineStore('mailisle-mail', () => {
       detailCache.value[messageId].summary.starred = starred
     }
     showToast(starred ? '已添加星标' : '已取消星标', 'success')
+  }
+
+  async function refreshMessageTriageState() {
+    if (!auth.isAuthenticated) return
+    try {
+      const state = await auth.api.getMessageTriageState()
+      pinnedMessageIds.value = state.pinnedIds || []
+      snoozedMessages.value = state.snoozed || {}
+    } catch {
+      // optional on older servers
+    }
+  }
+
+  async function setMailPinned(messageId: string, pinned: boolean) {
+    const prev = [...pinnedMessageIds.value]
+    pinnedMessageIds.value = pinned
+      ? Array.from(new Set([messageId, ...pinnedMessageIds.value]))
+      : pinnedMessageIds.value.filter(id => id !== messageId)
+    try {
+      await auth.api.setMessagePinned(messageId, pinned)
+      showToast(pinned ? '已置顶到列表顶部' : '已取消置顶', 'success')
+    } catch (err) {
+      pinnedMessageIds.value = prev
+      throw err
+    }
+  }
+
+  async function setMailSnoozed(messageId: string, until: number | null) {
+    const prev = { ...snoozedMessages.value }
+    const next = { ...snoozedMessages.value }
+    if (!until || until <= Date.now()) delete next[messageId]
+    else next[messageId] = until
+    snoozedMessages.value = next
+    try {
+      await auth.api.setMessageSnoozed(messageId, until)
+      showToast(until ? '已设置稍后提醒' : '已取消稍后提醒并恢复至收件箱', 'success')
+    } catch (err) {
+      snoozedMessages.value = prev
+      throw err
+    }
   }
 
   async function trashMail(messageId: string) {
@@ -1199,6 +1241,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     scheduledSends,
     labels,
     labelAssignments,
+    pinnedMessageIds,
+    snoozedMessages,
     rules,
     templates,
     pendingSends,
@@ -1231,6 +1275,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     loadMailList,
     setMailSeen,
     setMailStarred,
+    refreshMessageTriageState,
+    setMailPinned,
+    setMailSnoozed,
     trashMail,
     archiveMail,
     spamMail,

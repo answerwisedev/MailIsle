@@ -30,6 +30,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   bool _unreadOnly = false;
   bool _starredOnly = false;
   bool _attachmentsOnly = false;
+  bool _snoozedOnly = false;
   bool _threadMode = false;
   String? _triageFilter; // null | 'PEOPLE' | 'NOTIFICATIONS'
   bool _selecting = false;
@@ -109,6 +110,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         if (state.labels.isEmpty) {
           unawaited(state.loadLabels().catchError((_) {}));
         }
+        unawaited(state.loadMessageTriageState());
         unawaited(state.registerMobilePush());
         _scheduleAutoSync();
         unawaited(_watchChanges());
@@ -987,6 +989,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         _unreadOnly ||
         _starredOnly ||
         _attachmentsOnly ||
+        _snoozedOnly ||
         _triageFilter != null;
     final convCategories = _triageFilter == null
         ? const <String, String>{}
@@ -994,10 +997,18 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             for (final c in state.conversations)
               c.contactEmail.trim().toLowerCase(): c.category,
           };
-    return (filteringStatus || _pendingArchiveIds.isNotEmpty)
+    final hasSnoozed = state.activeSnoozedCount > 0;
+    final filtered =
+        (filteringStatus || _pendingArchiveIds.isNotEmpty || hasSnoozed)
         ? matchingText
               .where((message) {
                 if (_pendingArchiveIds.contains(message.id)) return false;
+                final isSnoozed = state.messageSnoozedUntil(message.id) != null;
+                if (_snoozedOnly) {
+                  if (!isSnoozed) return false;
+                } else if (isSnoozed) {
+                  return false;
+                }
                 return (!_unreadOnly || message.unread) &&
                     (!_starredOnly || message.starred) &&
                     (!_attachmentsOnly || message.attachmentNames.isNotEmpty) &&
@@ -1007,6 +1018,152 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               })
               .toList(growable: false)
         : matchingText;
+    if (state.pinnedMessageIds.isEmpty || filtered.length <= 1) return filtered;
+    final pinned = <MailSummary>[];
+    final regular = <MailSummary>[];
+    for (final m in filtered) {
+      if (state.isMessagePinned(m.id)) {
+        pinned.add(m);
+      } else {
+        regular.add(m);
+      }
+    }
+    return pinned.isEmpty ? filtered : [...pinned, ...regular];
+  }
+
+  Future<void> _togglePinRow(AppState state, MailSummary m) async {
+    final nextPinned = !state.isMessagePinned(m.id);
+    try {
+      await state.setMessagePinned(m, nextPinned);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 1600),
+          content: Text(
+            trCode(
+              state.localeCode,
+              nextPinned ? '已置顶到列表顶部' : '已取消置顶',
+              nextPinned ? 'Pinned to top' : 'Unpinned',
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _showSnoozePicker(
+    AppState state,
+    MailSummary m, {
+    required bool wide,
+  }) async {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final now = DateTime.now();
+    final in3Hours = now.add(const Duration(hours: 3));
+    final tonight = DateTime(now.year, now.month, now.day, 19);
+    final tonightTarget = tonight.isAfter(now)
+        ? tonight
+        : tonight.add(const Duration(days: 1));
+    final tomorrowMorning = DateTime(now.year, now.month, now.day + 1, 9);
+    final daysUntilMonday = (DateTime.monday - now.weekday + 7) % 7;
+    final nextMonday = DateTime(
+      now.year,
+      now.month,
+      now.day + (daysUntilMonday == 0 ? 7 : daysUntilMonday),
+      9,
+    );
+    final currentlySnoozed = state.messageSnoozedUntil(m.id) != null;
+
+    final picked = await showDialog<int?>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Text(t('稍后提醒 (Snooze)', 'Snooze until…')),
+        children: [
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(dialogContext, in3Hours.millisecondsSinceEpoch),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.schedule_rounded),
+              title: Text(t('3 小时后', 'In 3 hours')),
+              subtitle: Text(in3Hours.toString().substring(5, 16)),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              tonightTarget.millisecondsSinceEpoch,
+            ),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.nights_stay_outlined),
+              title: Text(t('今晚 19:00', 'This evening (19:00)')),
+              subtitle: Text(tonightTarget.toString().substring(5, 16)),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              tomorrowMorning.millisecondsSinceEpoch,
+            ),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.wb_sunny_outlined),
+              title: Text(t('明早 09:00', 'Tomorrow morning (09:00)')),
+              subtitle: Text(tomorrowMorning.toString().substring(5, 16)),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              nextMonday.millisecondsSinceEpoch,
+            ),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.date_range_outlined),
+              title: Text(t('下周一 09:00', 'Next Monday (09:00)')),
+              subtitle: Text(nextMonday.toString().substring(5, 16)),
+            ),
+          ),
+          if (currentlySnoozed)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, 0),
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.notifications_active_outlined),
+                title: Text(t('取消稍后提醒（立即放回收件箱）', 'Unsnooze now')),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final until = picked <= 0 ? null : picked;
+    if (until != null) {
+      _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
+    }
+    try {
+      await state.setMessageSnoozed(m, until);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            until == null
+                ? t('已恢复至收件箱', 'Moved back to Inbox')
+                : t(
+                    '已设置稍后提醒，到期自动回到收件箱',
+                    'Snoozed — will return to Inbox on schedule',
+                  ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   bool _canArchive(AppState state, MailSummary m) =>
@@ -1357,6 +1514,39 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             ],
           ),
         ),
+        PopupMenuItem(
+          value: 'togglePin',
+          child: Row(
+            children: [
+              Icon(
+                state.isMessagePinned(m.id)
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Text(
+                state.isMessagePinned(m.id)
+                    ? t('取消置顶', 'Unpin')
+                    : t('置顶邮件', 'Pin to top'),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'snooze',
+          child: Row(
+            children: [
+              const Icon(Icons.schedule_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(
+                state.messageSnoozedUntil(m.id) != null
+                    ? t('修改 / 取消稍后提醒', 'Edit / unsnooze')
+                    : t('稍后提醒…', 'Snooze…'),
+              ),
+            ],
+          ),
+        ),
         if (canArchive)
           PopupMenuItem(
             value: 'archive',
@@ -1435,6 +1625,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         unawaited(_toggleReadRow(state, m));
       case 'toggleStar':
         unawaited(_toggleStarRow(state, m));
+      case 'togglePin':
+        unawaited(_togglePinRow(state, m));
+      case 'snooze':
+        unawaited(_showSnoozePicker(state, m, wide: wide));
       case 'archive':
         _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
         _scheduleSwipeArchive(state, m);
@@ -1585,6 +1779,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       unawaited(_toggleStarRow(state, active));
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyP) {
+      unawaited(_togglePinRow(state, active));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyB) {
+      unawaited(_showSnoozePicker(state, active, wide: wide));
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.keyU) {
       unawaited(_toggleReadRow(state, active));
       return KeyEventResult.handled;
@@ -1659,6 +1861,16 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                 : t('添加星标 (S)', 'Star (S)'),
             color: m.starred ? const Color(0xFF805638) : null,
             onPressed: () => unawaited(_toggleStarRow(state, m)),
+          ),
+          btn(
+            icon: state.isMessagePinned(m.id)
+                ? Icons.push_pin_rounded
+                : Icons.push_pin_outlined,
+            tooltip: state.isMessagePinned(m.id)
+                ? t('取消置顶 (P)', 'Unpin (P)')
+                : t('置顶 (P)', 'Pin (P)'),
+            color: state.isMessagePinned(m.id) ? accentColor(context) : null,
+            onPressed: () => unawaited(_togglePinRow(state, m)),
           ),
           if (canArchive)
             btn(
@@ -2140,6 +2352,15 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                             canArchive,
                                           ),
                                         ] else ...[
+                                          if (state.isMessagePinned(m.id)) ...[
+                                            const SizedBox(width: 6),
+                                            Icon(
+                                              Icons.push_pin_rounded,
+                                              size: 14,
+                                              color: accentColor(context),
+                                              semanticLabel: '已置顶',
+                                            ),
+                                          ],
                                           if (m.attachmentNames.isNotEmpty) ...[
                                             const SizedBox(width: 6),
                                             Icon(
@@ -2377,6 +2598,8 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         labelAssignments: state.labelAssignments,
         localeCode: state.localeCode,
         compactList: state.compactList,
+        pinnedMessageIds: state.pinnedMessageIds,
+        snoozedMessages: state.snoozedMessages,
       ),
     );
     final lc = view.localeCode;
@@ -2667,6 +2890,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       _unreadOnly = false;
       _starredOnly = false;
       _attachmentsOnly = false;
+      _snoozedOnly = false;
       _triageFilter = null;
       _filterLabelId = null;
       _labelResults = null;
@@ -2745,6 +2969,23 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         selected: _threadMode,
         onSelected: (enabled) => setState(() => _threadMode = enabled),
       ),
+      if (state.activeSnoozedCount > 0 || _snoozedOnly)
+        FilterChip(
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: chipPadding,
+          labelPadding: chipLabelPadding,
+          avatar: const Icon(Icons.schedule_rounded, size: 14),
+          label: Text(
+            t(
+              '稍后提醒 (${state.activeSnoozedCount})',
+              'Snoozed (${state.activeSnoozedCount})',
+            ),
+            style: const TextStyle(fontSize: 12),
+          ),
+          selected: _snoozedOnly,
+          onSelected: (enabled) => setState(() => _snoozedOnly = enabled),
+        ),
       if (state.labels.isNotEmpty)
         PopupMenuButton<String>(
           tooltip: t('按标签筛选', 'Filter by label'),

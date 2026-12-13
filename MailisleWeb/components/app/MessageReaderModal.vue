@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
-import type { AttachmentView, ContactHistoryItem, ContactHistoryResponse, FolderView, MailAddress, MessageDetail, TranslateResult } from '~/types/mailisle'
+import type { AiSummaryResult, AttachmentView, ContactHistoryItem, ContactHistoryResponse, FolderView, MailAddress, MessageDetail, TranslateResult } from '~/types/mailisle'
 import {
   extractVerificationCode,
   formatAddress,
@@ -86,6 +86,64 @@ const showTranslated = ref(true)
 const translationResult = ref<TranslateResult | null>(null)
 const translateError = ref<string | null>(null)
 const translateTargetLang = ref<string>('zh-CN')
+
+// AI Summary & Reply Draft state
+const summarizing = ref(false)
+const aiSummary = ref<AiSummaryResult | null>(null)
+const aiSummaryError = ref<string | null>(null)
+const draftingAiReply = ref(false)
+const showAiReplyMenu = ref(false)
+
+async function handleSummarize() {
+  if (!props.detail || summarizing.value) return
+  if (aiSummary.value) {
+    aiSummary.value = null
+    aiSummaryError.value = null
+    return
+  }
+  summarizing.value = true
+  aiSummaryError.value = null
+  try {
+    aiSummary.value = await auth.api.summarizeMail({
+      subject: props.detail.summary.subject || '',
+      from: formatAddress(props.detail.summary.from),
+      text: extractPlainForTranslate(props.detail)
+    })
+  } catch (err) {
+    aiSummaryError.value = err instanceof Error ? err.message : 'AI 摘要生成失败'
+  } finally {
+    summarizing.value = false
+  }
+}
+
+async function handleAiReplyDraft(tone: string) {
+  showAiReplyMenu.value = false
+  if (!props.detail || draftingAiReply.value) return
+  let instruction = ''
+  if (tone === 'CUSTOM') {
+    const input = window.prompt('告诉 AI 你想如何回复这封邮件：')
+    if (!input || !input.trim()) return
+    instruction = input.trim()
+  }
+  draftingAiReply.value = true
+  try {
+    const res = await auth.api.draftAiReply({
+      subject: props.detail.summary.subject || '',
+      from: props.detail.summary.from?.email || '',
+      text: extractPlainForTranslate(props.detail),
+      tone,
+      instruction
+    })
+    if (res.draftText) {
+      quickReplyText.value = res.draftText
+      mail.showToast('已生成 AI 回复草稿，请核对后发送', 'success')
+    }
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : 'AI 拟回复失败', 'error')
+  } finally {
+    draftingAiReply.value = false
+  }
+}
 
 const showingTranslation = computed(() => Boolean(translationResult.value && showTranslated.value))
 
@@ -535,6 +593,10 @@ watch(
       translateError.value = null
       translating.value = false
       showTranslated.value = true
+      aiSummary.value = null
+      aiSummaryError.value = null
+      summarizing.value = false
+      showAiReplyMenu.value = false
     }
     if (next) loadCidImages(next)
     else revokeBlobUrls()
@@ -735,6 +797,15 @@ async function handlePreview(att: AttachmentView) {
           @click="emit('toggleStar', detail)"
         >
           {{ detail.summary.starred ? '★ 已收藏' : '☆ 收藏' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border px-2.5 py-1.5 font-semibold"
+          :class="aiSummary ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+          :disabled="summarizing"
+          @click="handleSummarize"
+        >
+          {{ summarizing ? '摘要中…' : aiSummary ? '收起摘要' : '✨ AI 摘要' }}
         </button>
         <button
           type="button"
@@ -998,6 +1069,40 @@ async function handlePreview(att: AttachmentView) {
 
       <!-- Body -->
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <!-- AI Summary Card -->
+        <div
+          v-if="detail && (summarizing || aiSummary || aiSummaryError)"
+          class="mb-4 rounded-xl border border-[#bcd8c5] bg-[#eef8f1] p-3.5 text-xs text-[#142e2a]"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-[#145a46]">✨ AI 邮件摘要</span>
+            <button
+              type="button"
+              class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] text-[#52635c] hover:bg-[#e9f1e9]"
+              @click="aiSummary = null; aiSummaryError = null; summarizing = false"
+            >
+              收起
+            </button>
+          </div>
+          <div v-if="summarizing" class="mt-2 text-[#52635c]">正在提炼邮件要点与待办…</div>
+          <div v-else-if="aiSummaryError" class="mt-2 text-[#8a3a26]">{{ aiSummaryError }}</div>
+          <div v-else-if="aiSummary" class="mt-2 space-y-2">
+            <p class="text-sm font-semibold leading-relaxed text-[#142e2a]">{{ aiSummary.summary }}</p>
+            <ul v-if="aiSummary.keyPoints.length" class="list-disc space-y-1 pl-4 text-[#1f3b36]">
+              <li v-for="(pt, idx) in aiSummary.keyPoints" :key="idx">{{ pt }}</li>
+            </ul>
+            <div v-if="aiSummary.actionItems.length" class="flex flex-wrap gap-1.5 pt-1">
+              <span
+                v-for="(act, idx) in aiSummary.actionItems"
+                :key="idx"
+                class="rounded-md border border-[#b9cabd] bg-white px-2 py-0.5 font-semibold text-[#145a46]"
+              >
+                ✓ {{ act }}
+              </span>
+            </div>
+          </div>
+        </div>
+
         <!-- Compact in-place translation bar -->
         <div
           v-if="detail && (translating || translationResult || translateError)"
@@ -1193,6 +1298,27 @@ async function handlePreview(att: AttachmentView) {
           @keydown.meta.enter.prevent="sendQuickReply"
           @keydown.ctrl.enter.prevent="sendQuickReply"
         />
+        <div class="relative">
+          <button
+            type="button"
+            class="rounded-lg border border-[#145a46] bg-[#eef8f1] px-2.5 py-2 text-xs font-semibold text-[#145a46] hover:bg-[#d9eadf] disabled:opacity-50"
+            :disabled="draftingAiReply"
+            title="AI 根据邮件内容智能生成回复草稿"
+            @click="showAiReplyMenu = !showAiReplyMenu"
+          >
+            {{ draftingAiReply ? '拟稿中…' : '✨ AI 拟回复' }}
+          </button>
+          <div
+            v-if="showAiReplyMenu"
+            class="absolute bottom-full right-0 z-30 mb-1.5 w-40 rounded-xl border border-[#d4ded5] bg-white py-1 text-xs text-[#142e2a] shadow-xl"
+          >
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('POLITE_CONFIRM')">👍 礼貌确认</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('ASK_DETAILS')">❓ 询问细节</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('DECLINE')">🙏 委婉谢绝</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('BRIEF')">⚡ 一句话回复</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('CUSTOM')">✏️ 自定义要求…</button>
+          </div>
+        </div>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-2 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"

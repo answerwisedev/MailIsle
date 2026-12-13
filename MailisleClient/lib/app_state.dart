@@ -112,6 +112,8 @@ class AppState extends ChangeNotifier {
   List<ChatConversation> conversations = [];
   List<MailLabelView> labels = const [];
   Map<String, List<String>> labelAssignments = const {};
+  Set<String> pinnedMessageIds = const {};
+  Map<String, int> snoozedMessages = const {};
   List<MailRuleView> rules = const [];
   List<MailTemplateView> templates = const [];
   final _openingConversationReads =
@@ -2924,6 +2926,135 @@ class AppState extends ChangeNotifier {
       timeout: const Duration(seconds: 30),
     );
     return MailTranslation.fromJson(data as Json);
+  }
+
+  Future<MailAiSummary> summarizeMail({
+    required String subject,
+    required String from,
+    required String text,
+    String? language,
+  }) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final data = await api.request(
+      'POST',
+      '/ai/summarize',
+      body: {
+        'subject': subject,
+        'from': from,
+        'text': text,
+        'language': language ?? (localeCode == 'en' ? 'en' : 'zh-CN'),
+      },
+      timeout: const Duration(seconds: 40),
+    );
+    return MailAiSummary.fromJson(data as Json);
+  }
+
+  Future<String> draftAiReply({
+    required String subject,
+    required String from,
+    required String text,
+    required String tone,
+    String instruction = '',
+    String? language,
+  }) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final data = await api.request(
+      'POST',
+      '/ai/reply-draft',
+      body: {
+        'subject': subject,
+        'from': from,
+        'text': text,
+        'tone': tone,
+        'instruction': instruction,
+        'language': language ?? (localeCode == 'en' ? 'en' : 'zh-CN'),
+      },
+      timeout: const Duration(seconds: 40),
+    );
+    return ((data as Json)['draftText'] as String? ?? '').trim();
+  }
+
+  bool isMessagePinned(String messageId) => pinnedMessageIds.contains(messageId);
+
+  int? messageSnoozedUntil(String messageId) {
+    final until = snoozedMessages[messageId];
+    if (until == null) return null;
+    if (until <= DateTime.now().millisecondsSinceEpoch) return null;
+    return until;
+  }
+
+  int get activeSnoozedCount {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return snoozedMessages.values.where((v) => v > now).length;
+  }
+
+  Future<void> loadMessageTriageState() async {
+    if (!authenticated) return;
+    final version = _sessionVersion;
+    try {
+      final data = await api.request('GET', '/messages/triage-state') as Json;
+      if (version != _sessionVersion) return;
+      final pins = ((data['pinnedIds'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toSet();
+      final rawSnoozed = (data['snoozed'] as Map?) ?? const {};
+      final snoozes = <String, int>{};
+      for (final entry in rawSnoozed.entries) {
+        final v = (entry.value as num?)?.toInt();
+        if (v != null) snoozes[entry.key.toString()] = v;
+      }
+      pinnedMessageIds = Set<String>.unmodifiable(pins);
+      snoozedMessages = Map<String, int>.unmodifiable(snoozes);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> setMessagePinned(MailSummary summary, bool pinned) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final prev = pinnedMessageIds;
+    final next = Set<String>.from(prev);
+    if (pinned) {
+      next.add(summary.id);
+    } else {
+      next.remove(summary.id);
+    }
+    pinnedMessageIds = Set<String>.unmodifiable(next);
+    notifyListeners();
+    try {
+      await api.request(
+        'PATCH',
+        '/messages/${Uri.encodeComponent(summary.id)}/pin',
+        body: {'pinned': pinned},
+      );
+    } catch (_) {
+      pinnedMessageIds = prev;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> setMessageSnoozed(MailSummary summary, int? until) async {
+    if (!authenticated) throw const ApiFailure('请先登录');
+    final prev = snoozedMessages;
+    final next = Map<String, int>.from(prev);
+    if (until == null || until <= DateTime.now().millisecondsSinceEpoch) {
+      next.remove(summary.id);
+    } else {
+      next[summary.id] = until;
+    }
+    snoozedMessages = Map<String, int>.unmodifiable(next);
+    notifyListeners();
+    try {
+      await api.request(
+        'PATCH',
+        '/messages/${Uri.encodeComponent(summary.id)}/snooze',
+        body: {'until': until},
+      );
+    } catch (_) {
+      snoozedMessages = prev;
+      notifyListeners();
+      rethrow;
+    }
   }
 
   Future<void> _refreshReadCounts(

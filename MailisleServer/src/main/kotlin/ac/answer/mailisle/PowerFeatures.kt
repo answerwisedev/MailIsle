@@ -684,3 +684,123 @@ class MediaProxyController {
         return null
     }
 }
+
+// --- Inbox Message Pin & Snooze (Cross-Device Triage State) ---
+
+data class PinInput(val pinned: Boolean)
+data class MessageSnoozeInput(val until: Long? = null)
+data class MessageTriageStateView(
+    val pinnedIds: List<String>,
+    val snoozed: Map<String, Long>,
+)
+
+@Service
+@DependsOnDatabaseInitialization
+class MessageTriageService(
+    private val jdbc: JdbcTemplate,
+    private val changes: ChangeFeed? = null,
+) {
+    private fun normalizeKey(raw: String): String {
+        val key = raw.trim()
+        if (key.isEmpty() || key.length > 255) throw ApiException(400, "邮件标识无效")
+        return key
+    }
+
+    fun state(ownerId: String): MessageTriageStateView {
+        val now = System.currentTimeMillis()
+        val pinnedIds = mutableListOf<String>()
+        val snoozed = linkedMapOf<String, Long>()
+        jdbc.query(
+            "SELECT message_key, pinned, snoozed_until FROM mail_message_triage WHERE owner_id=? ORDER BY updated_at DESC",
+            { rs ->
+                val key = rs.getString(1)
+                if (rs.getBoolean(2)) pinnedIds += key
+                val until = rs.getObject(3)?.let { (it as Number).toLong() }
+                if (until != null && until > now) snoozed[key] = until
+            },
+            ownerId,
+        )
+        return MessageTriageStateView(pinnedIds = pinnedIds, snoozed = snoozed)
+    }
+
+    fun setPinned(ownerId: String, messageKey: String, pinned: Boolean) {
+        val key = normalizeKey(messageKey)
+        val now = System.currentTimeMillis()
+        val existing = jdbc.query(
+            "SELECT snoozed_until FROM mail_message_triage WHERE owner_id=? AND message_key=?",
+            { rs, _ -> rs.getObject(1)?.let { (it as Number).toLong() } },
+            ownerId,
+            key,
+        )
+        val snoozedUntil = existing.firstOrNull()?.takeIf { it > now }
+        if (!pinned && snoozedUntil == null) {
+            jdbc.update("DELETE FROM mail_message_triage WHERE owner_id=? AND message_key=?", ownerId, key)
+        } else if (existing.isEmpty()) {
+            jdbc.update(
+                "INSERT INTO mail_message_triage(owner_id,message_key,pinned,snoozed_until,updated_at) VALUES(?,?,?,?,?)",
+                ownerId, key, pinned, snoozedUntil, now,
+            )
+        } else {
+            jdbc.update(
+                "UPDATE mail_message_triage SET pinned=?,updated_at=? WHERE owner_id=? AND message_key=?",
+                pinned, now, ownerId, key,
+            )
+        }
+        changes?.bump(ownerId)
+    }
+
+    fun setSnoozed(ownerId: String, messageKey: String, until: Long?) {
+        val key = normalizeKey(messageKey)
+        val now = System.currentTimeMillis()
+        val target = until?.takeIf { it > now }
+        val existing = jdbc.query(
+            "SELECT pinned FROM mail_message_triage WHERE owner_id=? AND message_key=?",
+            { rs, _ -> rs.getBoolean(1) },
+            ownerId,
+            key,
+        )
+        val pinned = existing.firstOrNull() == true
+        if (!pinned && target == null) {
+            jdbc.update("DELETE FROM mail_message_triage WHERE owner_id=? AND message_key=?", ownerId, key)
+        } else if (existing.isEmpty()) {
+            jdbc.update(
+                "INSERT INTO mail_message_triage(owner_id,message_key,pinned,snoozed_until,updated_at) VALUES(?,?,?,?,?)",
+                ownerId, key, pinned, target, now,
+            )
+        } else {
+            jdbc.update(
+                "UPDATE mail_message_triage SET snoozed_until=?,updated_at=? WHERE owner_id=? AND message_key=?",
+                target, now, ownerId, key,
+            )
+        }
+        changes?.bump(ownerId)
+    }
+}
+
+@RestController
+@RequestMapping("/api/v1/messages")
+class MessageTriageController(private val service: MessageTriageService) {
+    @GetMapping("/triage-state")
+    fun state(request: HttpServletRequest): ApiResponse<MessageTriageStateView> =
+        ApiResponse(data = service.state(owner(request).id))
+
+    @PatchMapping("/{id}/pin")
+    fun pin(
+        @PathVariable id: String,
+        @RequestBody input: PinInput,
+        request: HttpServletRequest,
+    ): ApiResponse<Boolean> {
+        service.setPinned(owner(request).id, id, input.pinned)
+        return ApiResponse(data = true)
+    }
+
+    @PatchMapping("/{id}/snooze")
+    fun snooze(
+        @PathVariable id: String,
+        @RequestBody input: MessageSnoozeInput,
+        request: HttpServletRequest,
+    ): ApiResponse<Boolean> {
+        service.setSnoozed(owner(request).id, id, input.until)
+        return ApiResponse(data = true)
+    }
+}

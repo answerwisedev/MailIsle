@@ -45,11 +45,15 @@ class _MessageReaderState extends State<MessageReader> {
   bool _quickSending = false;
   bool _translating = false;
   bool _showTranslated = true;
+  bool _summarizing = false;
+  bool _draftingAiReply = false;
   String? _historyEmailOverride;
   String? _downloading;
   String? _translateError;
+  String? _aiSummaryError;
   String _translateTargetLang = 'zh-CN';
   MailTranslation? _translation;
+  MailAiSummary? _aiSummary;
   MailDetail? _displayedMail;
   Future<MailDetail>? _overrideFuture;
   final List<MailDetail> _historyBackStack = [];
@@ -101,6 +105,9 @@ class _MessageReaderState extends State<MessageReader> {
       _translateError = null;
       _translating = false;
       _showTranslated = true;
+      _aiSummary = null;
+      _aiSummaryError = null;
+      _summarizing = false;
       _quickReply.clear();
     }
   }
@@ -336,6 +343,363 @@ class _MessageReaderState extends State<MessageReader> {
               _showTranslated = true;
             }),
           ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _summarizeCurrent(MailDetail mail) async {
+    final state = _maybeState(context);
+    if (state == null || _summarizing) return;
+    final bodyText = mailBodyDocument(mail).text.trim().isNotEmpty
+        ? mailBodyDocument(mail).text.trim()
+        : mail.bodyText.trim();
+    setState(() {
+      _summarizing = true;
+      _aiSummaryError = null;
+    });
+    try {
+      final result = await state.summarizeMail(
+        subject: mail.summary.subject,
+        from: mail.summary.from.name.isEmpty
+            ? mail.summary.from.email
+            : '${mail.summary.from.name} <${mail.summary.from.email}>',
+        text: bodyText,
+      );
+      if (!mounted) return;
+      setState(() {
+        _aiSummary = result;
+        _summarizing = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiSummaryError = e.toString();
+        _summarizing = false;
+      });
+    }
+  }
+
+  Future<void> _generateAiReply(
+    MailDetail mail,
+    String tone, {
+    String instruction = '',
+  }) async {
+    final state = _maybeState(context);
+    if (state == null || _draftingAiReply) return;
+    final bodyText = mailBodyDocument(mail).text.trim().isNotEmpty
+        ? mailBodyDocument(mail).text.trim()
+        : mail.bodyText.trim();
+    setState(() => _draftingAiReply = true);
+    try {
+      final draft = await state.draftAiReply(
+        subject: mail.summary.subject,
+        from: mail.summary.from.email,
+        text: bodyText,
+        tone: tone,
+        instruction: instruction,
+      );
+      if (!mounted) return;
+      if (draft.isNotEmpty) {
+        _quickReply.text = draft;
+        _quickReply.selection = TextSelection.collapsed(offset: draft.length);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              trCode(
+                state.localeCode,
+                '已生成 AI 回复草稿，确认后点击发送',
+                'AI reply draft ready — review before sending',
+              ),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _draftingAiReply = false);
+    }
+  }
+
+  Future<void> _pickAiReplyTone(MailDetail mail) async {
+    final state = _maybeState(context);
+    if (state == null || _draftingAiReply) return;
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Row(
+          children: [
+            Icon(Icons.auto_fix_high_outlined, color: accentColor(dialogContext)),
+            const SizedBox(width: 8),
+            Text(t('AI 智能回复草稿', 'AI Reply Draft')),
+          ],
+        ),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'POLITE_CONFIRM'),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.thumb_up_alt_outlined),
+              title: Text(t('礼貌确认收到并配合', 'Polite confirmation')),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'ASK_DETAILS'),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.help_outline_rounded),
+              title: Text(t('礼貌询问更多细节 / 时间', 'Ask for details')),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'DECLINE'),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.do_not_disturb_on_outlined),
+              title: Text(t('委婉谢绝', 'Politely decline')),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'BRIEF'),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.bolt_outlined),
+              title: Text(t('一句话简短回应', 'Brief acknowledgment')),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'CUSTOM'),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.edit_note_rounded),
+              title: Text(t('自定义回复要求…', 'Custom instruction…')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    if (picked == 'CUSTOM') {
+      final ctrl = TextEditingController();
+      final custom = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(t('告诉 AI 你想怎么回复', 'Describe your reply')),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            maxLines: 3,
+            decoration: InputDecoration(
+              hintText: t(
+                '例如：告知对方下周三下午 3 点有空，请发会议链接',
+                'e.g. Say I am free Wed 3pm and ask for a meeting link',
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(t('取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, ctrl.text.trim()),
+              child: Text(t('生成草稿', 'Draft')),
+            ),
+          ],
+        ),
+      );
+      ctrl.dispose();
+      if (custom == null || custom.isEmpty || !mounted) return;
+      await _generateAiReply(mail, 'CUSTOM', instruction: custom);
+      return;
+    }
+    await _generateAiReply(mail, picked);
+  }
+
+  Future<void> _exportPrintableHtml(MailDetail mail) async {
+    String esc(String s) => s
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+    final m = mail.summary;
+    final body = mail.bodyHtml?.trim().isNotEmpty == true
+        ? mail.bodyHtml!
+        : '<pre style="white-space:pre-wrap;font-family:inherit">${esc(mail.bodyText)}</pre>';
+    final html = '''<!doctype html>
+<html><head><meta charset="utf-8"><title>${esc(m.subject)}</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#142e2a;line-height:1.65}
+.hdr{border-bottom:1px solid #d4ded5;padding-bottom:14px;margin-bottom:20px;font-size:13px;color:#52635c}
+h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:none}}</style></head>
+<body><div class="hdr"><h1>${esc(m.subject)}</h1>
+<div><strong>From:</strong> ${esc(m.from.name)} &lt;${esc(m.from.email)}&gt;</div>
+<div><strong>To:</strong> ${esc(mail.to.map((e) => e.email).join(', '))}</div></div>
+<div>$body</div></body></html>''';
+    final safeName = m.subject
+        .replaceAll(RegExp(r'[^a-zA-Z0-9\u4e00-\u9fa5._-]+'), '_')
+        .trim();
+    final fileName =
+        '${safeName.isEmpty ? 'email' : safeName.substring(0, safeName.length > 44 ? 44 : safeName.length)}-print.html';
+    await saveMailAttachment(
+      context,
+      Uint8List.fromList(utf8.encode(html)),
+      fileName,
+      'text/html',
+    );
+  }
+
+  Widget _buildAiSummaryCard(
+    BuildContext context,
+    MailDetail mail,
+    String localeCode,
+  ) {
+    final accent = accentColor(context);
+    final summary = _aiSummary;
+    String t(String zh, String en) => trCode(localeCode, zh, en);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+      decoration: BoxDecoration(
+        color: softAccentBg(context),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, size: 16, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  t('AI 邮件摘要', 'AI Summary'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                tooltip: t('收起摘要', 'Close summary'),
+                icon: const Icon(Icons.close_rounded, size: 16),
+                onPressed: () => setState(() {
+                  _aiSummary = null;
+                  _aiSummaryError = null;
+                  _summarizing = false;
+                }),
+              ),
+            ],
+          ),
+          if (_summarizing) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  t('正在提炼邮件要点与待办…', 'Summarizing key points…'),
+                  style: TextStyle(fontSize: 12, color: mutedColor(context)),
+                ),
+              ],
+            ),
+          ] else if (_aiSummaryError != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _aiSummaryError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              onPressed: () => unawaited(_summarizeCurrent(mail)),
+              child: Text(t('重试摘要', 'Retry')),
+            ),
+          ] else if (summary != null) ...[
+            const SizedBox(height: 6),
+            SelectableText(
+              summary.summary,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                height: 1.55,
+                color: inkColor(context),
+              ),
+            ),
+            if (summary.keyPoints.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              for (final point in summary.keyPoints)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('• ', style: TextStyle(color: accent, fontWeight: FontWeight.w700)),
+                      Expanded(
+                        child: SelectableText(
+                          point,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.45,
+                            color: inkColor(context),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            if (summary.actionItems.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final item in summary.actionItems)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: surfaceBg(context),
+                        border: Border.all(color: borderLine(context)),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.check_circle_outline, size: 13, color: accent),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              item,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: inkColor(context),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
         ],
       ),
     );
@@ -995,6 +1359,41 @@ class _MessageReaderState extends State<MessageReader> {
                             ];
                           },
                         ),
+                      if (state != null && state.authenticated && wide)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _summarizing
+                              ? null
+                              : () {
+                                  if (_aiSummary != null) {
+                                    setState(() {
+                                      _aiSummary = null;
+                                      _aiSummaryError = null;
+                                    });
+                                  } else {
+                                    unawaited(_summarizeCurrent(mail));
+                                  }
+                                },
+                          tooltip: trCode(
+                            state.localeCode,
+                            _aiSummary != null ? '收起 AI 摘要' : 'AI 一键摘要',
+                            _aiSummary != null ? 'Hide AI summary' : 'AI Summary',
+                          ),
+                          icon: _summarizing
+                              ? const SizedBox.square(
+                                  dimension: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.auto_awesome_outlined,
+                                  size: 20,
+                                  color: _aiSummary != null
+                                      ? accentColor(context)
+                                      : null,
+                                ),
+                        ),
                       if (state != null && state.authenticated)
                         IconButton(
                           visualDensity: VisualDensity.compact,
@@ -1105,6 +1504,14 @@ class _MessageReaderState extends State<MessageReader> {
                           }
                           if (value == 'forward') {
                             unawaited(showCompose(context, forward: mail));
+                            return;
+                          }
+                          if (value == 'aiSummary') {
+                            unawaited(_summarizeCurrent(mail));
+                            return;
+                          }
+                          if (value == 'printHtml') {
+                            unawaited(_exportPrintableHtml(mail));
                             return;
                           }
                           if (!ready) return;
@@ -1259,6 +1666,35 @@ class _MessageReaderState extends State<MessageReader> {
                                 ),
                                 SizedBox(width: 10),
                                 Text('查看原始源码'),
+                              ],
+                            ),
+                          ),
+                          if (state != null && state.authenticated && !wide)
+                            const PopupMenuItem(
+                              value: 'aiSummary',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome_outlined,
+                                    size: 19,
+                                    color: muted,
+                                  ),
+                                  SizedBox(width: 10),
+                                  Text('AI 一键摘要'),
+                                ],
+                              ),
+                            ),
+                          const PopupMenuItem(
+                            value: 'printHtml',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.print_outlined,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                SizedBox(width: 10),
+                                Text('导出打印版 (HTML)'),
                               ],
                             ),
                           ),
@@ -1751,6 +2187,16 @@ class _MessageReaderState extends State<MessageReader> {
                                   ],
                                   const SizedBox(height: 22),
                                   const Divider(),
+                                  if (_summarizing ||
+                                      _aiSummary != null ||
+                                      _aiSummaryError != null) ...[
+                                    const SizedBox(height: 14),
+                                    _buildAiSummaryCard(
+                                      context,
+                                      mail,
+                                      state?.localeCode ?? 'zh',
+                                    ),
+                                  ],
                                   if (_translating ||
                                       _translation != null ||
                                       _translateError != null) ...[
@@ -1850,6 +2296,27 @@ class _MessageReaderState extends State<MessageReader> {
                       ),
                     ),
                     const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: trCode(
+                        state.localeCode,
+                        'AI 帮我拟回复',
+                        'AI reply draft',
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _draftingAiReply
+                          ? null
+                          : () => unawaited(_pickAiReplyTone(mail)),
+                      icon: _draftingAiReply
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              Icons.auto_fix_high_outlined,
+                              size: 19,
+                              color: accentColor(context),
+                            ),
+                    ),
                     IconButton(
                       tooltip: '展开完整写信器',
                       visualDensity: VisualDensity.compact,

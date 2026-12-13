@@ -229,6 +229,15 @@ CREATE TABLE IF NOT EXISTS mail_message_label (
     FOREIGN KEY (label_id) REFERENCES mail_label(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS mail_message_triage (
+    owner_id VARCHAR(36) NOT NULL,
+    message_key VARCHAR(255) NOT NULL,
+    pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    snoozed_until BIGINT,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (owner_id, message_key)
+);
+
 CREATE TABLE IF NOT EXISTS mail_rule (
     id VARCHAR(36) PRIMARY KEY,
     owner_id VARCHAR(36) NOT NULL,

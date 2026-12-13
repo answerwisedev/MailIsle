@@ -101,6 +101,7 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         jdbc.update("DELETE FROM push_preference WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM scheduled_send_attachment WHERE scheduled_id IN (SELECT id FROM scheduled_send WHERE owner_id=?)", ownerId)
         jdbc.update("DELETE FROM scheduled_send WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM mail_message_triage WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM mail_message_label WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM mail_label WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM mail_rule WHERE owner_id=?", ownerId)

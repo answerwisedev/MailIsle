@@ -834,3 +834,32 @@ String? extractSnippetPreview(String? bodyText) {
   if (cleaned.isEmpty) return null;
   return cleaned.length <= 160 ? cleaned : '${cleaned.substring(0, 159).trimRight()}…';
 }
+
+class MailAiSummary {
+  const MailAiSummary({
+    required this.summary,
+    required this.keyPoints,
+    required this.actionItems,
+    required this.provider,
+    this.cached = false,
+  });
+  final String summary;
+  final List<String> keyPoints;
+  final List<String> actionItems;
+  final String provider;
+  final bool cached;
+
+  factory MailAiSummary.fromJson(Json j) => MailAiSummary(
+    summary: j['summary'] as String? ?? '',
+    keyPoints: ((j['keyPoints'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .where((s) => s.trim().isNotEmpty)
+        .toList(),
+    actionItems: ((j['actionItems'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .where((s) => s.trim().isNotEmpty)
+        .toList(),
+    provider: j['provider'] as String? ?? 'ai-gateway',
+    cached: j['cached'] == true,
+  );
+}

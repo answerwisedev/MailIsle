@@ -98,6 +98,8 @@ Future<void> showKeyboardShortcutsDialog(
         (keys: ['E'], desc: t('归档当前邮件（可撤销）', 'Archive selected message')),
         (keys: ['⌫'], desc: t('移入垃圾箱', 'Move to Trash')),
         (keys: ['S'], desc: t('收藏 / 取消星标', 'Toggle star')),
+        (keys: ['P'], desc: t('置顶 / 取消置顶', 'Pin / unpin message')),
+        (keys: ['B'], desc: t('稍后提醒 (Snooze)', 'Snooze message')),
         (keys: ['U'], desc: t('标记未读 / 已读', 'Toggle read / unread')),
         (keys: ['T'], desc: t('原位翻译 / 切换原文', 'Translate / show original')),
       ],

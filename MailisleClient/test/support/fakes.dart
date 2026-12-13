@@ -187,6 +187,8 @@ AppState testState({
         return onDraftRequest(request);
       }
       if (path.endsWith('/starred') ||
+          path.endsWith('/pin') ||
+          path.endsWith('/messages/triage-state') ||
           path.endsWith('/trash') ||
           path.endsWith('/archive') ||
           path.endsWith('/spam') ||
@@ -263,6 +265,23 @@ AppState testState({
           'targetLang': body['targetLang'] ?? 'zh-CN',
           'provider': 'google',
           'truncated': false,
+        });
+      }
+      if (path.endsWith('/ai/summarize')) {
+        if (onMailAction != null) return onMailAction(request);
+        return jsonResponse({
+          'summary': '邮件核心摘要',
+          'keyPoints': ['要点一', '要点二'],
+          'actionItems': ['周五前回复确认'],
+          'provider': 'ai-gateway',
+          'cached': false,
+        });
+      }
+      if (path.endsWith('/ai/reply-draft')) {
+        if (onMailAction != null) return onMailAction(request);
+        return jsonResponse({
+          'draftText': '您好，已收到并确认，感谢告知。',
+          'provider': 'ai-gateway',
         });
       }
       if (path.endsWith('/contacts')) {

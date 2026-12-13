@@ -12,6 +12,7 @@ const mail = useMailStore()
 const filterUnread = ref(false)
 const filterStarred = ref(false)
 const filterAttachments = ref(false)
+const filterSnoozed = ref(false)
 const threadMode = ref(false)
 const expandedThreads = ref<Record<string, boolean>>({})
 const quickSearch = ref('')
@@ -147,15 +148,32 @@ const sourceMessages = computed(() =>
   filterLabelId.value ? labelResults.value : fullTextMode.value ? fullTextResults.value : mail.mailMessages
 )
 
+const pinnedSet = computed(() => new Set(mail.pinnedMessageIds))
+const activeSnoozedCount = computed(() => {
+  const now = Date.now()
+  return Object.values(mail.snoozedMessages).filter(v => v > now).length
+})
+function isSnoozed(id: string): boolean {
+  const until = mail.snoozedMessages[id]
+  return Boolean(until && until > Date.now())
+}
+
 const filteredMessages = computed(() => {
   const q = fullTextMode.value ? '' : quickSearch.value.trim().toLowerCase()
-  return sourceMessages.value.filter((msg) => {
+  const list = sourceMessages.value.filter((msg) => {
+    const snoozed = isSnoozed(msg.id)
+    if (filterSnoozed.value) {
+      if (!snoozed) return false
+    } else if (snoozed) {
+      return false
+    }
     if (filterUnread.value && !msg.unread) return false
     if (filterStarred.value && !msg.starred) return false
     if (filterAttachments.value && !(msg.attachmentNames && msg.attachmentNames.length > 0)) return false
     if (!q) return true
     const haystack = [
       msg.subject,
+      msg.snippet,
       msg.from?.name,
       msg.from?.email,
       ...(msg.to || []).map(a => `${a.name} ${a.email}`),
@@ -165,6 +183,14 @@ const filteredMessages = computed(() => {
       .toLowerCase()
     return haystack.includes(q)
   })
+  if (pinnedSet.value.size === 0 || list.length <= 1) return list
+  const pinned: MessageSummary[] = []
+  const regular: MessageSummary[] = []
+  for (const item of list) {
+    if (pinnedSet.value.has(item.id)) pinned.push(item)
+    else regular.push(item)
+  }
+  return [...pinned, ...regular]
 })
 
 function normalizeThreadKey(msg: MessageSummary): string {
@@ -268,6 +294,35 @@ async function quickToggleStar(msg: MessageSummary) {
   }
 }
 
+async function quickTogglePin(msg: MessageSummary) {
+  try {
+    await mail.setMailPinned(msg.id, !pinnedSet.value.has(msg.id))
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '置顶更新失败', 'error')
+  }
+}
+
+async function quickSnooze(msg: MessageSummary) {
+  if (isSnoozed(msg.id)) {
+    await mail.setMailSnoozed(msg.id, null).catch(err => mail.showToast(err instanceof Error ? err.message : '取消提醒失败', 'error'))
+    return
+  }
+  const choice = window.prompt('输入稍后提醒选项：1=3小时后，2=今晚19:00，3=明早09:00，4=下周一09:00', '3')
+  if (!choice) return
+  const now = new Date()
+  let target = new Date(now.getTime() + 3 * 3600_000)
+  if (choice.trim() === '2') {
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 19, 0, 0)
+    if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1)
+  } else if (choice.trim() === '3') {
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0)
+  } else if (choice.trim() === '4') {
+    const delta = (8 - now.getDay()) % 7 || 7
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta, 9, 0, 0)
+  }
+  await mail.setMailSnoozed(msg.id, target.getTime()).catch(err => mail.showToast(err instanceof Error ? err.message : '设置提醒失败', 'error'))
+}
+
 async function quickArchive(msg: MessageSummary) {
   try {
     await mail.archiveMail(msg.id)
@@ -306,13 +361,15 @@ function closeContextMenu() {
   contextMenu.value = null
 }
 
-function runContextAction(action: 'open' | 'seen' | 'star' | 'archive' | 'spam' | 'trash') {
+function runContextAction(action: 'open' | 'seen' | 'star' | 'pin' | 'snooze' | 'archive' | 'spam' | 'trash') {
   const target = contextMenu.value?.msg
   contextMenu.value = null
   if (!target) return
   if (action === 'open') emit('openMessage', target)
   else if (action === 'seen') quickToggleSeen(target)
   else if (action === 'star') quickToggleStar(target)
+  else if (action === 'pin') quickTogglePin(target)
+  else if (action === 'snooze') quickSnooze(target)
   else if (action === 'archive') quickArchive(target)
   else if (action === 'spam') quickSpam(target)
   else if (action === 'trash') quickTrash(target)
@@ -388,6 +445,12 @@ function onWindowKeydown(e: KeyboardEvent) {
   } else if (e.key === 's') {
     e.preventDefault()
     quickToggleStar(active)
+  } else if (e.key === 'p') {
+    e.preventDefault()
+    quickTogglePin(active)
+  } else if (e.key === 'b') {
+    e.preventDefault()
+    quickSnooze(active)
   } else if (e.key === 'u') {
     e.preventDefault()
     quickToggleSeen(active)
@@ -431,6 +494,7 @@ onMounted(() => {
   if (mail.mailMessages.length === 0 && mail.accounts.length > 0) {
     mail.loadMailList(null, 'INBOX')
   }
+  mail.refreshMessageTriageState()
   window.addEventListener('keydown', onWindowKeydown)
   window.addEventListener('click', closeContextMenu)
 })
@@ -523,6 +587,16 @@ onBeforeUnmount(() => {
         @click="filterAttachments = !filterAttachments"
       >
         含附件
+      </button>
+
+      <button
+        v-if="activeSnoozedCount > 0 || filterSnoozed"
+        type="button"
+        class="rounded-lg border px-2.5 py-1.5 font-medium"
+        :class="filterSnoozed ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+        @click="filterSnoozed = !filterSnoozed"
+      >
+        ⏰ 稍后提醒 ({{ activeSnoozedCount }})
       </button>
 
       <button
@@ -785,6 +859,7 @@ onBeforeUnmount(() => {
               <span class="truncate text-sm text-[#142e2a]" :class="msg.unread ? 'font-bold' : 'font-medium'">
                 {{ msg.subject || '(无主题)' }}
               </span>
+              <span v-if="pinnedSet.has(msg.id)" class="text-xs text-[#145a46]" title="已置顶">📌</span>
               <span v-if="msg.starred" class="text-xs text-[#b57c16]">★</span>
               <span v-if="msg.attachmentNames?.length" class="text-[11px] text-[#52635c]">📎</span>
               <span
@@ -831,6 +906,14 @@ onBeforeUnmount(() => {
             {{ msg.starred ? '★' : '☆' }}
           </button>
           <button
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[#145a46] hover:bg-[#e8f3ea]"
+            :title="pinnedSet.has(msg.id) ? '取消置顶 (P)' : '置顶 (P)'"
+            @click.stop="quickTogglePin(msg)"
+          >
+            📌
+          </button>
+          <button
             v-if="!msg.inTrash"
             type="button"
             class="rounded px-1.5 py-0.5 text-[11px] text-[#142e2a] hover:bg-[#e9f1e9]"
@@ -867,6 +950,12 @@ onBeforeUnmount(() => {
       </button>
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('star')">
         <span>{{ contextMenu.msg.starred ? '取消星标' : '添加星标' }}</span><span class="text-[10px] text-[#52635c]">S</span>
+      </button>
+      <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('pin')">
+        <span>{{ pinnedSet.has(contextMenu.msg.id) ? '取消置顶' : '置顶邮件' }}</span><span class="text-[10px] text-[#52635c]">P</span>
+      </button>
+      <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('snooze')">
+        <span>{{ isSnoozed(contextMenu.msg.id) ? '取消稍后提醒' : '稍后提醒…' }}</span><span class="text-[10px] text-[#52635c]">B</span>
       </button>
       <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('archive')">
         <span>归档</span><span class="text-[10px] text-[#52635c]">E</span>
