@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mailisle/main.dart';
 import 'package:mailisle/models.dart';
+import 'package:mailisle/app_state.dart';
 import 'package:mailisle/ui/compose_dialog.dart';
 import 'package:provider/provider.dart';
 
@@ -239,6 +240,38 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('已归档'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('logout after saved session refreshes status and shows registration', (
+    tester,
+  ) async {
+    final state = testState(withAccount: true, allowRegistration: true);
+    addTearDown(state.dispose);
+    final url = defaultServerUrl();
+    await state.storage.setToken(url, 'test-session');
+    await state.storage.setPreference(
+      'owner:$url',
+      jsonEncode({
+        'id': 'owner',
+        'username': 'tester',
+        'expiresAt': DateTime.now()
+            .add(const Duration(days: 1))
+            .millisecondsSinceEpoch,
+      }),
+    );
+    await state.start();
+    expect(state.authenticated, isTrue);
+    expect(state.allowRegistration, isFalse);
+
+    await tester.pumpWidget(MailIsleApp(state: state, autoSync: false));
+    await tester.pumpAndSettle();
+
+    await state.logout(remote: false);
+    await tester.pumpAndSettle();
+
+    expect(state.allowRegistration, isTrue);
+    expect(find.text('注册账号'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

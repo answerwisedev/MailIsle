@@ -128,6 +128,7 @@ http.Response jsonResponse(dynamic data, [int status = 200]) => http.Response(
 AppState testState({
   ClientStorage? storage,
   bool initialized = true,
+  bool allowRegistration = false,
   bool withAccount = false,
   void Function()? onSystemStatus,
   Json Function()? onCapabilities,
@@ -369,7 +370,10 @@ AppState testState({
       }
       if (path.endsWith('/system/status')) {
         onSystemStatus?.call();
-        return jsonResponse({'initialized': initialized});
+        return jsonResponse({
+          'initialized': initialized,
+          'allowRegistration': allowRegistration,
+        });
       }
       if (path.endsWith('/auth/me')) {
         return onAuthMe == null

@@ -498,6 +498,30 @@ class AppState extends ChangeNotifier {
         _verifiedLoginServer == normalized;
   }
 
+  Future<void>? _statusCheckTask;
+
+  Future<void> ensureServerStatus() {
+    if (authenticated || starting || canReuseLoginServer(serverUrl)) {
+      return Future<void>.value();
+    }
+    return _statusCheckTask ??= () async {
+      final client = api;
+      final currentServer = serverUrl;
+      try {
+        final status = await _serverStatus(client);
+        if (authenticated || serverUrl != currentServer) return;
+        initialized = status.initialized;
+        allowRegistration = status.allowRegistration;
+        offline = false;
+        notifyListeners();
+      } catch (_) {
+        // Keep current login form state if server status is temporarily unreachable.
+      } finally {
+        _statusCheckTask = null;
+      }
+    }();
+  }
+
   Future<void> connect(String value) async {
     final normalized = normalizeServerUrl(value);
     final next = _apiFactory(normalized);

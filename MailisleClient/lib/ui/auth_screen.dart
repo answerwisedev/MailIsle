@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -26,8 +28,12 @@ class _AuthScreenState extends State<AuthScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_bound) {
-      _server.text = context.read<AppState>().serverUrl;
+      final state = context.read<AppState>();
+      _server.text = state.serverUrl;
       _bound = true;
+      if (!state.starting && !state.canReuseLoginServer(state.serverUrl)) {
+        unawaited(state.ensureServerStatus());
+      }
     }
   }
 
