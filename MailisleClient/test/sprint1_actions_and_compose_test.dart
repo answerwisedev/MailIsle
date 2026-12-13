@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mailisle/main.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/ui/compose_dialog.dart';
 import 'package:provider/provider.dart';
@@ -200,6 +201,44 @@ void main() {
     expect(fwdSubject.controller!.text, 'Fwd: 跨平台邮件测试');
     expect(find.textContaining('report.txt'), findsOneWidget);
     expect(find.textContaining('inline.png'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('swipe archive snackbar auto-dismisses instead of persisting', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = testState(withAccount: true);
+    addTearDown(state.dispose);
+    await state.start();
+    await state.authenticate('tester', 'test-password-long');
+    await tester.pumpWidget(MailIsleApp(state: state, autoSync: false));
+    await tester.pumpAndSettle();
+
+    // Switch from conversation mode to classic mail list on narrow viewport if needed.
+    final mailViewBtn = find.byTooltip('邮件视图');
+    if (mailViewBtn.evaluate().isNotEmpty) {
+      await tester.tap(mailViewBtn);
+      await tester.pumpAndSettle();
+    }
+
+    final dismissible = find.byType(Dismissible).first;
+    expect(dismissible, findsOneWidget);
+    await tester.drag(dismissible, const Offset(-320, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已归档'), findsOneWidget);
+    expect(find.text('撤销'), findsOneWidget);
+    final snack = tester.widget<SnackBar>(find.byType(SnackBar));
+    expect(snack.persist, isFalse);
+
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('已归档'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

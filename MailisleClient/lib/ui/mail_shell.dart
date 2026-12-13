@@ -334,7 +334,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     _pendingArchiveTimers.remove(m.id)?.cancel();
     _pendingArchiveItems[m.id] = m;
     setState(() => _pendingArchiveIds.add(m.id));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? snackController;
     Future<void> commit() async {
+      if (mounted) snackController?.close();
       _pendingArchiveTimers.remove(m.id);
       final target = _pendingArchiveItems.remove(m.id);
       if (target == null) return;
@@ -353,15 +357,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       const Duration(milliseconds: 3200),
       () => unawaited(commit()),
     );
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
+    snackController = messenger?.showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
+        persist: false,
         duration: const Duration(seconds: 3),
-        content: const Text('已归档'),
+        content: Text(trCode(state.localeCode, '已归档', 'Archived')),
         action: SnackBarAction(
-          label: '撤销',
+          label: trCode(state.localeCode, '撤销', 'Undo'),
           onPressed: () {
             _pendingArchiveTimers.remove(m.id)?.cancel();
             _pendingArchiveItems.remove(m.id);
