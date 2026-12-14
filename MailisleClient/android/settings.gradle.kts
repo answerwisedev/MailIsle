@@ -26,4 +26,6 @@ plugins {
 
 include(":app")
 
-if (providers.gradleProperty("mailisleFirebaseConfig").isPresent) include(":push-support")
+if (providers.gradleProperty("mailisleFirebaseConfig").isPresent || file("app/google-services.json").exists()) {
+    include(":push-support")
+}

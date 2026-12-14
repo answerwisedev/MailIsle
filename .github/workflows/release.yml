@@ -64,7 +64,11 @@ jobs:
         working-directory: MailisleClient
         run: |
           flutter pub get
-          flutter build apk --release
+          EXTRA_ARGS=""
+          if [ -f android/app/google-services.json ]; then
+            EXTRA_ARGS="--dart-define=MAILISLE_MOBILE_PUSH=true"
+          fi
+          flutter build apk --release $EXTRA_ARGS
           cp build/app/outputs/flutter-apk/app-release.apk ../mailisle-android.apk
       - uses: actions/upload-artifact@v4
         with:
