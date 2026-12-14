@@ -26,7 +26,14 @@ jobs:
       - name: Stage release artifact
         run: |
           mkdir -p dist
-          cp MailisleServer/build/libs/mailisle-server-*.jar dist/mailisle-server.jar
+          JAR_PATH=$(find MailisleServer/build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' | head -n 1)
+          if [ -z "$JAR_PATH" ]; then
+            echo "No bootJar found under MailisleServer/build/libs:"
+            ls -la MailisleServer/build/libs || true
+            exit 1
+          fi
+          cp "$JAR_PATH" dist/mailisle-server.jar
+          ls -lh dist/mailisle-server.jar
       - uses: actions/upload-artifact@v4
         with:
           name: mailisle-server-jar
@@ -138,7 +145,8 @@ jobs:
           flutter pub get
           flutter build macos --release
           cd build/macos/Build/Products/Release
-          zip -ry ../../../../../mailisle-macos.zip *.app
+          zip -ry "$GITHUB_WORKSPACE/mailisle-macos.zip" *.app
+          ls -lh "$GITHUB_WORKSPACE/mailisle-macos.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: mailisle-macos
