@@ -4074,6 +4074,81 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<AttachmentHubPage> loadAttachmentsHub({
+    String? accountId,
+    String type = 'all',
+    String? query,
+    int limit = 80,
+    int offset = 0,
+  }) async {
+    final data = await api.request(
+      'GET',
+      '/attachments',
+      query: {
+        if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
+        'type': type,
+        if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+        'limit': '$limit',
+        'offset': '$offset',
+      },
+    );
+    return AttachmentHubPage.fromJson((data as Json?) ?? const {});
+  }
+
+  Future<SubscriptionHubPage> loadSubscriptionsHub({
+    String? accountId,
+    String? query,
+    int limit = 60,
+  }) async {
+    final data = await api.request(
+      'GET',
+      '/subscriptions',
+      query: {
+        if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
+        if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+        'limit': '$limit',
+      },
+    );
+    return SubscriptionHubPage.fromJson((data as Json?) ?? const {});
+  }
+
+  Future<UnsubscribeResult> unsubscribeSubscription({
+    String? messageId,
+    String? senderEmail,
+  }) async {
+    final data = await api.request(
+      'POST',
+      '/subscriptions/unsubscribe',
+      body: {
+        if (messageId != null && messageId.isNotEmpty) 'messageId': messageId,
+        if (senderEmail != null && senderEmail.isNotEmpty)
+          'senderEmail': senderEmail,
+      },
+    );
+    return UnsubscribeResult.fromJson((data as Json?) ?? const {});
+  }
+
+  Future<BatchMailResult> cleanupSubscription(
+    String senderEmail, {
+    String action = 'ARCHIVE',
+    String? accountId,
+  }) async {
+    final data = await api.request(
+      'POST',
+      '/subscriptions/cleanup',
+      body: {
+        'senderEmail': senderEmail,
+        'action': action,
+        if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
+      },
+    );
+    final res = BatchMailResult.fromJson((data as Json?) ?? const {});
+    if (res.succeeded.isNotEmpty) {
+      await refresh(force: true);
+    }
+    return res;
+  }
+
   @override
   void dispose() {
     _invalidateSessionReads();

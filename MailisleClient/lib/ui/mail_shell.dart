@@ -10,6 +10,7 @@ import '../platform/desktop_notifications.dart';
 import 'account_dialog.dart';
 import 'compose_dialog.dart';
 import 'desktop_efficiency.dart';
+import 'hub_dialogs.dart';
 import 'message_reader.dart';
 import 'settings_dialog.dart';
 import 'theme.dart';
@@ -394,6 +395,26 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openById(AppState state, String id) async {
+    final isWide = MediaQuery.sizeOf(context).width >= 1020;
+    final match = state.messages.where((m) => m.id == id).firstOrNull;
+    if (match != null) {
+      _open(match, isWide);
+      return;
+    }
+    try {
+      final raw = await state.api.request(
+        'GET',
+        '/messages/${Uri.encodeComponent(id)}',
+      );
+      if (!mounted || raw is! Json) return;
+      final detail = MailDetail.fromJson(raw);
+      _open(detail.summary, isWide);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   void _open(MailSummary summary, bool wide) {
     final state = context.read<AppState>();
     final inTrash = state.isTrashMessage(summary);
@@ -666,6 +687,36 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   style: const TextStyle(fontSize: 13, color: muted),
                 ),
                 onTap: () => showCompose(context),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.attach_file_rounded,
+                  size: 19,
+                  color: muted,
+                ),
+                title: Text(
+                  trCode(state.localeCode, '附件中心', 'Attachments'),
+                  style: const TextStyle(fontSize: 13, color: muted),
+                ),
+                onTap: () => showAttachmentsHubDialog(
+                  context,
+                  onOpenMessage: (id) => _openById(state, id),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.unsubscribe_outlined,
+                  size: 19,
+                  color: muted,
+                ),
+                title: Text(
+                  trCode(state.localeCode, '订阅管理', 'Subscriptions'),
+                  style: const TextStyle(fontSize: 13, color: muted),
+                ),
+                onTap: () => showSubscriptionsHubDialog(
+                  context,
+                  onOpenMessage: (id) => _openById(state, id),
+                ),
               ),
             ],
           ),

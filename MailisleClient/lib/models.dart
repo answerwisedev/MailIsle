@@ -863,3 +863,140 @@ class MailAiSummary {
     cached: j['cached'] == true,
   );
 }
+
+class AttachmentHubItem {
+  const AttachmentHubItem({
+    required this.messageId,
+    required this.downloadMessageId,
+    required this.accountId,
+    required this.accountName,
+    required this.subject,
+    required this.fromName,
+    required this.fromEmail,
+    required this.receivedAt,
+    required this.part,
+    required this.name,
+    required this.contentType,
+    required this.size,
+    required this.category,
+    this.needsDetail = false,
+  });
+
+  final String messageId,
+      downloadMessageId,
+      accountId,
+      accountName,
+      subject,
+      fromName,
+      fromEmail;
+  final int receivedAt, size;
+  final String? part;
+  final String name, contentType, category;
+  final bool needsDetail;
+
+  String get fromLabel => fromName.trim().isNotEmpty ? fromName : fromEmail;
+
+  factory AttachmentHubItem.fromJson(Json j) {
+    final from = (j['from'] as Json?) ?? const {};
+    return AttachmentHubItem(
+      messageId: j['messageId'] as String? ?? '',
+      downloadMessageId:
+          j['downloadMessageId'] as String? ?? j['messageId'] as String? ?? '',
+      accountId: j['accountId'] as String? ?? '',
+      accountName: j['accountName'] as String? ?? '',
+      subject: j['subject'] as String? ?? '',
+      fromName: from['name'] as String? ?? '',
+      fromEmail: from['email'] as String? ?? '',
+      receivedAt: (j['receivedAt'] as num?)?.toInt() ?? 0,
+      part: j['part'] as String?,
+      name: j['name'] as String? ?? 'attachment',
+      contentType: j['contentType'] as String? ?? 'application/octet-stream',
+      size: (j['size'] as num?)?.toInt() ?? 0,
+      category: j['category'] as String? ?? 'other',
+      needsDetail: j['needsDetail'] == true,
+    );
+  }
+}
+
+class AttachmentHubPage {
+  const AttachmentHubPage({
+    required this.items,
+    required this.total,
+    required this.hasMore,
+    required this.counts,
+  });
+  final List<AttachmentHubItem> items;
+  final int total;
+  final bool hasMore;
+  final Map<String, int> counts;
+
+  factory AttachmentHubPage.fromJson(Json j) => AttachmentHubPage(
+    items: ((j['items'] as List?) ?? const [])
+        .map((e) => AttachmentHubItem.fromJson(e as Json))
+        .toList(),
+    total: (j['total'] as num?)?.toInt() ?? 0,
+    hasMore: j['hasMore'] == true,
+    counts: ((j['counts'] as Map?) ?? const {}).map(
+      (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+    ),
+  );
+}
+
+class SubscriptionItem {
+  const SubscriptionItem({
+    required this.senderEmail,
+    required this.senderName,
+    required this.domain,
+    required this.messageCount,
+    required this.unreadCount,
+    required this.latestReceivedAt,
+    required this.latestSubject,
+    required this.sampleMessageId,
+    required this.canUnsubscribe,
+    required this.oneClickUnsubscribe,
+    this.unsubscribeUrl,
+    required this.accountIds,
+  });
+
+  final String senderEmail, senderName, domain, latestSubject, sampleMessageId;
+  final int messageCount, unreadCount, latestReceivedAt;
+  final bool canUnsubscribe, oneClickUnsubscribe;
+  final String? unsubscribeUrl;
+  final List<String> accountIds;
+
+  factory SubscriptionItem.fromJson(Json j) => SubscriptionItem(
+    senderEmail: j['senderEmail'] as String? ?? '',
+    senderName: j['senderName'] as String? ?? '',
+    domain: j['domain'] as String? ?? '',
+    messageCount: (j['messageCount'] as num?)?.toInt() ?? 0,
+    unreadCount: (j['unreadCount'] as num?)?.toInt() ?? 0,
+    latestReceivedAt: (j['latestReceivedAt'] as num?)?.toInt() ?? 0,
+    latestSubject: j['latestSubject'] as String? ?? '',
+    sampleMessageId: j['sampleMessageId'] as String? ?? '',
+    canUnsubscribe: j['canUnsubscribe'] == true,
+    oneClickUnsubscribe: j['oneClickUnsubscribe'] == true,
+    unsubscribeUrl: j['unsubscribeUrl'] as String?,
+    accountIds: ((j['accountIds'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(),
+  );
+}
+
+class SubscriptionHubPage {
+  const SubscriptionHubPage({
+    required this.items,
+    required this.totalSenders,
+    required this.totalMessages,
+  });
+
+  final List<SubscriptionItem> items;
+  final int totalSenders, totalMessages;
+
+  factory SubscriptionHubPage.fromJson(Json j) => SubscriptionHubPage(
+    items: ((j['items'] as List?) ?? const [])
+        .map((e) => SubscriptionItem.fromJson(e as Json))
+        .toList(),
+    totalSenders: (j['totalSenders'] as num?)?.toInt() ?? 0,
+    totalMessages: (j['totalMessages'] as num?)?.toInt() ?? 0,
+  );
+}

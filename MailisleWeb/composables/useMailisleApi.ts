@@ -614,6 +614,36 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
           language: input.language || 'zh-CN'
         },
         timeoutMs: 40_000
+      }),
+
+    // Attachments Hub & Subscriptions Hub
+    listAttachmentsHub: (params: { accountId?: string | null; type?: string; q?: string; limit?: number; offset?: number } = {}) => {
+      const sp = new URLSearchParams()
+      if (params.accountId) sp.set('accountId', params.accountId)
+      if (params.type) sp.set('type', params.type)
+      if (params.q?.trim()) sp.set('q', params.q.trim())
+      sp.set('limit', String(params.limit || 80))
+      sp.set('offset', String(params.offset || 0))
+      return request<AttachmentHubPage>(`/api/v1/attachments?${sp.toString()}`)
+    },
+    listSubscriptionsHub: (params: { accountId?: string | null; q?: string; limit?: number } = {}) => {
+      const sp = new URLSearchParams()
+      if (params.accountId) sp.set('accountId', params.accountId)
+      if (params.q?.trim()) sp.set('q', params.q.trim())
+      sp.set('limit', String(params.limit || 60))
+      return request<SubscriptionHubPage>(`/api/v1/subscriptions?${sp.toString()}`)
+    },
+    unsubscribeSubscription: (input: { messageId?: string; senderEmail?: string }) =>
+      request<UnsubscribeResult>('/api/v1/subscriptions/unsubscribe', {
+        method: 'POST',
+        body: input,
+        timeoutMs: 30_000
+      }),
+    cleanupSubscription: (input: { senderEmail: string; action: 'ARCHIVE' | 'TRASH'; accountId?: string | null }) =>
+      request<BatchMailResult>('/api/v1/subscriptions/cleanup', {
+        method: 'POST',
+        body: input,
+        timeoutMs: 60_000
       })
   }
 }

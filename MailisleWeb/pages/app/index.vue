@@ -34,6 +34,19 @@ const showAccountsModal = ref(false)
 const showDraftsModal = ref(false)
 const showScheduledModal = ref(false)
 const showProductivityModal = ref(false)
+const hubModalTab = ref<'attachments' | 'subscriptions' | null>(null)
+
+async function openMessageByIdFromHub(id: string) {
+  const existing = mail.messages.find((m) => m.id === id)
+  if (existing) {
+    await openMailSummary(existing)
+    return
+  }
+  const detail = await auth.api.getMessageDetail(id)
+  if (detail?.summary) {
+    await openMailSummary(detail.summary)
+  }
+}
 const showComposeModal = ref(false)
 const composeMode = ref<'new' | 'reply' | 'replyAll' | 'forward' | 'draft'>('new')
 const composeReplyDetail = ref<MessageDetail | null>(null)
@@ -487,6 +500,13 @@ async function runRemoteHistorySearch(append = false) {
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          @click="hubModalTab = 'attachments'"
+        >
+          {{ ui.t('附件/订阅', 'Hub') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showProductivityModal = true"
         >
           {{ ui.t('标签/规则/模板', 'Tools') }}
@@ -911,6 +931,13 @@ async function runRemoteHistorySearch(append = false) {
     <AppProductivityModal
       v-if="showProductivityModal"
       @close="showProductivityModal = false"
+    />
+
+    <AppHubModal
+      v-if="hubModalTab"
+      :initial-tab="hubModalTab"
+      @close="hubModalTab = null"
+      @open-message-id="openMessageByIdFromHub"
     />
   </div>
 </template>

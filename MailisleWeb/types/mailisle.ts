@@ -565,3 +565,47 @@ export interface MessageTriageState {
   pinnedIds: string[]
   snoozed: Record<string, number>
 }
+
+export interface AttachmentHubItem {
+  messageId: string
+  downloadMessageId: string
+  accountId: string
+  accountName: string
+  subject: string
+  from: MailAddress
+  receivedAt: number
+  part: string | null
+  name: string
+  contentType: string
+  size: number
+  category: 'image' | 'pdf' | 'document' | 'archive' | 'other' | string
+  needsDetail?: boolean
+}
+
+export interface AttachmentHubPage {
+  items: AttachmentHubItem[]
+  total: number
+  hasMore: boolean
+  counts: Record<string, number>
+}
+
+export interface SubscriptionItem {
+  senderEmail: string
+  senderName: string
+  domain: string
+  messageCount: number
+  unreadCount: number
+  latestReceivedAt: number
+  latestSubject: string
+  sampleMessageId: string
+  canUnsubscribe: boolean
+  oneClickUnsubscribe: boolean
+  unsubscribeUrl?: string | null
+  accountIds: string[]
+}
+
+export interface SubscriptionHubPage {
+  items: SubscriptionItem[]
+  totalSenders: number
+  totalMessages: number
+}
