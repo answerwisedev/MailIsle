@@ -1,80 +1,134 @@
 <div align="center">
 
+<img src="docs/assets/logo.png" alt="MailIsle Logo" width="84" height="84" />
+
 # 信屿 · MailIsle
 
-**开源、可自托管的多邮箱聚合客户端与邮件应用网关，跨端同步、隐私优先。**
+**开源、可自托管的多邮箱聚合客户端与邮件应用网关。**
 
-[![License](https://img.shields.io/badge/License-Apache--2.0-1f6f5f.svg)](LICENSE)
-[![Website](https://img.shields.io/badge/官方云服务-mailisle.com-1f6f5f.svg)](https://mailisle.com)
-[![Client](https://img.shields.io/badge/客户端-Flutter%20(iOS%20%7C%20Android%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20HarmonyOS)-02569B.svg)](MailisleClient)
-[![Server](https://img.shields.io/badge/服务端-Kotlin%20%2B%20Spring%20Boot-7F52FF.svg)](MailisleServer)
-[![Web](https://img.shields.io/badge/Web-Nuxt%203%20SSR-00DC82.svg)](MailisleWeb)
+统一管理 **IMAP、SMTP、JMAP、Gmail 与 Outlook** 邮箱 —— 覆盖 **iOS、Android、macOS、Windows、Linux、HarmonyOS 与 Web**。
+
+[![License](https://img.shields.io/badge/License-Apache--2.0-1f6f5f?style=flat-square)](LICENSE)
+[![Official Cloud](https://img.shields.io/badge/官方云服务-mailisle.com-1f6f5f?style=flat-square)](https://mailisle.com)
+[![Flutter](https://img.shields.io/badge/客户端-Flutter-02569B?style=flat-square&logo=flutter&logoColor=white)](MailisleClient)
+[![Kotlin](https://img.shields.io/badge/服务端-Kotlin%20%2B%20Spring%20Boot-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](MailisleServer)
+[![Nuxt 3](https://img.shields.io/badge/Web-Nuxt%203-00DC82?style=flat-square&logo=nuxtdotjs&logoColor=white)](MailisleWeb)
 
 [English](README.md) · **简体中文**
 
-[官方网站](https://mailisle.com) · [GitHub](https://github.com/answerwisedev/MailIsle) · [CNB 镜像](https://cnb.cool/answer/MailIsle) · [自托管部署](docs/cnb-deployment.md) · [系统架构](docs/architecture.md) · [API 文档](docs/api.md)
+[官方网站](https://mailisle.com) · [核心特性](#-核心特性) · [快速开始](#-快速开始) · [架构概览](#-架构概览) · [文档索引](#-文档索引)
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-dark.jpg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/desktop-light.jpg" />
+  <img alt="信屿桌面端统一收件箱" src="docs/assets/desktop-light.jpg" width="92%" />
+</picture>
 
 </div>
 
 ---
 
-## 简介
+## ✨ 核心特性
 
-**信屿（MailIsle）** 是一套跨平台多邮箱聚合客户端与应用网关，覆盖 **iOS、Android、macOS、Windows、Linux、HarmonyOS 与 Web**。它通过 `MailisleServer` 统一管理你的多个 **IMAP/SMTP、JMAP、Gmail 与 Outlook** 邮箱，跨设备同步已连接邮箱、草稿、附件、标签、置顶与阅读状态。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📬 多邮箱统一收件箱</h3>
+      接入 <b>IMAP/SMTP</b>、<b>JMAP</b>、<b>Gmail</b> 与 <b>Outlook</b>（OAuth2 + PKCE），支持 MX 自动识别，一键按<i>人际</i>、<i>通知</i>、<i>未读</i>、<i>收藏</i>、<i>附件</i>、<i>置顶</i>、<i>稍后提醒</i>精准筛选。
+    </td>
+    <td width="50%" valign="top">
+      <h3>🌐 原位翻译与按需 AI 助手</h3>
+      在原邮件 HTML 中<b>原位翻译</b>，完整保留样式、按钮与内联图片；按需生成 <b>AI 邮件摘要</b>与<b>多语气智能回复草稿</b>，正文不留存不训练。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⌨️ 桌面旗舰效率</h3>
+      全套快捷键（<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>）、悬停快捷操作、右键菜单、可拖拽三栏布局、列表密度切换与字号缩放。
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔄 跨设备无缝同步</h3>
+      同一账号登录即同步所有已连接邮箱、草稿与附件、已读状态、置顶、稍后提醒、彩色标签、过滤规则与常用模板。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🛡️ 拥抱标准邮件协议</h3>
+      SPF/DKIM/DMARC 认证标识、RFC 8058 一键退订、RFC 5546 <code>.ics</code> 日历邀请 RSVP、5 秒发送撤回、定时发送与防重复投递保护。
+    </td>
+    <td width="50%" valign="top">
+      <h3>☁️ 官方云与自托管自由切换</h3>
+      可直接注册使用 <a href="https://mailisle.com">mailisle.com</a> 官方云服务，也可 1 分钟 Docker 自托管并在登录页随时切换服务器地址。
+    </td>
+  </tr>
+</table>
 
-你可以直接使用官方云服务（[`mailisle.com`](https://mailisle.com)，开放注册并支持应用内永久注销账号），也可以用 Docker 几分钟部署自己的私有实例，在登录页随时一键切换服务器地址。
-
-> 信屿是**经过身份认证的邮件客户端与应用网关**，并非 SMTP/MX 邮件服务器；邮件收投仍由你的既有邮箱服务商或自建邮箱（Gmail、iCloud、Outlook、Fastmail、QQ、163、Stalwart、mailcow、企业邮箱等）负责。
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="docs/assets/mobile-light.jpg" alt="移动端浅色模式" width="230" /><br /><sub><b>移动端 · 浅色</b></sub></td>
+      <td align="center"><img src="docs/assets/mobile-dark.jpg" alt="移动端深色模式" width="230" /><br /><sub><b>移动端 · 深色</b></sub></td>
+    </tr>
+  </table>
+</div>
 
 ---
 
-## 核心特性
+## 📱 平台与协议支持
 
-### 多邮箱统一收件箱与智能分流
-- **全协议接入**：支持 Gmail / Outlook（OAuth2 + PKCE）、iCloud、Fastmail、Purelymail、飞书、QQ、163、腾讯企业邮及任意标准 **IMAP/SMTP**、**JMAP** 邮箱，内置 MX 辅助自动识别。
-- **智能聚焦筛选**：一键按 **人际 / 通知 / 未读 / 收藏 / 含附件 / 置顶 / 稍后提醒** 及自定义**彩色标签**筛选邮件。
-- **置顶与稍后提醒（Pin & Snooze）**：将重要邮件置顶至列表顶部，或设定稍后提醒时间自动回流收件箱。
-- **往来历史与线索模式**：默认经典统一收件箱，同时支持按主题线索聚合（Thread View）以及查看某个发件人跨邮箱的完整**往来历史**。
-- **效率套件**：跨邮箱自定义彩色标签（Labels）、自动化过滤规则（Rules）、常用回复模板（Templates）、自定义服务器文件夹管理与**一键全部已读**。
+| 平台 | 技术栈 | 亮点 |
+| :--- | :--- | :--- |
+| **iOS & macOS** | Flutter | APNs 后台推送、macOS 原生桌面横幅与 Dock 未读角标、深浅主题自适应 |
+| **Android** | Flutter | FCM 推送支持、左滑归档 + 3 秒撤销、Material 3 响应式布局 |
+| **Windows & Linux** | Flutter | 可拖拽三栏工作台、完整键盘快捷键、右键上下文菜单 |
+| **HarmonyOS** | Flutter | 原生 HMS Push Kit 推送接入与多端共享 UI |
+| **Web (`/app`)** | Nuxt 3 | SSR 官网与合规页 + CSR 全功能网页邮箱，支持剪贴板粘图与拖拽附件 |
 
-### 邮件原位翻译与按需 AI 助手
-- **HTML 原位翻译**：在原邮件 DOM 文本节点上直接翻译，完整保留原有排版样式、按钮链接与 `cid:` 内联图片，并支持「查看原文 / 查看译文」一键切换。
-- **AI 邮件摘要**：按需提炼长邮件核心摘要、要点列表与待办事项。
-- **AI 智能拟稿**：支持按场景语气（礼貌确认、简洁回复、正式商务、婉拒、跟进）或自定义指令生成回复草稿。
-- **隐私优先**：翻译与 AI 仅在用户主动触发时调用，邮件正文不留存、不用于模型训练。
-
-### 桌面端旗舰效率与移动端手势
-- **全套键盘快捷键**：对标 Gmail / Superhuman 效率键位（`↑/↓`/`J`/`K` 切换、`E` 归档、`⌫` 删除、`S` 星标、`U` 已读未读、`P` 置顶、`B` 稍后提醒、`R`/`A`/`F` 回复/全部回复/转发、`T` 翻译、`C` 写信、`/` 搜索、`Shift+R` 刷新、`?` 快捷键面板）。
-- **桌面原生交互**：行悬停快捷操作、完整右键菜单、可拖拽且持久记忆的三栏宽度、1–2 行正文摘要预览、侧边栏实时未读角标、**舒适 / 紧凑** 列表密度切换与阅读器字号缩放（`90%`–`130%`）。
-- **移动端手势**：右滑标已读/未读、左滑即时归档并支持 3 秒撤销（Undo）。
-
-### 完整阅读、写信与标准协议支持
-- **高保真 HTML 阅读**：深色/浅色主题自适应、`cid:` 内联图片直接显示、图片点击缩放、应用内 PDF 与文本附件预览、验证码一键复制。
-- **标准邮件特性**：**SPF / DKIM / DMARC** 发件认证标识、**RFC 8058** 一键退订、**RFC 5546 `.ics`** 会议邀请卡片与一键 RSVP 回执、导出 `.eml` 原始邮件、查看源码与邮件打印导出。
-- **稳健发信体验**：支持富文本 HTML / 纯文本编辑、**5 秒发送撤回（Undo Send）**、**定时发送队列（Schedule Send）**、多发信身份签名、Web 端剪贴板截图粘贴与拖拽附件（最多 8 个 / 10 MB），以及**跨设备草稿与附件同步**。
-- **非幂等发信保护**：每次发信记录唯一请求标识，网络异常时保留「待确认」状态，绝不静默重复发送。
-
-### 实时同步、原生推送与安全边界
-- **即时推送**：服务端维护 **IMAP IDLE** 长连接与实时变更流，支持可选原生后台推送（iOS/macOS **APNs**、Android **FCM**、HarmonyOS **HMS**，以及 macOS 原生桌面横幅与 Dock 未读角标）。
-- **加密凭据存储**：邮箱密码、授权码与 OAuth 令牌在服务端使用 **AES-GCM** 加密保存，绝不下发至客户端或写入日志。
-- **零广告零追踪**：无广告 SDK、无第三方追踪，支持 **中文 / English** 与跟随系统 / 浅色 / 深色主题，支持在「设置 → 删除账号」随时永久注销账号。
+| 协议 / 服务商 | 支持情况 |
+| :--- | :--- |
+| **IMAP / SMTP** | 支持所有标准邮箱（iCloud、QQ、163、腾讯企业邮、飞书、Purelymail、Stalwart、mailcow 等）及 **IMAP IDLE** 实时监听 |
+| **Gmail & Outlook** | 浏览器 **OAuth2 + PKCE** 授权，AES-GCM 加密存储并自动刷新令牌 |
+| **JMAP** | 支持 Fastmail API 令牌与标准 HTTPS JMAP 会话 |
 
 ---
 
-## 项目结构
+## 🏗 架构概览
 
-```text
-MailisleClient/  Flutter 多端原生客户端（iOS / Android / macOS / Windows / Linux / HarmonyOS）
-MailisleServer/  Kotlin + Spring Boot 邮件应用网关（认证、IMAP/SMTP/JMAP、同步、推送、翻译与 AI）
-MailisleWeb/     Nuxt 3 SSR 官网、隐私合规页与完整 CSR Web 邮件客户端（/app）
-deploy/          Docker Compose、环境变量模板与生产配置示例
-docs/            架构、API、OAuth、移动推送、自托管与自建邮件服务器接入文档
-scripts/         本地启动、构建与三端一键校验脚本
+> 信屿是**邮件应用网关与客户端**，而非 SMTP/MX 邮件服务器；邮件收投仍由你的既有邮箱服务商或自建邮箱负责。
+
+```mermaid
+flowchart LR
+    subgraph Clients["多端客户端"]
+        M["Flutter 移动端<br/>iOS · Android · HarmonyOS"]
+        D["Flutter 桌面端<br/>macOS · Windows · Linux"]
+        W["Nuxt 3 Web<br/>SSR 官网 + /app 网页端"]
+    end
+
+    subgraph Server["MailisleServer (Kotlin + Spring Boot)"]
+        API["REST API 与实时变更流"]
+        ENC["AES-GCM 加密凭据库"]
+        SYNC["IMAP IDLE · 同步 · 搜索 · 推送"]
+        AI["按需翻译与 AI 代理网关"]
+    end
+
+    subgraph Providers["你的邮箱服务商"]
+        P1["IMAP / SMTP"]
+        P2["Gmail / Outlook OAuth2"]
+        P3["JMAP"]
+    end
+
+    M & D & W --> API
+    API --> ENC & SYNC & AI
+    SYNC --> P1 & P2 & P3
 ```
 
 ---
 
-## Docker Compose 快速自托管
+## 🚀 快速开始
+
+### 方式一 · Docker Compose 一键自托管（推荐）
 
 ```sh
 git clone https://github.com/answerwisedev/MailIsle.git
@@ -84,71 +138,101 @@ cp deploy/application-local.properties.example deploy/application-local.properti
 docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.local.yml up -d
 ```
 
-启动后访问 **`http://127.0.0.1:3000`**（Web 客户端）与 **`http://127.0.0.1:8086`**（API 服务）。
-生产 HTTPS 双服务部署、MySQL 接入与镜像构建见 [自托管部署指南](docs/cnb-deployment.md)。
+- **Web 端**：`http://127.0.0.1:3000`
+- **后端 API**：`http://127.0.0.1:8086`
+
+> 生产 HTTPS 反向代理、MySQL 接入与镜像构建见 **[docs/cnb-deployment.md](docs/cnb-deployment.md)**。
+
+### 方式二 · 直接使用官方云服务
+
+访问 **[mailisle.com](https://mailisle.com)** 或直接安装各端 App（默认连接 `https://api.mailisle.com`），零广告、零追踪，支持在「设置 → 删除账号」随时永久注销。
 
 ---
 
-## 本机开发启动
+## 🛠 开发者指南
 
-依赖：**Java 17+**（内置 Gradle Wrapper）、**Node.js 22+**、**Flutter**（版本见 `MailisleClient/.fvmrc`）。
+<details>
+<summary><b>本机开发环境启动（后端 · Web · Flutter）</b></summary>
 
-### 1. 启动后端（`MailisleServer`）
+<br />
+
+**环境要求**：Java 17+（内置 Gradle Wrapper）、Node.js 22+、Flutter（版本见 `MailisleClient/.fvmrc`）。
 
 ```sh
+# 1. 启动后端（http://127.0.0.1:8086）
 ./scripts/server.sh
-```
 
-默认监听 `http://127.0.0.1:8086`，首次启动自动生成：
-- `MailisleServer/data/setup-token`：首次初始化口令（关闭开放注册时使用）
-- `MailisleServer/data/credentials.key`：AES-GCM 邮箱凭据加密密钥（**必须与数据库一起备份**）
-- `MailisleServer/data/mailisle.mv.db`：本地 H2 数据库（生产环境可在 `MailisleServer/config/application-local.properties` 中改接专属 MySQL）
-
-### 2. 启动 Web 前端（`MailisleWeb`）
-
-```sh
-cd MailisleWeb
-cp .env.example .env
-npm install --legacy-peer-deps
+# 2. 启动 Nuxt 3 Web 端（http://127.0.0.1:3000）
+cd MailisleWeb && cp .env.example .env && npm install --legacy-peer-deps
 NUXT_TELEMETRY_DISABLED=1 npm run dev
-```
 
-默认运行在 `http://127.0.0.1:3000`，连接 `http://127.0.0.1:8086`。
-
-### 3. 启动 Flutter 客户端（`MailisleClient`）
-
-```sh
+# 3. 启动 Flutter 客户端（以 macOS 为例）
 ./scripts/flutter.sh run -d macos --dart-define=MAILISLE_API_URL=http://127.0.0.1:8086
 ```
 
-- 正式包默认连接官方云服务（`https://api.mailisle.com`），可在登录页展开「服务地址（支持自托管）」随时切换为私有实例。
-- Android 模拟器访问宿主机请使用 `http://10.0.2.2:8086`。
+**仓库目录：**
 
----
+```text
+MailisleClient/   Flutter 多端原生客户端
+MailisleServer/   Kotlin + Spring Boot 邮件应用网关
+MailisleWeb/      Nuxt 3 SSR 官网 + /app Web 邮箱
+deploy/           Docker Compose 与生产配置模板
+docs/             架构、API、OAuth2、推送与自托管文档
+scripts/          本地启动与三端一键校验脚本
+```
 
-## 测试与校验
+</details>
+
+<details>
+<summary><b>桌面端与 Web 快捷键速查</b></summary>
+
+<br />
+
+| 快捷键 | 功能 | 快捷键 | 功能 |
+| :---: | :--- | :---: | :--- |
+| `J` / `↓` | 下一封邮件 | `K` / `↑` | 上一封邮件 |
+| `E` | 归档 | `⌫` | 移入垃圾箱 |
+| `S` | 标星 / 取消 | `U` | 切换已读 / 未读 |
+| `P` | 置顶 / 取消 | `B` | 稍后提醒 |
+| `R` / `A` / `F` | 回复 / 全部回复 / 转发 | `T` | 原位翻译 |
+| `C` | 写新邮件 | `/` | 聚焦搜索 |
+| `Shift + R` | 立即同步 | `?` | 查看全部快捷键 |
+
+</details>
+
+<details>
+<summary><b>安全模型与测试校验</b></summary>
+
+<br />
+
+- **AES-GCM 加密**：邮箱授权码与 OAuth 令牌在服务端使用 `MailisleServer/data/credentials.key` 加密落盘，绝不返回客户端或写入日志；**请务必与数据库一并备份密钥**。
+- **主机允许列表**：外连邮箱主机受 `mailisle.allowed-mail-hosts` 严格控制，无需开放 25 端口。
+- **非幂等发信保护**：请求级唯一标识防止网络超时下的静默重复发送。
+- **三端一键验证**（协议集成测试使用本机隔离 GreenMail，不触碰真实个人账号）：
 
 ```sh
 ./scripts/check.sh
 ```
 
-或分端校验：
-
-```sh
-# 后端（使用隔离本机 GreenMail，不触碰任何真实个人邮箱）
-cd MailisleServer && ./gradlew test
-
-# Flutter 客户端
-cd MailisleClient && flutter analyze && flutter test
-
-# Nuxt 3 Web 前端
-cd MailisleWeb && NUXT_TELEMETRY_DISABLED=1 npm run build && npm test
-```
+</details>
 
 ---
 
-## 更多文档
+## 📚 文档索引
 
-- [系统架构](docs/architecture.md) · [REST API 文档](docs/api.md) · [自托管部署](docs/cnb-deployment.md)
-- [Gmail / Outlook OAuth2 接入](docs/oauth.md) · [移动推送配置](docs/mobile-push.md) · [自建邮件服务器接入（Stalwart / mailcow）](docs/self-hosted-mail.md)
-- [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [第三方许可](third-party/README.md) · [Apache-2.0 许可](LICENSE)
+| 文档 | 说明 |
+| :--- | :--- |
+| [系统架构](docs/architecture.md) | 模块边界、同步机制与存储设计 |
+| [REST API 文档](docs/api.md) | 服务端完整接口规范 |
+| [自托管与部署指南](docs/cnb-deployment.md) | Docker、HTTPS 代理与 MySQL 配置 |
+| [OAuth2 接入指南](docs/oauth.md) | Gmail 与 Outlook PKCE 授权配置 |
+| [移动推送配置](docs/mobile-push.md) | APNs、FCM 与 HMS 推送接入 |
+| [自建邮件服务器接入](docs/self-hosted-mail.md) | 接入 Stalwart、mailcow 与自建域名邮 |
+
+---
+
+## 🤝 参与贡献与开源协议
+
+欢迎提交 Issue、PR 或功能建议，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
+
+本项目基于 **[Apache-2.0 协议](LICENSE)** 开源 · [第三方许可说明](third-party/README.md)。
