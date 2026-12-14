@@ -23,7 +23,7 @@ jobs:
       - name: Build bootJar
         working-directory: MailisleServer
         run: ./gradlew test bootJar --no-daemon
-      - name: Rename release artifact
+      - name: Stage release artifact
         run: |
           mkdir -p dist
           cp MailisleServer/build/libs/mailisle-server-*.jar dist/mailisle-server.jar
@@ -46,15 +46,52 @@ jobs:
           flutter-version: '3.47.9'
           channel: stable
           cache: true
+      - name: Configure optional FCM and release signing
+        working-directory: MailisleClient/android
+        env:
+          ANDROID_FIREBASE_CONFIG_B64: ${{ secrets.ANDROID_FIREBASE_CONFIG_B64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEY_PROPERTIES_B64: ${{ secrets.ANDROID_KEY_PROPERTIES_B64 }}
+        run: |
+          if [ -n "$ANDROID_FIREBASE_CONFIG_B64" ]; then
+            printf '%s' "$ANDROID_FIREBASE_CONFIG_B64" | base64 -d > app/google-services.json
+          fi
+          if [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEY_PROPERTIES_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > app/release.jks
+            printf '%s' "$ANDROID_KEY_PROPERTIES_B64" | base64 -d > key.properties
+          fi
       - name: Build release APK
         working-directory: MailisleClient
         run: |
           flutter pub get
           flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../mailisle-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: mailisle-android-apk
-          path: MailisleClient/build/app/outputs/flutter-apk/app-release.apk
+          path: mailisle-android.apk
+
+  windows-bundle:
+    name: Build Flutter Windows Bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Build Windows release
+        working-directory: MailisleClient
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ../mailisle-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mailisle-windows-x64
+          path: mailisle-windows-x64.zip
 
   linux-bundle:
     name: Build Flutter Linux Bundle
@@ -97,7 +134,7 @@ jobs:
           flutter pub get
           flutter build macos --release
           cd build/macos/Build/Products/Release
-          zip -r ../../../../../mailisle-macos.zip *.app
+          zip -ry ../../../../../mailisle-macos.zip *.app
       - uses: actions/upload-artifact@v4
         with:
           name: mailisle-macos
@@ -106,13 +143,16 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server-jar, android-apk, linux-bundle, macos-bundle]
+    needs: [server-jar, android-apk, windows-bundle, linux-bundle, macos-bundle]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           merge-multiple: true
+      - name: Generate SHA256 checksums
+        working-directory: release-artifacts
+        run: sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

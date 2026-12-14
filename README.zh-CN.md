@@ -9,14 +9,15 @@
 统一管理 **IMAP、SMTP、JMAP、Gmail 与 Outlook** 邮箱 —— 覆盖 **iOS、Android、macOS、Windows、Linux、HarmonyOS 与 Web**。
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-1f6f5f?style=flat-square)](LICENSE)
-[![Official Cloud](https://img.shields.io/badge/官方云服务-mailisle.com-1f6f5f?style=flat-square)](https://mailisle.com)
+[![Official Cloud](https://img.shields.io/badge/在线试用-mailisle.com%2Fapp-1f6f5f?style=flat-square)](https://mailisle.com/app)
+[![GitHub Release](https://img.shields.io/github/v/release/answerwisedev/MailIsle?style=flat-square&label=下载成品包&color=02569B)](https://github.com/answerwisedev/MailIsle/releases/latest)
 [![Flutter](https://img.shields.io/badge/客户端-Flutter-02569B?style=flat-square&logo=flutter&logoColor=white)](MailisleClient)
 [![Kotlin](https://img.shields.io/badge/服务端-Kotlin%20%2B%20Spring%20Boot-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](MailisleServer)
 [![Nuxt 3](https://img.shields.io/badge/Web-Nuxt%203-00DC82?style=flat-square&logo=nuxtdotjs&logoColor=white)](MailisleWeb)
 
 [English](README.md) · **简体中文**
 
-[官方网站](https://mailisle.com) · [核心特性](#-核心特性) · [快速开始](#-快速开始) · [架构概览](#-架构概览) · [文档索引](#-文档索引)
+[在线试用 Web 端](https://mailisle.com/app) · [下载安装包](https://github.com/answerwisedev/MailIsle/releases/latest) · [核心特性](#-核心特性) · [快速开始](#-快速开始) · [架构概览](#-架构概览) · [文档索引](#-文档索引)
 
 <br />
 

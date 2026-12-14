@@ -19,8 +19,12 @@ val hasReleaseKeystore = keystorePropertiesFile.exists() &&
     !keystoreProperties.getProperty("keyAlias").isNullOrBlank()
 
 val mailisleApplicationId = "ac.answer.mailisle"
-val firebaseConfig = providers.gradleProperty("mailisleFirebaseConfig").orNull?.let { path ->
-    val config = JsonSlurper().parse(file(path)) as Map<*, *>
+val firebaseConfigFile = providers.gradleProperty("mailisleFirebaseConfig").orNull
+    ?.takeIf(String::isNotBlank)
+    ?.let(::file)
+    ?: file("google-services.json").takeIf { it.exists() }
+val firebaseConfig = firebaseConfigFile?.let { cfgFile ->
+    val config = JsonSlurper().parse(cfgFile) as Map<*, *>
     val project = config["project_info"] as Map<*, *>
     val client = (config["client"] as List<*>).filterIsInstance<Map<*, *>>().single {
         val info = it["client_info"] as Map<*, *>

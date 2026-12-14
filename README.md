@@ -9,14 +9,15 @@
 Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly on **iOS, Android, macOS, Windows, Linux, HarmonyOS, and Web**.
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-1f6f5f?style=flat-square)](LICENSE)
-[![Official Cloud](https://img.shields.io/badge/Cloud-mailisle.com-1f6f5f?style=flat-square)](https://mailisle.com)
+[![Official Cloud](https://img.shields.io/badge/Try%20Live-mailisle.com%2Fapp-1f6f5f?style=flat-square)](https://mailisle.com/app)
+[![GitHub Release](https://img.shields.io/github/v/release/answerwisedev/MailIsle?style=flat-square&label=Download&color=02569B)](https://github.com/answerwisedev/MailIsle/releases/latest)
 [![Flutter](https://img.shields.io/badge/Client-Flutter-02569B?style=flat-square&logo=flutter&logoColor=white)](MailisleClient)
 [![Kotlin](https://img.shields.io/badge/Server-Kotlin%20%2B%20Spring%20Boot-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](MailisleServer)
 [![Nuxt 3](https://img.shields.io/badge/Web-Nuxt%203-00DC82?style=flat-square&logo=nuxtdotjs&logoColor=white)](MailisleWeb)
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Website](https://mailisle.com) · [Features](#-features) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [Docs](#-documentation)
+[Try Live Web App](https://mailisle.com/app) · [Download Releases](https://github.com/answerwisedev/MailIsle/releases/latest) · [Features](#-features) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [Docs](#-documentation)
 
 <br />
 
