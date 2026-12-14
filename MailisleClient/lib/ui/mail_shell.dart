@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../app_state.dart';
 import '../models.dart';
+import '../offline_outbox.dart';
 import '../platform/desktop_notifications.dart';
 import 'account_dialog.dart';
 import 'compose_dialog.dart';
@@ -68,6 +69,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final state = context.read<AppState>();
+      unawaited(state.loadOfflineOutbox());
       unawaited(
         state.loadDesktopPaneWidths().then((widths) {
           if (!mounted) return;
@@ -718,6 +720,27 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   onOpenMessage: (id) => _openById(state, id),
                 ),
               ),
+              if (state.offlineOutbox.isNotEmpty)
+                ListTile(
+                  leading: Icon(
+                    Icons.outbox_rounded,
+                    size: 19,
+                    color: state.offlineOutbox.any(
+                          (e) =>
+                              e.status == OfflineOutboxStatus.needsConfirmation,
+                        )
+                        ? Colors.orange
+                        : accent,
+                  ),
+                  title: Text(
+                    '${trCode(state.localeCode, '离线发件箱', 'Offline Outbox')} (${state.offlineOutbox.length})',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onTap: () => showOfflineOutboxDialog(context),
+                ),
             ],
           ),
         ),

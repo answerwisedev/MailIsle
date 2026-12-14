@@ -11,6 +11,7 @@ import '../api_client.dart';
 import '../draft_attachment.dart';
 import '../draft_sync.dart';
 import '../models.dart';
+import '../offline_outbox.dart';
 import 'draft_attachments.dart';
 import 'theme.dart';
 
@@ -762,6 +763,43 @@ class _ComposeDialogState extends State<ComposeDialog> {
     }
   }
 
+  Future<void> _queueOffline() async {
+    if (_busy || !_form.currentState!.validate()) return;
+    if (_attachments.isNotEmpty) {
+      setState(() => _error = '离线队列暂仅支持纯文本/HTML 邮件，含附件邮件请在联网后发送');
+      return;
+    }
+    final state = context.read<AppState>();
+    final item = OfflineOutboxItem(
+      requestId: _requestId,
+      accountId: _accountId!,
+      from: _from!,
+      to: _addresses(_to.text),
+      cc: _addresses(_cc.text),
+      bcc: _addresses(_bcc.text),
+      subject: _subject.text,
+      bodyText: _body.text,
+      bodyHtml: _richHtml && _body.text.trim().isNotEmpty
+          ? simpleMarkdownToHtml(_body.text)
+          : null,
+      inReplyTo:
+          _inReplyTo != null &&
+              RegExp(r'^<[^\s<>]+@[^\s<>]+>$').hasMatch(_inReplyTo!)
+          ? _inReplyTo
+          : null,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await state.enqueueOfflineMail(item);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('已加入离线发件箱，恢复网络后将自动投递'),
+      ),
+    );
+    Navigator.pop(context);
+  }
+
   Future<void> _scheduleSend() async {
     if (_busy ||
         _restoring ||
@@ -1263,6 +1301,12 @@ class _ComposeDialogState extends State<ComposeDialog> {
                       onPressed: waiting ? null : _close,
                       child: const Text('保存并关闭'),
                     ),
+                    if (_status == 'FAILED' && _attachments.isEmpty)
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : _queueOffline,
+                        icon: const Icon(Icons.outbox_rounded, size: 18),
+                        label: const Text('存入离线发件箱'),
+                      ),
                     if (_status == 'FAILED')
                       OutlinedButton(
                         onPressed: _busy
@@ -1282,6 +1326,12 @@ class _ComposeDialogState extends State<ComposeDialog> {
                         label: const Text('查询发送状态'),
                       )
                     else ...[
+                      if (_state.offline && _attachments.isEmpty)
+                        OutlinedButton.icon(
+                          onPressed: waiting ? null : _queueOffline,
+                          icon: const Icon(Icons.outbox_rounded, size: 18),
+                          label: const Text('离线队列发送'),
+                        ),
                       OutlinedButton.icon(
                         onPressed: waiting ? null : _scheduleSend,
                         icon: const Icon(Icons.schedule_send_outlined, size: 18),

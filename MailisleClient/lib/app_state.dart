@@ -11,6 +11,7 @@ import 'api_client.dart';
 import 'draft_attachment.dart';
 import 'mail_media.dart';
 import 'models.dart';
+import 'offline_outbox.dart';
 import 'storage/client_storage.dart';
 
 typedef _AccountRead = ({Object? result, String? etag});
@@ -116,6 +117,8 @@ class AppState extends ChangeNotifier {
   Map<String, int> snoozedMessages = const {};
   List<MailRuleView> rules = const [];
   List<MailTemplateView> templates = const [];
+  List<OfflineOutboxItem> offlineOutbox = const [];
+  bool flushingOutbox = false;
   final _openingConversationReads =
       <String, ({Object operation, ChatConversation snapshot})>{};
   List<ChatConversation>? _visibleConversationSource, _visibleConversations;
@@ -1399,14 +1402,14 @@ class AppState extends ChangeNotifier {
 
   /// Silently warms local SQLite cached bodies and prefetches top recent emails
   /// via the server's cache-first endpoint without marking them read.
-  Future<void> prefetchTopMessages({int count = 3}) {
+  Future<void> prefetchTopMessages({int count = 6}) {
     if (!authenticated || messages.isEmpty || _prefetchTask != null) {
       return _prefetchTask ?? Future.value();
     }
     final version = _sessionVersion;
     final currentScope = scope;
     final client = api;
-    final candidates = messages.take(10).toList(growable: false);
+    final candidates = messages.take(24).toList(growable: false);
     final task = () async {
       bool current() => authenticated && version == _sessionVersion;
       try {
@@ -1505,6 +1508,20 @@ class AppState extends ChangeNotifier {
       if (current() && const [404, 409, 410].contains(error.status)) {
         _messagePreviews.remove(key);
         _prefetchedPreviews.remove(key);
+      }
+      if (current() && error.connectionUnavailable && prefetched == null) {
+        final rawDisk = await storage
+            .cached(scope, 'body:${summary.id}')
+            .catchError((Object _) => null);
+        if (current() && rawDisk is Json) {
+          try {
+            final offlineDetail = MailDetail.fromJson(rawDisk);
+            _storePrefetchedPreview(key, offlineDetail, null);
+            offline = true;
+            notifyListeners();
+            return offlineDetail;
+          } catch (_) {}
+        }
       }
       rethrow;
     }
@@ -1895,20 +1912,105 @@ class AppState extends ChangeNotifier {
     bool unreadOnly = false,
     int limit = 50,
   }) async {
-    final data = await api.request(
-      'GET',
-      '/messages/search',
-      query: {
-        'q': query,
-        'limit': '$limit',
-        if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
-        if (hasAttachment) 'hasAttachment': 'true',
-        if (unreadOnly) 'unreadOnly': 'true',
-      },
-    );
-    return (data as List)
-        .map((item) => MailSummary.fromJson(item as Json))
+    try {
+      final data = await api.request(
+        'GET',
+        '/messages/search',
+        query: {
+          'q': query,
+          'limit': '$limit',
+          if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
+          if (hasAttachment) 'hasAttachment': 'true',
+          if (unreadOnly) 'unreadOnly': 'true',
+        },
+      );
+      return (data as List)
+          .map((item) => MailSummary.fromJson(item as Json))
+          .toList();
+    } on ApiFailure catch (e) {
+      if (!e.connectionUnavailable) rethrow;
+      return searchOfflineCachedMessages(
+        query: query,
+        accountId: accountId,
+        hasAttachment: hasAttachment,
+        unreadOnly: unreadOnly,
+        limit: limit,
+      );
+    }
+  }
+
+  Future<List<MailSummary>> searchOfflineCachedMessages({
+    required String query,
+    String? accountId,
+    bool hasAttachment = false,
+    bool unreadOnly = false,
+    int limit = 50,
+  }) async {
+    final tokens = query
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
         .toList();
+    final freeTerms = <String>[];
+    String? fromTerm, subjectTerm;
+    var reqUnread = unreadOnly;
+    var reqStarred = false;
+    var reqAttach = hasAttachment;
+    for (final tok in tokens) {
+      final lower = tok.toLowerCase();
+      if (lower.startsWith('from:')) {
+        fromTerm = lower.substring(5);
+      } else if (lower.startsWith('subject:')) {
+        subjectTerm = lower.substring(8);
+      } else if (lower == 'is:unread') {
+        reqUnread = true;
+      } else if (lower == 'is:starred') {
+        reqStarred = true;
+      } else if (lower == 'has:attachment') {
+        reqAttach = true;
+      } else {
+        freeTerms.add(lower);
+      }
+    }
+    final candidates = messages.where((m) {
+      if (accountId != null && accountId.isNotEmpty && m.accountId != accountId) {
+        return false;
+      }
+      if (reqUnread && !m.unread) return false;
+      if (reqStarred && !m.starred) return false;
+      if (reqAttach && m.attachmentNames.isEmpty) return false;
+      if (fromTerm != null &&
+          !'${m.from.name} ${m.from.email}'.toLowerCase().contains(fromTerm)) {
+        return false;
+      }
+      if (subjectTerm != null && !m.subject.toLowerCase().contains(subjectTerm)) {
+        return false;
+      }
+      return true;
+    }).toList();
+    if (freeTerms.isEmpty) return candidates.take(limit).toList();
+
+    final diskBodies = await storage
+        .cachedEntries(scope, [for (final m in candidates) 'body:${m.id}'])
+        .catchError((Object _) => <String, dynamic>{});
+    final results = <MailSummary>[];
+    for (final m in candidates) {
+      final raw = diskBodies['body:${m.id}'];
+      final bodyText = raw is Json ? (raw['bodyText'] as String? ?? '') : '';
+      final hay = [
+        m.subject,
+        m.from.name,
+        m.from.email,
+        m.snippet ?? '',
+        m.attachmentNames.join(' '),
+        bodyText,
+      ].join('\n').toLowerCase();
+      if (freeTerms.every(hay.contains)) {
+        results.add(m);
+        if (results.length >= limit) break;
+      }
+    }
+    return results;
   }
 
   Future<UnsubscribeResult> unsubscribeMessage(String messageId) async {
@@ -4043,6 +4145,8 @@ class AppState extends ChangeNotifier {
     labelAssignments = const {};
     rules = const [];
     templates = const [];
+    offlineOutbox = const [];
+    flushingOutbox = false;
     selectedAccountId = null;
     selectedMessageId = null;
     folder = 'INBOX';
@@ -4147,6 +4251,173 @@ class AppState extends ChangeNotifier {
       await refresh(force: true);
     }
     return res;
+  }
+
+  static const _outboxCacheKey = 'offline-outbox-v1';
+
+  Future<void> loadOfflineOutbox() async {
+    if (!authenticated) return;
+    final raw = await storage
+        .cached(scope, _outboxCacheKey)
+        .catchError((Object _) => null);
+    if (raw is List) {
+      offlineOutbox = raw
+          .whereType<Json>()
+          .map(OfflineOutboxItem.fromJson)
+          .where((i) => i.requestId.isNotEmpty)
+          .toList();
+      notifyListeners();
+    }
+  }
+
+  Future<void> _saveOfflineOutbox() async {
+    if (!authenticated) return;
+    await storage
+        .cache(
+          scope,
+          _outboxCacheKey,
+          offlineOutbox.map((e) => e.toJson()).toList(),
+        )
+        .catchError((Object _) {});
+  }
+
+  Future<void> enqueueOfflineMail(OfflineOutboxItem item) async {
+    final next = [
+      ...offlineOutbox.where((e) => e.requestId != item.requestId),
+      item.copyWith(status: OfflineOutboxStatus.queued, clearError: true),
+    ];
+    offlineOutbox = next;
+    notifyListeners();
+    await _saveOfflineOutbox();
+  }
+
+  Future<void> removeOutboxItem(String requestId) async {
+    offlineOutbox = offlineOutbox
+        .where((e) => e.requestId != requestId)
+        .toList();
+    notifyListeners();
+    await _saveOfflineOutbox();
+  }
+
+  /// Safely resolves an ambiguous outbox item via GET /send/{requestId}
+  /// without ever automatically resending SMTP mail.
+  Future<String?> verifyOutboxItemStatus(String requestId) async {
+    final idx = offlineOutbox.indexWhere((e) => e.requestId == requestId);
+    if (idx < 0) return null;
+    final res = await api.request(
+      'GET',
+      '/send/${Uri.encodeComponent(requestId)}',
+    );
+    final status = (res is Json ? res['status'] as String? : null) ?? '';
+    if (status == 'SENT') {
+      await removeOutboxItem(requestId);
+    } else if (status == 'FAILED') {
+      final copy = [...offlineOutbox];
+      copy[idx] = copy[idx].copyWith(
+        status: OfflineOutboxStatus.failed,
+        lastError: '服务器确认上次投递失败',
+      );
+      offlineOutbox = copy;
+      notifyListeners();
+      await _saveOfflineOutbox();
+    }
+    return status;
+  }
+
+  /// Flushes ONLY pre-connection `queued` items using their original immutable
+  /// requestId. Ambiguous transport results move to `needsConfirmation` and are
+  /// NEVER automatically retried (SMTP is non-idempotent).
+  Future<int> flushOfflineOutbox() async {
+    if (!authenticated || flushingOutbox) return 0;
+    final queuedIds = offlineOutbox
+        .where((e) => e.status == OfflineOutboxStatus.queued)
+        .map((e) => e.requestId)
+        .toList();
+    if (queuedIds.isEmpty) return 0;
+    flushingOutbox = true;
+    notifyListeners();
+    var sentCount = 0;
+    try {
+      for (final reqId in queuedIds) {
+        if (!authenticated) break;
+        final idx = offlineOutbox.indexWhere((e) => e.requestId == reqId);
+        if (idx < 0 ||
+            offlineOutbox[idx].status != OfflineOutboxStatus.queued) {
+          continue;
+        }
+        final item = offlineOutbox[idx];
+        final list = [...offlineOutbox];
+        list[idx] = item.copyWith(
+          status: OfflineOutboxStatus.sending,
+          clearError: true,
+        );
+        offlineOutbox = list;
+        notifyListeners();
+        try {
+          final result = await api.sendMail(item.toSendPayload(), const []);
+          final status = result['status'] as String? ?? '';
+          if (status == 'SENT') {
+            sentCount++;
+            offlineOutbox = offlineOutbox
+                .where((e) => e.requestId != reqId)
+                .toList();
+          } else {
+            final updated = [...offlineOutbox];
+            final pos = updated.indexWhere((e) => e.requestId == reqId);
+            if (pos >= 0) {
+              updated[pos] = updated[pos].copyWith(
+                status: OfflineOutboxStatus.needsConfirmation,
+                lastError: '投递状态待确认（$status），请先核查原邮箱，避免重复发送',
+              );
+              offlineOutbox = updated;
+            }
+          }
+        } on ApiFailure catch (e) {
+          final updated = [...offlineOutbox];
+          final pos = updated.indexWhere((e) => e.requestId == reqId);
+          if (pos >= 0) {
+            if (e.connectionUnavailable) {
+              updated[pos] = updated[pos].copyWith(
+                status: OfflineOutboxStatus.queued,
+                lastError: '$e',
+              );
+              offlineOutbox = updated;
+              break;
+            } else if (e.status != null &&
+                e.status! >= 400 &&
+                e.status! < 500) {
+              updated[pos] = updated[pos].copyWith(
+                status: OfflineOutboxStatus.failed,
+                lastError: '$e',
+              );
+              offlineOutbox = updated;
+            } else {
+              updated[pos] = updated[pos].copyWith(
+                status: OfflineOutboxStatus.needsConfirmation,
+                lastError: '$e',
+              );
+              offlineOutbox = updated;
+            }
+          }
+        } catch (e) {
+          final updated = [...offlineOutbox];
+          final pos = updated.indexWhere((e) => e.requestId == reqId);
+          if (pos >= 0) {
+            updated[pos] = updated[pos].copyWith(
+              status: OfflineOutboxStatus.needsConfirmation,
+              lastError: '$e',
+            );
+            offlineOutbox = updated;
+          }
+        }
+        await _saveOfflineOutbox();
+        notifyListeners();
+      }
+    } finally {
+      flushingOutbox = false;
+      notifyListeners();
+    }
+    return sentCount;
   }
 
   @override

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../app_state.dart';
 import '../models.dart';
+import '../offline_outbox.dart';
 import 'attachment_preview.dart';
 import 'theme.dart';
 
@@ -22,6 +23,11 @@ Future<void> showSubscriptionsHubDialog(
 }) => showDialog<void>(
   context: context,
   builder: (_) => _SubscriptionsHubDialog(onOpenMessage: onOpenMessage),
+);
+
+Future<void> showOfflineOutboxDialog(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (_) => const _OfflineOutboxDialog(),
 );
 
 class _AttachmentsHubDialog extends StatefulWidget {
@@ -738,6 +744,226 @@ class _SubscriptionsHubDialogState extends State<_SubscriptionsHubDialog> {
                                         ],
                                       ),
                                     ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OfflineOutboxDialog extends StatelessWidget {
+  const _OfflineOutboxDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final items = state.offlineOutbox;
+    final hasQueued = items.any((e) => e.status == OfflineOutboxStatus.queued);
+
+    return Dialog(
+      insetPadding: const EdgeInsets.all(20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 560),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.outbox_rounded, color: accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          t('离线发件箱', 'Offline Outbox'),
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          t(
+                            '联网后自动投递待发邮件；状态不明的邮件绝不自动重发',
+                            'Queued mail sends automatically when back online; ambiguous sends never auto-retry',
+                          ),
+                          style: const TextStyle(fontSize: 12, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (hasQueued)
+                    FilledButton.tonalIcon(
+                      onPressed: state.flushingOutbox
+                          ? null
+                          : () => unawaited(state.flushOfflineOutbox()),
+                      icon: const Icon(Icons.send_rounded, size: 16),
+                      label: Text(
+                        state.flushingOutbox
+                            ? t('发送中…', 'Sending…')
+                            : t('立即发送', 'Send Now'),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: t('关闭', 'Close'),
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: items.isEmpty
+                    ? Center(
+                        child: Text(
+                          t('离线发件箱为空', 'Offline outbox is empty'),
+                          style: const TextStyle(color: muted),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final item = items[index];
+                          final (badge, color) = switch (item.status) {
+                            OfflineOutboxStatus.queued => (
+                              t('待联网发送', 'Queued'),
+                              accent,
+                            ),
+                            OfflineOutboxStatus.sending => (
+                              t('发送中', 'Sending'),
+                              Colors.blue,
+                            ),
+                            OfflineOutboxStatus.needsConfirmation => (
+                              t('待核查（不自动重发）', 'Needs check'),
+                              Colors.orange,
+                            ),
+                            OfflineOutboxStatus.failed => (
+                              t('发送失败', 'Failed'),
+                              Colors.redAccent,
+                            ),
+                          };
+                          return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 6,
+                              horizontal: 4,
+                            ),
+                            title: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.subject.isEmpty
+                                        ? t('(无主题)', '(No subject)')
+                                        : item.subject,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: color.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    badge,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: color,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${t('收件人', 'To')}: ${item.to.join(', ')}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: muted,
+                                  ),
+                                ),
+                                if (item.lastError != null &&
+                                    item.lastError!.isNotEmpty)
+                                  Text(
+                                    item.lastError!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: Colors.orange,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (item.status ==
+                                    OfflineOutboxStatus.needsConfirmation)
+                                  TextButton(
+                                    onPressed: () async {
+                                      try {
+                                        final status = await state
+                                            .verifyOutboxItemStatus(
+                                              item.requestId,
+                                            );
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              status == 'SENT'
+                                                  ? t('已确认发送成功', 'Confirmed sent')
+                                                  : t(
+                                                      '当前状态：${status ?? '未知'}',
+                                                      'Status: ${status ?? 'unknown'}',
+                                                    ),
+                                            ),
+                                          ),
+                                        );
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          showError(context, e);
+                                        }
+                                      }
+                                    },
+                                    child: Text(t('核查状态', 'Check')),
+                                  ),
+                                IconButton(
+                                  tooltip: t('移除', 'Remove'),
+                                  onPressed: () =>
+                                      state.removeOutboxItem(item.requestId),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 19,
                                   ),
                                 ),
                               ],
