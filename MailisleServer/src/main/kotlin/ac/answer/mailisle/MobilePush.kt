@@ -29,7 +29,9 @@ data class PushRegistration(val platform: String, val token: String)
 @ConditionalOnExpression(
     "'\${mailisle.push.enabled:false}' == 'true' || " +
     "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.apns.private-key:}') || " +
-    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.ohos.project-id:}')"
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.ohos.project-id:}') || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.fcm.service-account-json:}') || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.fcm.project-id:}')"
 )
 class MobilePush(
     private val jdbc: JdbcTemplate,
@@ -38,6 +40,7 @@ class MobilePush(
     private val relay: ObjectProvider<MobilePushRelay>,
     private val apns: ObjectProvider<ApnsPushSender>,
     private val ohos: ObjectProvider<OhosPushSender>,
+    private val fcm: ObjectProvider<FcmPushSender>,
     private val webhooks: ObjectProvider<WebhookPushService>,
     @Value("\${mailisle.push.platforms:}") configuredPlatforms: String,
 ) {
@@ -46,6 +49,7 @@ class MobilePush(
         val auto = buildSet {
             if (apns.ifAvailable?.configured == true) add("ios")
             if (ohos.ifAvailable?.configured == true) add("ohos")
+            if (fcm.ifAvailable?.configured == true) add("android")
         }
         if (explicit.isNotEmpty()) explicit + auto else if (auto.isNotEmpty()) auto else setOf("android", "ios", "ohos")
     }
@@ -170,11 +174,14 @@ class MobilePush(
             try {
                 val apnsSender = apns.ifAvailable
                 val ohosSender = ohos.ifAvailable
+                val fcmSender = fcm.ifAvailable
                 val result = when {
                     delivery.platform == "ios" && apnsSender?.configured == true ->
                         apnsSender.send(delivery.token, title, body, delivery.expiresAt)
                     delivery.platform == "ohos" && ohosSender?.configured == true ->
                         ohosSender.send(delivery.token, title, body, delivery.expiresAt)
+                    delivery.platform == "android" && fcmSender?.configured == true ->
+                        fcmSender.send(delivery.token, title, body, delivery.expiresAt)
                     else -> {
                         relay.ifAvailable?.send(delivery)
                         PushDispatchResult.SENT
@@ -232,7 +239,9 @@ class MobilePushRelay(
 @ConditionalOnExpression(
     "'\${mailisle.push.enabled:false}' == 'true' || " +
     "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.apns.private-key:}') || " +
-    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.ohos.project-id:}')"
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.ohos.project-id:}') || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.fcm.service-account-json:}') || " +
+    "T(org.springframework.util.StringUtils).hasText('\${mailisle.push.fcm.project-id:}')"
 )
 class MobilePushScheduling {
     @Bean

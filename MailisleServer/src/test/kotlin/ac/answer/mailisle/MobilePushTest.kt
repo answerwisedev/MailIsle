@@ -95,6 +95,75 @@ class MobilePushTest {
         assertThat(maskPushUrl("https://api.day.app/MySuperSecretKey123")).isEqualTo("https://api.day.app/MySu••••")
     }
 
+    @Test
+    fun `FcmPushSender exchanges RS256 JWT, sends FCM HTTP v1 payload, and detects UNREGISTERED`() {
+        val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+        val rsaGen = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val pem = "-----BEGIN PRIVATE KEY-----\n" +
+            java.util.Base64.getEncoder().encodeToString(rsaGen.private.encoded) +
+            "\n-----END PRIVATE KEY-----\n"
+        val receivedBodies = mutableListOf<String>()
+        var fcmStatus = 200
+        var fcmResponse = """{"name":"projects/mailisle-demo/messages/123"}"""
+        var tokenCalls = 0
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            server.createContext("/token") { ex ->
+                tokenCalls++
+                val bytes = """{"access_token":"fcm-access-xyz","expires_in":3600}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            server.createContext("/v1/projects/mailisle-demo/messages:send") { ex ->
+                val auth = ex.requestHeaders.getFirst("Authorization")
+                assertThat(auth).isEqualTo("Bearer fcm-access-xyz")
+                receivedBodies += ex.requestBody.readAllBytes().toString(Charsets.UTF_8)
+                val bytes = fcmResponse.toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(fcmStatus, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            server.start()
+            val port = server.address.port
+            val saJson = mapper.writeValueAsString(
+                mapOf(
+                    "project_id" to "mailisle-demo",
+                    "client_email" to "fcm-test@mailisle-demo.iam.gserviceaccount.com",
+                    "private_key" to pem,
+                    "token_uri" to "http://127.0.0.1:$port/token",
+                ),
+            )
+            val b64 = java.util.Base64.getEncoder().encodeToString(saJson.toByteArray(Charsets.UTF_8))
+            val sender = FcmPushSender(
+                mapper = mapper,
+                serviceAccountJson = b64,
+                tokenUriProp = "http://127.0.0.1:$port/token",
+                endpointBase = "http://127.0.0.1:$port/v1",
+            )
+            assertThat(sender.configured).isTrue()
+            assertThat(sender.resolvedProjectId).isEqualTo("mailisle-demo")
+
+            val res1 = sender.send("android-token-abc", "Alice", "Hello FCM", System.currentTimeMillis() + 300_000)
+            assertThat(res1).isEqualTo(PushDispatchResult.SENT)
+            assertThat(tokenCalls).isEqualTo(1)
+            val sentJson = mapper.readTree(receivedBodies.single())
+            assertThat(sentJson.path("message").path("token").asText()).isEqualTo("android-token-abc")
+            assertThat(sentJson.path("message").path("notification").path("title").asText()).isEqualTo("Alice")
+            assertThat(sentJson.path("message").path("android").path("priority").asText()).isEqualTo("HIGH")
+            assertThat(sentJson.path("message").path("android").path("notification").path("channel_id").asText())
+                .isEqualTo("mailisle_new_mail")
+
+            fcmStatus = 404
+            fcmResponse = """{"error":{"code":404,"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}"""
+            val res2 = sender.send("stale-token", "Alice", "Hello", System.currentTimeMillis() + 300_000)
+            assertThat(res2).isEqualTo(PushDispatchResult.UNREGISTERED)
+            assertThat(tokenCalls).isEqualTo(1) // Cached OAuth access token reused
+        } finally {
+            server.stop(0)
+        }
+    }
+
     companion object {
         @JvmStatic @TempDir lateinit var temp: Path
 

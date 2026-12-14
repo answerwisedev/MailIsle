@@ -1,10 +1,11 @@
 # 移动后台推送
 
-信屿支持 **3 种后台推送方式**，均内置于 `MailisleServer`，无需部署额外中继服务：
+信屿支持 **4 种后台推送方式**，均内置于 `MailisleServer`，无需部署额外中继服务：
 
 1. **iOS 原生推送（直连 Apple APNs HTTP/2）**
-2. **鸿蒙原生推送（直连华为 HarmonyOS Push Kit REST v3）**
-3. **通用即时推送（Bark / ntfy / 飞书·企微·自定义 HTTPS Webhook）** —— 零厂商证书门槛，登录客户端在「设置 → 后台推送与通知」中添加即可立即生效，内置私网/回环 SSRF 拦截，并支持一键测试推送。
+2. **Android 原生推送（直连 Firebase Cloud Messaging HTTP v1）**
+3. **鸿蒙原生推送（直连华为 HarmonyOS Push Kit REST v3）**
+4. **通用即时推送（Bark / ntfy / 飞书·企微·自定义 HTTPS Webhook）** —— 零厂商证书门槛，登录客户端在「设置 → 后台推送与通知」中添加即可立即生效，内置私网/回环 SSRF 拦截，并支持一键测试推送。
 
 通知栏默认显示**发件人与邮件主题**，可在客户端「设置 → 后台推送与通知」中随时切换为隐私模式（仅提示“信屿 MailIsle：收到一封新邮件”）。
 
@@ -41,7 +42,28 @@ CODE_SIGN_ENTITLEMENTS = Runner/MobilePush.entitlements
 
 ---
 
-## 二、鸿蒙直连 HarmonyOS Push Kit 配置
+## 二、Android 直连 FCM（HTTP v1）配置
+
+### 1. Firebase 控制台准备
+1. 在 [Firebase Console](https://console.firebase.google.com/) 打开或创建项目，注册 Android 应用（包名 `ac.answer.mailisle`），下载 **`google-services.json`**。
+2. 将 `google-services.json` 放到 `MailisleClient/android/app/google-services.json`（已列入 `.gitignore`，不会进入 Git；也可通过 `-PmailisleFirebaseConfig=/path/to/google-services.json` 指定）。构建 release 包时会自动启用 `firebase-messaging` 并注册 `mailisle_new_mail` 通知渠道。
+3. 在 **项目设置 → 服务账号 → Firebase Admin SDK** 点击「生成新的私钥」，下载服务账号 JSON。
+
+### 2. 服务端配置（推荐单变量整份注入）
+
+```properties
+mailisle.push.enabled=true
+# 支持直接填 JSON 原文，或填 Base64 编码后的单行字符串（适合 Coolify / Docker 环境变量）
+mailisle.push.fcm.service-account-json=<服务账号 JSON 或其 Base64>
+# 也可拆分为三个独立配置项：
+# mailisle.push.fcm.project-id=<Firebase Project ID>
+# mailisle.push.fcm.client-email=<firebase-adminsdk-...@...iam.gserviceaccount.com>
+# mailisle.push.fcm.private-key=<PKCS#8 RSA 私钥，环境变量中可用 \n 转义换行>
+```
+
+---
+
+## 三、鸿蒙直连 HarmonyOS Push Kit 配置
 
 ### 1. 华为 AppGallery Connect（AGC）准备
 1. 登录 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html)，创建/打开应用（包名 `hm.answer.mailisle`），在 **增长 → 推送服务** 中开通 **Push Kit**。

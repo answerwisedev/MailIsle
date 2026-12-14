@@ -96,6 +96,34 @@ internal fun signPs256Jwt(keyId: String, issuer: String, audience: String, key: 
     return "$signingInput.${base64Url(sig)}"
 }
 
+internal fun signRs256Jwt(
+    mapper: ObjectMapper,
+    issuer: String,
+    scope: String,
+    audience: String,
+    key: PrivateKey,
+    nowSec: Long,
+): String {
+    val header = base64Url("""{"alg":"RS256","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
+    val payload = base64Url(
+        mapper.writeValueAsBytes(
+            mapOf(
+                "iss" to issuer,
+                "scope" to scope,
+                "aud" to audience,
+                "iat" to nowSec,
+                "exp" to (nowSec + 3600),
+            ),
+        ),
+    )
+    val signingInput = "$header.$payload"
+    val sig = Signature.getInstance("SHA256withRSA").apply {
+        initSign(key)
+        update(signingInput.toByteArray(StandardCharsets.US_ASCII))
+    }.sign()
+    return "$signingInput.${base64Url(sig)}"
+}
+
 /** Direct Apple APNs HTTP/2 sender using a .p8 ES256 Auth Key. */
 @Service
 class ApnsPushSender(
@@ -260,6 +288,133 @@ class OhosPushSender(
             throw IllegalStateException("HarmonyOS Push Kit error code $code")
         }
         throw IllegalStateException("HarmonyOS Push Kit returned HTTP ${res.statusCode()}")
+    }
+}
+
+/** Direct Firebase Cloud Messaging (HTTP v1) sender using a Google Service Account RSA key. */
+@Service
+class FcmPushSender(
+    private val mapper: ObjectMapper,
+    @Value("\${mailisle.push.fcm.service-account-json:}") serviceAccountJson: String = "",
+    @Value("\${mailisle.push.fcm.project-id:}") projectId: String = "",
+    @Value("\${mailisle.push.fcm.client-email:}") clientEmail: String = "",
+    @Value("\${mailisle.push.fcm.private-key:}") privateKeyPem: String = "",
+    @Value("\${mailisle.push.fcm.token-uri:https://oauth2.googleapis.com/token}") tokenUriProp: String = "https://oauth2.googleapis.com/token",
+    @param:Value("\${mailisle.push.fcm.endpoint-base:https://fcm.googleapis.com/v1}") private val endpointBase: String = "https://fcm.googleapis.com/v1",
+) {
+    private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
+
+    private val parsedJson = serviceAccountJson.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+        runCatching {
+            val text = if (raw.startsWith("{")) raw
+            else String(Base64.getDecoder().decode(raw.replace(Regex("\\s+"), "")), StandardCharsets.UTF_8)
+            mapper.readTree(text)
+        }.onFailure { log.error("Invalid mailisle.push.fcm.service-account-json: {}", it.javaClass.simpleName) }
+            .getOrNull()
+    }
+
+    internal val resolvedProjectId: String =
+        projectId.trim().ifEmpty { parsedJson?.path("project_id")?.asText()?.trim().orEmpty() }
+    internal val resolvedClientEmail: String =
+        clientEmail.trim().ifEmpty { parsedJson?.path("client_email")?.asText()?.trim().orEmpty() }
+    private val resolvedTokenUri: String =
+        tokenUriProp.trim().ifEmpty {
+            parsedJson?.path("token_uri")?.asText()?.trim().orEmpty().ifEmpty { "https://oauth2.googleapis.com/token" }
+        }
+    private val rsaKey: PrivateKey? = run {
+        val rawKey = privateKeyPem.trim().ifEmpty { parsedJson?.path("private_key")?.asText()?.trim().orEmpty() }
+        if (resolvedProjectId.isNotBlank() && resolvedClientEmail.isNotBlank() && rawKey.isNotBlank()) {
+            runCatching { parsePkcs8PrivateKey(rawKey, "RSA") }
+                .onFailure { log.error("Invalid mailisle.push.fcm.private-key: {}", it.javaClass.simpleName) }
+                .getOrNull()
+        } else null
+    }
+
+    val configured: Boolean
+        get() = resolvedProjectId.isNotBlank() && resolvedClientEmail.isNotBlank() && rsaKey != null
+
+    private val http: HttpClient by lazy {
+        HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+    }
+
+    @Volatile private var cachedToken: Pair<Long, String>? = null
+
+    private fun bearerToken(): String {
+        val nowSec = System.currentTimeMillis() / 1000
+        cachedToken?.let { (expSec, token) -> if (nowSec < expSec - 300) return token }
+        synchronized(this) {
+            val currentSec = System.currentTimeMillis() / 1000
+            cachedToken?.let { (expSec, token) -> if (currentSec < expSec - 300) return token }
+            val assertion = signRs256Jwt(
+                mapper = mapper,
+                issuer = resolvedClientEmail,
+                scope = "https://www.googleapis.com/auth/firebase.messaging",
+                audience = resolvedTokenUri,
+                key = checkNotNull(rsaKey),
+                nowSec = currentSec,
+            )
+            val form = "grant_type=${URLEncoder.encode("urn:ietf:params:oauth:grant-type:jwt-bearer", StandardCharsets.UTF_8)}" +
+                "&assertion=${URLEncoder.encode(assertion, StandardCharsets.UTF_8)}"
+            val req = HttpRequest.newBuilder(URI.create(resolvedTokenUri))
+                .timeout(Duration.ofSeconds(8))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8))
+                .build()
+            val res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            if (res.statusCode() !in 200..299) {
+                throw IllegalStateException("FCM OAuth returned HTTP ${res.statusCode()}")
+            }
+            val tree = mapper.readTree(res.body())
+            val accessToken = tree["access_token"]?.asText()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("FCM OAuth missing access_token")
+            val expiresIn = tree["expires_in"]?.asLong()?.coerceAtLeast(600) ?: 3600L
+            cachedToken = (currentSec + expiresIn) to accessToken
+            return accessToken
+        }
+    }
+
+    fun send(token: String, title: String, body: String, expiresAtMs: Long): PushDispatchResult {
+        check(configured) { "FCM is not configured" }
+        val ttlSec = ((expiresAtMs - System.currentTimeMillis()) / 1000).coerceIn(60, 86400)
+        val payload = mapper.writeValueAsString(
+            mapOf(
+                "message" to mapOf(
+                    "token" to token,
+                    "notification" to mapOf(
+                        "title" to title,
+                        "body" to body,
+                    ),
+                    "android" to mapOf(
+                        "priority" to "HIGH",
+                        "ttl" to "${ttlSec}s",
+                        "notification" to mapOf(
+                            "channel_id" to "mailisle_new_mail",
+                            "sound" to "default",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val base = endpointBase.trim().trimEnd('/')
+        val req = HttpRequest.newBuilder(URI.create("$base/projects/$resolvedProjectId/messages:send"))
+            .timeout(Duration.ofSeconds(8))
+            .header("Authorization", "Bearer ${bearerToken()}")
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+            .build()
+        val res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (res.statusCode() in 200..299) return PushDispatchResult.SENT
+        if (res.statusCode() == 401) {
+            cachedToken = null
+        }
+        val bodyText = res.body()
+        if (res.statusCode() == 404 ||
+            bodyText.contains("UNREGISTERED", ignoreCase = true) ||
+            (res.statusCode() == 400 && bodyText.contains("not a valid FCM registration token", ignoreCase = true))
+        ) {
+            return PushDispatchResult.UNREGISTERED
+        }
+        throw IllegalStateException("FCM returned HTTP ${res.statusCode()}")
     }
 }
 
