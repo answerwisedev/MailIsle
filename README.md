@@ -42,7 +42,7 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
     </td>
     <td width="50%" valign="top">
       <h3>🌐 In-Place Translation & AI</h3>
-      Translate HTML emails <b>in place</b> while keeping layout, links, and inline images intact. Generate on-demand <b>AI summaries</b> and <b>tone-aware reply drafts</b> with zero content retention.
+      Translate HTML emails <b>in place</b> while keeping layout, links, and inline images intact. Generate on-demand <b>AI summaries</b> and <b>tone-aware reply drafts</b>. MailIsle stores none of this content, and a self-hosted server translates only after you configure a provider (DeepL, LibreTranslate or an OpenAI-compatible API), which then receives the text you translate.
     </td>
   </tr>
   <tr>

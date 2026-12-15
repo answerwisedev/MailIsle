@@ -267,6 +267,19 @@ class TranslateTest {
     }
 
     @Test
+    fun `an unconfigured server sends no mail to Google and reports translation unavailable`() {
+        val service = MailTranslateService(TranslateProperties(enabled = true), mapper)
+        assertThat(service.resolveProvider()).isEqualTo("none")
+        assertThat(service.isEnabled()).isFalse()
+        assertThatThrownBy { service.translate(TranslateInput(text = "Hello", targetLang = "zh-CN")) }
+            .isInstanceOfSatisfying(ApiException::class.java) { assertThat(it.status).isEqualTo(501) }
+        // Google's keyless endpoint stays available as an explicit operator choice.
+        val google = MailTranslateService(TranslateProperties(enabled = true, provider = "google"), mapper)
+        assertThat(google.resolveProvider()).isEqualTo("google")
+        assertThat(google.isEnabled()).isTrue()
+    }
+
+    @Test
     fun `validates target language and empty input`() {
         val service = MailTranslateService(TranslateProperties(enabled = true), mapper)
         assertThatThrownBy {

@@ -30,3 +30,12 @@ mailisle.allowed-jmap-hosts=api.fastmail.com
 # mailisle.push.key=
 # mailisle.push.platforms=android,ios
 # mailisle.push.poll-ms=60000
+
+# Mail translation is unavailable until a provider is configured; the chosen provider receives the
+# text a user translates. Configure one of:
+# mailisle.translate.api-url=https://api-free.deepl.com/v2/translate
+# mailisle.translate.api-url=https://YOUR_LIBRETRANSLATE_HOST/translate
+# mailisle.translate.api-url=https://YOUR_OPENAI_COMPATIBLE_HOST/v1/chat/completions
+# mailisle.translate.api-key=REPLACE_IN_PRIVATE_CONFIG
+# Or opt in to Google's undocumented keyless endpoint, which has no service terms:
+# mailisle.translate.provider=google

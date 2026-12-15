@@ -94,6 +94,8 @@ private data class HtmlTextSlot(
     val trail: String,
 )
 
+private const val NO_PROVIDER = "none"
+
 @Service
 class MailTranslateService(
     private val properties: TranslateProperties,
@@ -110,7 +112,8 @@ class MailTranslateService(
             size > TRANSLATE_CACHE_MAX
     }
 
-    fun isEnabled(): Boolean = properties.enabled
+    /** True only when a translation service is configured, so clients can rely on the capability. */
+    fun isEnabled(): Boolean = properties.enabled && resolveProvider() != NO_PROVIDER
 
     fun translate(input: TranslateInput): TranslateResult {
         if (!properties.enabled) throw ApiException(501, "此服务未启用邮件翻译功能")
@@ -126,6 +129,8 @@ class MailTranslateService(
         val bodyText = if (truncated) rawText.substring(0, MAX_TRANSLATE_CHARS) else rawText
         val sourceLang = input.sourceLang.trim().ifEmpty { "auto" }
         val activeProvider = resolveProvider()
+        if (activeProvider == NO_PROVIDER) throw ApiException(501,
+            "此服务尚未配置翻译服务。管理员可在 mailisle.translate 中配置 DeepL、LibreTranslate 或 OpenAI 兼容接口")
         val cacheKey = sha256("$activeProvider|$targetLang|$sourceLang|$rawSubject|$bodyText|${rawHtml ?: ""}")
 
         synchronized(cache) {
@@ -323,7 +328,9 @@ class MailTranslateService(
             return "openai"
         }
         if (properties.apiUrl.isNotBlank()) return "libretranslate"
-        return "google"
+        // Mail bodies never go to a third party unless the operator chose one. The keyless Google
+        // endpoint is undocumented and has no service terms, so it needs provider=google explicitly.
+        return NO_PROVIDER
     }
 
     internal fun resolveGatewayEndpoint(): String {
