@@ -37,8 +37,9 @@ useHead({
         <h1 id="headline">多个邮箱，<br><em>一个收件箱。</em></h1>
         <p>把工作与生活里的邮件按联系人整理。先看未读，需要时再加载历史。在手机和电脑之间继续同一封草稿。</p>
         <div class="actions">
-          <NuxtLink class="button primary" to="/#self-host">自托管信屿</NuxtLink>
-          <NuxtLink class="button" to="/app">进入 Web 入口</NuxtLink>
+          <a class="button primary" href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">App Store 下载 (iOS / macOS)</a>
+          <NuxtLink class="button" to="/app">进入 Web 版</NuxtLink>
+          <NuxtLink class="button" to="/#download">更多平台</NuxtLink>
         </div>
       </div>
       <figure class="preview">
@@ -96,6 +97,30 @@ useHead({
       </article>
     </section>
 
+    <section id="download" class="downloads wrap" aria-labelledby="download-title">
+      <div class="download-head">
+        <h2 id="download-title" class="section-title">下载客户端</h2>
+        <p>支持官方云服务与自托管服务器随时切换，零广告、零第三方追踪。</p>
+      </div>
+      <div class="download-grid">
+        <article class="choice">
+          <h3>iOS &amp; macOS</h3>
+          <p>原生 APNs 推送、macOS 桌面通知横幅与 Dock 未读角标，已在 Apple App Store 正式上架。</p>
+          <a class="button primary" href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">前往 App Store 下载</a>
+        </article>
+        <article class="choice">
+          <h3>Android / Windows / Linux</h3>
+          <p>提供已签名的 Android APK（内置 FCM 推送）、Windows 与 Linux 桌面安装包及服务端 JAR。</p>
+          <a class="button" href="https://github.com/answerwisedev/MailIsle/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases 下载</a>
+        </article>
+        <article class="choice">
+          <h3>Web 网页客户端</h3>
+          <p>无需安装，在任意现代浏览器打开即用，与手机和桌面端实时同步草稿与已读状态。</p>
+          <NuxtLink class="button" to="/app">打开 Web 版</NuxtLink>
+        </article>
+      </div>
+    </section>
+
     <section id="use" class="choices">
       <div class="wrap">
         <h2 class="section-title">选择使用方式</h2>
@@ -103,7 +128,7 @@ useHead({
           <article id="self-host" class="choice">
             <h3>自托管</h3>
             <p>在自己的服务器运行客户端和邮件网关，管理邮箱凭据、邮件缓存、草稿和备份。可以连接现有 IMAP/SMTP 邮箱，OAuth 由实例运营者配置。</p>
-            <a class="button primary" href="https://cnb.cool/answer/MailIsle" target="_blank" rel="noopener noreferrer">查看源码与部署文档</a>
+            <a class="button primary" href="https://github.com/answerwisedev/MailIsle" target="_blank" rel="noopener noreferrer">查看源码与部署文档</a>
           </article>
           <article id="hosted" class="choice">
             <h3>官方云服务 / Official Cloud</h3>

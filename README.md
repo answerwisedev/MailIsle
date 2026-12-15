@@ -10,6 +10,7 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-1f6f5f?style=flat-square)](LICENSE)
 [![Official Cloud](https://img.shields.io/badge/Try%20Live-mailisle.com%2Fapp-1f6f5f?style=flat-square)](https://mailisle.com/app)
+[![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20macOS-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6846308443)
 [![GitHub Release](https://img.shields.io/github/v/release/answerwisedev/MailIsle?style=flat-square&label=Download&color=02569B)](https://github.com/answerwisedev/MailIsle/releases/latest)
 [![Flutter](https://img.shields.io/badge/Client-Flutter-02569B?style=flat-square&logo=flutter&logoColor=white)](MailisleClient)
 [![Kotlin](https://img.shields.io/badge/Server-Kotlin%20%2B%20Spring%20Boot-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](MailisleServer)
@@ -17,7 +18,7 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Try Live Web App](https://mailisle.com/app) · [Download Releases](https://github.com/answerwisedev/MailIsle/releases/latest) · [Features](#-features) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [Docs](#-documentation)
+[App Store (iOS & macOS)](https://apps.apple.com/app/id6846308443) · [Try Live Web App](https://mailisle.com/app) · [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) · [Features](#-features) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [Docs](#-documentation)
 
 <br />
 
@@ -81,9 +82,9 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
 
 | Platform | Stack | Highlights |
 | :--- | :--- | :--- |
-| **iOS & macOS** | Flutter | APNs push notifications, macOS native banners & Dock badge, swipe gestures, dark/light themes |
-| **Android** | Flutter | FCM push support, swipe-to-archive with Undo, Material 3 adaptive UI |
-| **Windows & Linux** | Flutter | Draggable 3-pane desktop workspace, full keyboard shortcuts, right-click menus |
+| **iOS & macOS** | Flutter | Live on the [App Store](https://apps.apple.com/app/id6846308443) — APNs push notifications, macOS native banners & Dock badge, swipe gestures, dark/light themes |
+| **Android** | Flutter | [GitHub Release APK](https://github.com/answerwisedev/MailIsle/releases/latest) (Google Play in review) — FCM push support, swipe-to-archive with Undo, Material 3 adaptive UI |
+| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Draggable 3-pane desktop workspace, full keyboard shortcuts, right-click menus |
 | **HarmonyOS** | Flutter | Native HMS Push Kit integration & shared cross-platform UI |
 | **Web (`/app`)** | Nuxt 3 | SSR landing & legal pages + full CSR webmail client with clipboard paste & drag-drop |
 
@@ -146,7 +147,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
 
 ### Option 2 · Use Official Cloud
 
-Sign up directly at **[mailisle.com](https://mailisle.com)** or connect the mobile/desktop apps using the default `https://api.mailisle.com` endpoint. Zero ads, zero tracking SDKs, and permanent in-app account deletion (`Settings → Delete Account`).
+Install directly from the **[App Store (iOS & macOS)](https://apps.apple.com/app/id6846308443)**, download desktop/Android packages from **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)**, or sign up at **[mailisle.com/app](https://mailisle.com/app)** (default endpoint: `https://api.mailisle.com`). Zero ads, zero tracking SDKs, and permanent in-app account deletion (`Settings → Delete Account`).
 
 ---
 

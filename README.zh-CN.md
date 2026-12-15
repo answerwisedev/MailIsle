@@ -10,6 +10,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-1f6f5f?style=flat-square)](LICENSE)
 [![Official Cloud](https://img.shields.io/badge/在线试用-mailisle.com%2Fapp-1f6f5f?style=flat-square)](https://mailisle.com/app)
+[![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20macOS-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6846308443)
 [![GitHub Release](https://img.shields.io/github/v/release/answerwisedev/MailIsle?style=flat-square&label=下载成品包&color=02569B)](https://github.com/answerwisedev/MailIsle/releases/latest)
 [![Flutter](https://img.shields.io/badge/客户端-Flutter-02569B?style=flat-square&logo=flutter&logoColor=white)](MailisleClient)
 [![Kotlin](https://img.shields.io/badge/服务端-Kotlin%20%2B%20Spring%20Boot-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](MailisleServer)
@@ -17,7 +18,7 @@
 
 [English](README.md) · **简体中文**
 
-[在线试用 Web 端](https://mailisle.com/app) · [下载安装包](https://github.com/answerwisedev/MailIsle/releases/latest) · [核心特性](#-核心特性) · [快速开始](#-快速开始) · [架构概览](#-架构概览) · [文档索引](#-文档索引)
+[App Store (iOS / macOS)](https://apps.apple.com/app/id6846308443) · [在线试用 Web 端](https://mailisle.com/app) · [GitHub 下载安装包](https://github.com/answerwisedev/MailIsle/releases/latest) · [核心特性](#-核心特性) · [快速开始](#-快速开始) · [架构概览](#-架构概览) · [文档索引](#-文档索引)
 
 <br />
 
@@ -81,9 +82,9 @@
 
 | 平台 | 技术栈 | 亮点 |
 | :--- | :--- | :--- |
-| **iOS & macOS** | Flutter | APNs 后台推送、macOS 原生桌面横幅与 Dock 未读角标、深浅主题自适应 |
-| **Android** | Flutter | FCM 推送支持、左滑归档 + 3 秒撤销、Material 3 响应式布局 |
-| **Windows & Linux** | Flutter | 可拖拽三栏工作台、完整键盘快捷键、右键上下文菜单 |
+| **iOS & macOS** | Flutter | 已上架 [App Store](https://apps.apple.com/app/id6846308443) — APNs 后台推送、macOS 原生桌面横幅与 Dock 未读角标、深浅主题自适应 |
+| **Android** | Flutter | [GitHub Release APK](https://github.com/answerwisedev/MailIsle/releases/latest)（Google Play 审核中）— FCM 推送支持、左滑归档 + 3 秒撤销、Material 3 响应式布局 |
+| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — 可拖拽三栏工作台、完整键盘快捷键、右键上下文菜单 |
 | **HarmonyOS** | Flutter | 原生 HMS Push Kit 推送接入与多端共享 UI |
 | **Web (`/app`)** | Nuxt 3 | SSR 官网与合规页 + CSR 全功能网页邮箱，支持剪贴板粘图与拖拽附件 |
 
@@ -146,7 +147,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
 
 ### 方式二 · 直接使用官方云服务
 
-访问 **[mailisle.com](https://mailisle.com)** 或直接安装各端 App（默认连接 `https://api.mailisle.com`），零广告、零追踪，支持在「设置 → 删除账号」随时永久注销。
+直接前往 **[App Store（iOS / macOS）](https://apps.apple.com/app/id6846308443)** 安装、在 **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)** 下载 Android / Windows / Linux 安装包，或访问 **[mailisle.com/app](https://mailisle.com/app)**（默认连接 `https://api.mailisle.com`），零广告、零追踪，支持在「设置 → 删除账号」随时永久注销。
 
 ---
 

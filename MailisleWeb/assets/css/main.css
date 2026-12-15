@@ -67,8 +67,12 @@ nav a:hover { text-decoration: underline; }
 .composer { margin-top: auto; background: white; color: var(--muted); padding: .7rem .85rem; font-size: .88rem; border-top: 1px solid var(--line); }
 figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var(--muted); }
 .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(1.25rem, 5vw, 4rem); padding-block: 2rem 3.8rem; border-top: 1px solid var(--line); }
-.features p, .choice p, .privacy p { color: var(--muted); margin-top: .5rem; }
+.features p, .choice p, .privacy p, .download-head p { color: var(--muted); margin-top: .5rem; }
 .features h2 { font-size: 1.2rem; font-weight: 700; }
+.downloads { border-top: 1px solid var(--line); padding-block: 3rem 3.6rem; }
+.download-head { margin-bottom: 1.4rem; }
+.download-head .section-title { margin-bottom: .35rem; }
+.download-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
 .choices { background: #e7f0e9; border-block: 1px solid var(--line); padding-block: 3.4rem 4rem; }
 .section-title { font-size: clamp(1.65rem, 4vw, 2.5rem); margin-bottom: 1.3rem; font-weight: 750; }
 .choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
@@ -83,7 +87,7 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
 .privacy h2 { font-size: 1.25rem; font-weight: 700; }
 
 @media (max-width: 740px) {
-  .hero, .features, .choice-grid { grid-template-columns: 1fr; }
+  .hero, .features, .choice-grid, .download-grid { grid-template-columns: 1fr; }
   .hero { gap: 2rem; }
   .features { gap: 1.25rem; padding-bottom: 2rem; }
   .preview { max-width: 32rem; }

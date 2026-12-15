@@ -7,6 +7,7 @@
         <span>信屿 <small>MailIsle</small></span>
       </NuxtLink>
       <nav aria-label="主导航">
+        <NuxtLink to="/#download">下载客户端</NuxtLink>
         <NuxtLink to="/#use">使用方式</NuxtLink>
         <NuxtLink to="/privacy">隐私政策</NuxtLink>
         <NuxtLink to="/support">支持</NuxtLink>
@@ -23,6 +24,7 @@
         <span>信屿 <small>MailIsle</small></span>
       </NuxtLink>
       <nav aria-label="页脚">
+        <a href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">App Store</a>
         <NuxtLink to="/privacy">Privacy / 隐私</NuxtLink>
         <NuxtLink to="/terms">Terms / 条款</NuxtLink>
         <NuxtLink to="/support">Support / 支持</NuxtLink>

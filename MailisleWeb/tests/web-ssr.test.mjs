@@ -64,6 +64,7 @@ test('MailisleWeb SSR serves landing page, privacy, SEO files, healthz and CSR a
     const homeHtml = await home.text()
     assert.match(homeHtml, /信屿 MailIsle/)
     assert.match(homeHtml, /一个收件箱/)
+    assert.match(homeHtml, /https:\/\/apps\.apple\.com\/app\/id6846308443/)
     assert.match(homeHtml, /rel="canonical"[^>]*href="https:\/\/mailisle\.com\/"/)
     assert.match(homeHtml, /application\/ld\+json/)
 
