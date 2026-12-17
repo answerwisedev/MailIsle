@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 APP = Path(__file__).resolve().parents[1] / "MailisleClient"
@@ -51,14 +51,23 @@ def write_catalog(image, platform):
         write_png(image, catalog / slot["filename"], int(points * scale))
 
 
+def make_circle(image):
+    size = image.size[0]
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.paste(image.convert("RGBA"), (0, 0), mask)
+    return out
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
-        # iOS and maskable web icons let the OS shape the full-bleed tile.
+        # iOS, legacy Android, and maskable web icons let the OS shape the full-bleed tile.
         full = render_icon(temp).convert("RGB")
         rounded = render_icon(temp, radius=30)
         desktop = render_icon(temp, inset=11, radius=29)
-        android = render_icon(temp, inset=4, radius=30)
+        android_round = make_circle(full)
 
     write_catalog(full, "ios")
     write_catalog(desktop, "macos")
@@ -72,7 +81,8 @@ def main():
         ("xxhdpi", 144),
         ("xxxhdpi", 192),
     ):
-        write_png(android, resources / f"mipmap-{density}/ic_launcher.png", pixels)
+        write_png(full, resources / f"mipmap-{density}/ic_launcher.png", pixels)
+        write_png(android_round, resources / f"mipmap-{density}/ic_launcher_round.png", pixels)
 
     web = APP / "web"
     write_png(rounded, web / "favicon.png", 32)
