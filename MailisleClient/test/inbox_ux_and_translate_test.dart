@@ -187,4 +187,34 @@ void main() {
       expect(find.text('Project Release Update'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'MailShell omits header title and subtitle on compact mobile width',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final state = testState(withAccount: true);
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.menu), findsOneWidget);
+      expect(find.text('统一收件箱'), findsNothing);
+      expect(find.text('所有来信，在一处相遇。'), findsNothing);
+      expect(find.byIcon(Icons.done_all_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.refresh_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
+    },
+  );
 }

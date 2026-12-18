@@ -2689,7 +2689,12 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         final content = Column(
           children: [
             Container(
-              padding: EdgeInsets.fromLTRB(sidebar ? 28 : 16, 18, 18, 18),
+              padding: EdgeInsets.fromLTRB(
+                sidebar ? 28 : 8,
+                sidebar ? 18 : 6,
+                sidebar ? 18 : 8,
+                sidebar ? 18 : 6,
+              ),
               child: Row(
                 children: [
                   if (!sidebar)
@@ -2700,24 +2705,27 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                         tooltip: t('打开邮箱导航', 'Open mailboxes'),
                       ),
                     ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          state.title,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          view.accountId == null
-                              ? t('所有来信，在一处相遇。', 'All your mail, in one calm place.')
-                              : state.account(view.accountId!)?.email ?? '',
-                          style: const TextStyle(fontSize: 12, color: muted),
-                        ),
-                      ],
-                    ),
-                  ),
+                  if (sidebar)
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            state.title,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            view.accountId == null
+                                ? t('所有来信，在一处相遇。', 'All your mail, in one calm place.')
+                                : state.account(view.accountId!)?.email ?? '',
+                            style: const TextStyle(fontSize: 12, color: muted),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    const Spacer(),
                   if (view.accounts.isNotEmpty)
                     IconButton(
                       onPressed: () =>
