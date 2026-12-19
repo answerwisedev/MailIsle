@@ -31,7 +31,7 @@ export default defineNuxtConfig({
     apiServerBase: process.env.NUXT_API_SERVER_BASE || 'https://api.mailisle.com',
     public: {
       siteUrl: process.env.NUXT_PUBLIC_SITE_URL || 'https://mailisle.com',
-      siteName: '信屿 MailIsle',
+      siteName: 'MailIsle',
       apiBase: process.env.NUXT_PUBLIC_API_BASE || 'https://api.mailisle.com'
     }
   },
@@ -53,13 +53,14 @@ export default defineNuxtConfig({
 
   app: {
     head: {
-      htmlAttrs: { lang: 'zh-CN' },
-      titleTemplate: '%s · 信屿 MailIsle',
+      htmlAttrs: { lang: 'en' },
+      titleTemplate: '%s · MailIsle',
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         { name: 'theme-color', content: '#f6f8f2' },
-        { property: 'og:site_name', content: '信屿 MailIsle' }
+        { property: 'og:site_name', content: 'MailIsle' },
+        { name: 'twitter:card', content: 'summary_large_image' }
       ],
       link: [
         { rel: 'icon', type: 'image/png', href: '/assets/mailisle.png' }

@@ -25,7 +25,7 @@ async function applyServerUrl() {
   errorMsg.value = null
   const trimmed = serverUrlInput.value.trim()
   if (!/^https?:\/\//i.test(trimmed)) {
-    errorMsg.value = '实例地址必须以 https:// 或 http:// 开头'
+    errorMsg.value = 'Server URL must start with https:// or http://'
     return
   }
   auth.setApiBase(trimmed)
@@ -35,21 +35,21 @@ async function applyServerUrl() {
 async function handleSubmit() {
   errorMsg.value = null
   if (!username.value.trim() || !password.value) {
-    errorMsg.value = '请填写用户名和密码 / Please enter username and password'
+    errorMsg.value = 'Please enter both username and password.'
     return
   }
   if (isRegisterMode.value) {
     if (password.value.length < 8) {
-      errorMsg.value = '密码至少需要 8 个字符 / Password must be at least 8 characters'
+      errorMsg.value = 'Password must be at least 8 characters.'
       return
     }
     if (password.value !== confirmPassword.value) {
-      errorMsg.value = '两次输入的密码不一致 / Passwords do not match'
+      errorMsg.value = 'Passwords do not match.'
       return
     }
   }
   if (isSetupMode.value && !setupToken.value.trim()) {
-    errorMsg.value = '首次初始化需要填写后端 /app/data/setup-token 中的口令'
+    errorMsg.value = 'Initial setup requires the setup token from /app/data/setup-token.'
     return
   }
   submitting.value = true
@@ -65,7 +65,7 @@ async function handleSubmit() {
     confirmPassword.value = ''
     setupToken.value = ''
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '操作失败，请重试'
+    errorMsg.value = err instanceof Error ? err.message : 'Request failed. Please try again.'
   } finally {
     submitting.value = false
   }
@@ -77,10 +77,10 @@ async function handleSubmit() {
     <div class="w-full max-w-md rounded-2xl border border-[#d4ded5] bg-white p-7 shadow-sm">
       <div class="flex items-center justify-between gap-3">
         <NuxtLink to="/" class="inline-flex items-center gap-2.5 text-[#142e2a] no-underline">
-          <img src="/assets/mailisle.png" alt="信屿" width="36" height="36" class="rounded-[24%]">
+          <img src="/assets/mailisle.png" alt="MailIsle" width="36" height="36" class="rounded-[24%]">
           <div>
-            <div class="text-lg font-bold leading-tight">信屿 MailIsle</div>
-            <div class="text-xs text-[#52635c]">Web 邮件客户端</div>
+            <div class="text-lg font-bold leading-tight">MailIsle</div>
+            <div class="text-xs text-[#52635c]">Web Mail Client</div>
           </div>
         </NuxtLink>
         <button
@@ -88,12 +88,12 @@ async function handleSubmit() {
           class="text-xs text-[#52635c] hover:text-[#145a46] underline underline-offset-4"
           @click="showServerConfig = !showServerConfig"
         >
-          {{ showServerConfig ? '收起实例设置' : '切换实例地址' }}
+          {{ showServerConfig ? 'Hide Server' : 'Switch Server' }}
         </button>
       </div>
 
       <div v-if="showServerConfig" class="mt-4 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3">
-        <label class="block text-xs font-semibold text-[#142e2a]" for="server-url">后端实例地址</label>
+        <label class="block text-xs font-semibold text-[#142e2a]" for="server-url">Gateway Server URL</label>
         <div class="mt-1.5 flex gap-2">
           <input
             id="server-url"
@@ -108,27 +108,27 @@ async function handleSubmit() {
             :disabled="auth.checking"
             @click="applyServerUrl"
           >
-            连接
+            Connect
           </button>
         </div>
         <p class="mt-1.5 text-[11px] text-[#52635c]">
-          默认实例：<code>{{ auth.defaultApiBase }}</code>
+          Official cloud: <code>{{ auth.defaultApiBase }}</code>
         </p>
       </div>
 
       <div v-if="auth.checking" class="mt-6 rounded-xl bg-[#f6f8f2] px-4 py-5 text-center text-sm text-[#52635c]">
-        正在连接网关 <code>{{ auth.apiBase }}</code> …
+        Connecting to <code>{{ auth.apiBase }}</code> …
       </div>
 
       <div v-else-if="auth.statusError" class="mt-6 rounded-xl border border-[#e3c4b8] bg-[#fdf5f2] p-4 text-sm text-[#8a3a26]">
-        <div class="font-semibold">无法连接到后端网关</div>
+        <div class="font-semibold">Unable to reach MailIsle gateway</div>
         <div class="mt-1 text-xs">{{ auth.statusError }}</div>
         <button
           type="button"
           class="mt-3 rounded-lg border border-[#a7baac] bg-white px-3 py-1.5 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="auth.hydrate()"
         >
-          重试连接
+          Retry Connection
         </button>
       </div>
 
@@ -140,7 +140,7 @@ async function handleSubmit() {
             :class="!isRegisterMode ? 'bg-white text-[#142e2a] shadow-sm' : 'text-[#52635c] hover:text-[#142e2a]'"
             @click="registerMode = false; errorMsg = null"
           >
-            登录 / Sign In
+            Sign In
           </button>
           <button
             type="button"
@@ -148,72 +148,72 @@ async function handleSubmit() {
             :class="isRegisterMode ? 'bg-white text-[#142e2a] shadow-sm' : 'text-[#52635c] hover:text-[#142e2a]'"
             @click="registerMode = true; errorMsg = null"
           >
-            注册 / Sign Up
+            Sign Up
           </button>
         </div>
 
         <div>
           <h1 class="text-xl font-bold text-[#142e2a]">
-            {{ isRegisterMode ? '注册信屿账户 · Create Account' : isSetupMode ? '首次初始化管理账户' : '登录信屿 · Sign In' }}
+            {{ isRegisterMode ? 'Create MailIsle Account' : isSetupMode ? 'Initialize Admin Account' : 'Sign In to MailIsle' }}
           </h1>
           <p class="mt-1 text-xs text-[#52635c]">
             {{
               isRegisterMode
-                ? `在 ${auth.apiBase} 创建账户，跨设备同步邮箱与草稿。`
+                ? `Create an account on ${auth.apiBase} to sync mailboxes and drafts across devices.`
                 : isSetupMode
-                  ? '此实例尚未初始化。请使用后端数据目录 setup-token 创建首个管理账户。'
-                  : `连接实例：${auth.apiBase}`
+                  ? 'This self-hosted instance is not initialized yet. Enter the token from /app/data/setup-token.'
+                  : `Server: ${auth.apiBase}`
             }}
           </p>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-[#142e2a]" for="login-username">用户名 / Username</label>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="login-username">Username</label>
           <input
             id="login-username"
             v-model="username"
             type="text"
             autocomplete="username"
             required
-            placeholder="3–100 位字母、数字或 . _ @ -"
+            placeholder="3–100 letters, numbers, or . _ @ -"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-[#142e2a]" for="login-password">密码 / Password</label>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="login-password">Password</label>
           <input
             id="login-password"
             v-model="password"
             type="password"
             :autocomplete="isSetupMode || isRegisterMode ? 'new-password' : 'current-password'"
             required
-            :placeholder="isRegisterMode ? '至少 8 位密码 / At least 8 characters' : '输入登录密码'"
+            :placeholder="isRegisterMode ? 'At least 8 characters' : 'Enter your password'"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
 
         <div v-if="isRegisterMode">
-          <label class="block text-xs font-semibold text-[#142e2a]" for="confirm-password">确认密码 / Confirm Password</label>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="confirm-password">Confirm Password</label>
           <input
             id="confirm-password"
             v-model="confirmPassword"
             type="password"
             autocomplete="new-password"
             required
-            placeholder="再次输入密码 / Re-enter password"
+            placeholder="Re-enter your password"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
 
         <div v-if="isSetupMode">
-          <label class="block text-xs font-semibold text-[#142e2a]" for="setup-token">初始化口令（setup-token）</label>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="setup-token">Setup Token</label>
           <input
             id="setup-token"
             v-model="setupToken"
             type="password"
             required
-            placeholder="从后端 /app/data/setup-token 读取"
+            placeholder="Read from /app/data/setup-token"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
@@ -227,20 +227,21 @@ async function handleSubmit() {
           class="w-full rounded-lg bg-[#145a46] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#104b3b] disabled:opacity-60"
           :disabled="submitting"
         >
-          {{ submitting ? '处理中…' : isRegisterMode ? '创建账户并登录 / Create Account' : isSetupMode ? '创建管理账户并登录' : '登录 / Sign In' }}
+          {{ submitting ? 'Working…' : isRegisterMode ? 'Create Account & Sign In' : isSetupMode ? 'Initialize & Sign In' : 'Sign In' }}
         </button>
 
         <p class="text-[11px] leading-relaxed text-[#52635c]">
-          该账户用于登录当前信屿实例，与真实邮箱密码独立；邮箱凭据仅由后端加密保管。
+          This account authenticates with your MailIsle gateway and stays separate from your mailbox passwords. Provider credentials are encrypted with AES-GCM at rest.
         </p>
       </form>
     </div>
 
     <div class="mt-5 flex flex-wrap items-center justify-center gap-4 text-xs text-[#52635c]">
-      <NuxtLink to="/" class="hover:underline">首页 / Home</NuxtLink>
-      <NuxtLink to="/privacy" class="hover:underline">隐私政策 / Privacy</NuxtLink>
-      <NuxtLink to="/terms" class="hover:underline">条款 / Terms</NuxtLink>
-      <NuxtLink to="/support" class="hover:underline">支持 / Support</NuxtLink>
+      <NuxtLink to="/" class="hover:underline">Home</NuxtLink>
+      <a href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer" class="hover:underline">App Store</a>
+      <NuxtLink to="/privacy" class="hover:underline">Privacy</NuxtLink>
+      <NuxtLink to="/terms" class="hover:underline">Terms</NuxtLink>
+      <NuxtLink to="/support" class="hover:underline">Support</NuxtLink>
     </div>
   </div>
 </template>

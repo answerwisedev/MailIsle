@@ -1,17 +1,17 @@
 <template>
   <div>
-    <a class="skip" href="#main">跳到正文</a>
+    <a class="skip" href="#main">Skip to content</a>
     <header class="top wrap">
-      <NuxtLink class="brand" to="/" aria-label="信屿首页">
-        <img src="/assets/mailisle.png" width="40" height="40" alt="">
-        <span>信屿 <small>MailIsle</small></span>
+      <NuxtLink class="brand" to="/" aria-label="MailIsle Home">
+        <img src="/assets/mailisle.png" width="38" height="38" alt="MailIsle logo">
+        <span>MailIsle</span>
       </NuxtLink>
-      <nav aria-label="主导航">
-        <NuxtLink to="/#download">下载客户端</NuxtLink>
-        <NuxtLink to="/#use">使用方式</NuxtLink>
-        <NuxtLink to="/privacy">隐私政策</NuxtLink>
-        <NuxtLink to="/support">支持</NuxtLink>
-        <NuxtLink to="/app">Web 客户端</NuxtLink>
+      <nav aria-label="Main navigation">
+        <NuxtLink to="/#features">Features</NuxtLink>
+        <NuxtLink to="/#download">Download</NuxtLink>
+        <NuxtLink to="/#self-host">Self-Host</NuxtLink>
+        <NuxtLink to="/support">Support</NuxtLink>
+        <NuxtLink to="/app">Web App</NuxtLink>
         <a href="https://github.com/answerwisedev/MailIsle" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
     </header>
@@ -20,14 +20,15 @@
 
     <footer class="bottom wrap">
       <NuxtLink class="brand" to="/">
-        <img src="/assets/mailisle.png" width="32" height="32" alt="">
-        <span>信屿 <small>MailIsle</small></span>
+        <img src="/assets/mailisle.png" width="30" height="30" alt="MailIsle logo">
+        <span>MailIsle</span>
       </NuxtLink>
-      <nav aria-label="页脚">
+      <nav aria-label="Footer navigation">
         <a href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">App Store</a>
-        <NuxtLink to="/privacy">Privacy / 隐私</NuxtLink>
-        <NuxtLink to="/terms">Terms / 条款</NuxtLink>
-        <NuxtLink to="/support">Support / 支持</NuxtLink>
+        <a href="https://github.com/answerwisedev/MailIsle/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+        <NuxtLink to="/privacy">Privacy</NuxtLink>
+        <NuxtLink to="/terms">Terms</NuxtLink>
+        <NuxtLink to="/support">Support</NuxtLink>
         <NuxtLink to="/app">Web App</NuxtLink>
         <a href="https://github.com/answerwisedev/MailIsle" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
