@@ -122,7 +122,7 @@ useHead({
       <div class="download-grid">
         <article class="choice">
           <h3>iOS &amp; macOS</h3>
-          <p>Native APNs push alerts, macOS desktop notification banners, Dock badge, and swipe triage. Live now on the Apple App Store.</p>
+          <p>Native APNs push alerts, macOS desktop notification banners, Dock badge, and swipe triage. Live on the App Store or via Homebrew: <code>brew install --cask answerwisedev/tap/mailisle</code>.</p>
           <a class="button primary" href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">Download on App Store</a>
         </article>
         <article class="choice">

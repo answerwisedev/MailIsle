@@ -147,7 +147,13 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
 
 ### 方式二 · 直接使用官方云服务
 
-直接前往 **[App Store（iOS / macOS）](https://apps.apple.com/app/id6846308443)** 安装、在 **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)** 下载 Android / Windows / Linux 安装包，或访问 **[mailisle.com/app](https://mailisle.com/app)**（默认连接 `https://api.mailisle.com`），零广告、零追踪，支持在「设置 → 删除账号」随时永久注销。
+直接前往 **[App Store（iOS / macOS）](https://apps.apple.com/app/id6846308443)** 安装，或在 macOS 使用 Homebrew 一行安装：
+
+```sh
+brew install --cask answerwisedev/tap/mailisle
+```
+
+也可在 **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)** 下载 Android / Windows / Linux 安装包，或访问 **[mailisle.com/app](https://mailisle.com/app)**（默认连接 `https://api.mailisle.com`），零广告、零追踪，支持在「设置 → 删除账号」随时永久注销。
 
 ---
 

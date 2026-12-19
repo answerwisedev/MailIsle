@@ -147,7 +147,13 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
 
 ### Option 2 · Use Official Cloud
 
-Install directly from the **[App Store (iOS & macOS)](https://apps.apple.com/app/id6846308443)**, download desktop/Android packages from **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)**, or sign up at **[mailisle.com/app](https://mailisle.com/app)** (default endpoint: `https://api.mailisle.com`). Zero ads, zero tracking SDKs, and permanent in-app account deletion (`Settings → Delete Account`).
+Install directly from the **[App Store (iOS & macOS)](https://apps.apple.com/app/id6846308443)**, via Homebrew on macOS:
+
+```sh
+brew install --cask answerwisedev/tap/mailisle
+```
+
+Or download desktop/Android packages from **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)**, or sign up at **[mailisle.com/app](https://mailisle.com/app)** (default endpoint: `https://api.mailisle.com`). Zero ads, zero tracking SDKs, and permanent in-app account deletion (`Settings → Delete Account`).
 
 ---
 
