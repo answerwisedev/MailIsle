@@ -44,5 +44,10 @@ for attempt in $(seq 1 20); do
     sleep 1
 done
 [ "$ready" = true ] || { echo 'Web container did not become ready' >&2; exit 1; }
-docker exec "$run-web" curl --fail --silent http://127.0.0.1:3000/ | grep -q '信屿 MailIsle'
+home=$(docker exec "$run-web" curl --fail --silent --show-error http://127.0.0.1:3000/)
+if ! printf '%s\n' "$home" | grep -Eq '<title>[^<]*MailIsle[^<]*</title>' ||
+   ! printf '%s\n' "$home" | grep -Eq '<h1([[:space:]][^>]*)?>[[:space:]]*[^[:space:]<]'; then
+    echo 'Web smoke failed: missing MailIsle title or server-rendered landing heading' >&2
+    exit 1
+fi
 echo 'Container smoke passed: non-root backend, persistent key path, protected API, and Nuxt 3 SSR Web.'
