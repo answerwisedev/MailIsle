@@ -33,6 +33,7 @@ class JmapTransportTest {
     private lateinit var accounts: AccountRepository
     private lateinit var service: AccountService
     private lateinit var gateway: JmapGateway
+    private lateinit var cache: MailCache
     private lateinit var endpointPolicy: EndpointPolicy
     private lateinit var send: SendService
     private lateinit var account: StoredAccount
@@ -40,6 +41,15 @@ class JmapTransportTest {
     private val core = "urn:ietf:params:jmap:core"
     private val mail = "urn:ietf:params:jmap:mail"
     private val submission = "urn:ietf:params:jmap:submission"
+    private var eventsUrl: String? = null
+    private var expired = false
+    private var createdPages: List<List<String>> = emptyList()
+    private var incomplete = false
+    private var omitState = false
+    private var breakPage = false
+    private var wrongId = false
+    private var conflictingDelete = false
+    private val cursors = mutableListOf<String>()
     private var apiOverride: String? = null
     private var downloadOverride: String? = null
     private var uploadOverride: String? = null
@@ -110,8 +120,18 @@ class JmapTransportTest {
                     mail to emptyMap<String,Any>(),submission to emptyMap<String,Any>()),
                     "accounts" to mapOf("a" to mapOf("isReadOnly" to false,"accountCapabilities" to mapOf(mail to emptyMap<String,Any>(),submission to emptyMap<String,Any>()))),
                     "primaryAccounts" to mapOf(mail to "a",submission to "a"),"apiUrl" to (apiOverride ?: "$origin/api"),
+                    "eventSourceUrl" to eventsUrl,
                     "uploadUrl" to (uploadOverride ?: "$origin/upload/{accountId}"),
                     "downloadUrl" to (downloadOverride ?: "$origin/download/{accountId}/{blobId}/{name}?type={type}")))
+                "/events" -> {
+                    check(exchange.requestURI.query == "types=Email&closeafter=no&ping=30")
+                    val data = listOf("other","a").joinToString("") {
+                        "event: state\ndata: {\"changed\":{\"$it\":{\"Email\":\"new\"}}}\n\n"
+                    }.toByteArray()
+                    exchange.responseHeaders.add("Content-Type","text/event-stream")
+                    exchange.sendResponseHeaders(200,data.size.toLong())
+                    exchange.responseBody.use { it.write(data) }
+                }
                 "/upload/a" -> {
                     val bytes = exchange.requestBody.readAllBytes()
                     uploaded = bytes
@@ -132,13 +152,33 @@ class JmapTransportTest {
                         val result: Any = when (method) {
                             "Identity/get" -> mapOf("list" to listOf(mapOf("id" to "identity","email" to "alice@example.test","name" to "Alice")))
                             "Mailbox/get" -> mapOf("list" to boxes)
+                            "Email/changes" -> {
+                                val since = arguments.path("sinceState").asText()
+                                cursors.add(since)
+                                if (expired) return@flatMap listOf(listOf("error",mapOf("type" to "cannotCalculateChanges"),callId))
+                                if (createdPages.isNotEmpty()) {
+                                    val page = if (since == "email-state") 0 else since.removePrefix("page-").toInt()
+                                    val created = createdPages.getOrNull(page).orEmpty()
+                                    check(created.size <= arguments.path("maxChanges").asInt())
+                                    return@flatMap listOf(listOf("Email/changes",mapOf("oldState" to since,
+                                        "newState" to "page-${page+1}","created" to created,"updated" to emptyList<String>(),
+                                        "destroyed" to emptyList<String>(),"hasMoreChanges" to (page+1 < createdPages.size)),callId))
+                                }
+                                val first = since == "email-state"
+                                mapOf("oldState" to since, "newState" to if (first) "second" else "third",
+                                    "created" to if (first) listOf("m2") else emptyList(),
+                                    "updated" to emptyList<String>(),"destroyed" to if (first) emptyList() else listOf("m1"),
+                                    "hasMoreChanges" to first)
+                            }
                             "Email/query" -> {
                                 val filter = arguments.path("filter")
                                 val mailbox = filter.path("inMailbox").asText(filter.path("conditions").path(0).path("inMailbox").asText())
                                 val ids = queriedIds[mailbox].orEmpty().filterNot(destroyedIds::contains)
                                 val anchor = arguments.path("anchor").asText("")
-                                val start = if (anchor.isEmpty()) 0 else ids.indexOf(anchor) + arguments.path("anchorOffset").asInt()
-                                mapOf("ids" to ids.drop(start).take(arguments.path("limit").asInt()))
+                                val start = if (anchor.isEmpty()) arguments.path("position").asInt() else ids.indexOf(anchor) + arguments.path("anchorOffset").asInt()
+                                mapOf("ids" to ids.drop(start).take(arguments.path("limit").asInt()),
+                                    "queryState" to if (breakPage && start>0) "changed" else "stable",
+                                    "position" to start,"total" to ids.size)
                             }
                             "Email/get" -> {
                                 lastEmailGet = arguments
@@ -146,9 +186,10 @@ class JmapTransportTest {
                                 fetchedIds.add(ids)
                                 val known = queriedIds.values.flatten().toSet() + "m1"
                                 val requested = arguments.path("properties").map { it.asText() }.toSet() + "id"
+                                if (incomplete) return@flatMap listOf(listOf("Email/get",mapOf("list" to emptyList<String>()),callId))
                                 val found = ids.filter { it in known && it !in destroyedIds }
-                                mapOf("state" to "email-state","notFound" to ids - found.toSet(),"list" to found.asReversed().map { id ->
-                                    email(id,arguments).filterKeys(requested::contains)
+                                mapOf("state" to (if (omitState) "" else "email-state"),"notFound" to ids - found.toSet(),"list" to found.asReversed().map { id ->
+                                    email(id,arguments).filterKeys(requested::contains).let { if (wrongId) it + ("id" to "unrequested") else it }
                                 })
                             }
                             "Email/set" -> if (arguments.has("create")) {
@@ -160,8 +201,9 @@ class JmapTransportTest {
                                     return@flatMap listOf(listOf("error",mapOf("type" to "stateMismatch"),callId))
                                 val ids = arguments.path("destroy").map { it.asText() }
                                 destroyedIds.addAll(ids)
-                                mapOf("destroyed" to ids)
-                            } else if (arguments.has("ifInState")) {
+                                if (conflictingDelete) mapOf("destroyed" to ids,"notDestroyed" to mapOf(ids.first() to mapOf("type" to "forbidden")))
+                                else mapOf("destroyed" to ids)
+                            } else if (arguments.has("ifInState") && !arguments.path("update").path("m1").has("mailboxIds")) {
                                 check(arguments.path("ifInState").asText() == "email-state")
                                 val updates = arguments.path("update")
                                 val marked = updates.fieldNames().asSequence()
@@ -176,7 +218,10 @@ class JmapTransportTest {
                                             if (patch.path("keywords/$keyword").isNull) keywords.remove(keyword) else keywords[keyword] = true
                                         }
                                     }
-                                    if (patch.has("mailboxIds")) mailboxIds = patch.path("mailboxIds").fieldNames().asSequence().associateWith { true }
+                                    if (patch.has("mailboxIds")) {
+                                        check(arguments.path("ifInState").asText() == "email-state")
+                                        mailboxIds = patch.path("mailboxIds").fieldNames().asSequence().associateWith { true }
+                                    }
                                 }
                                 if (rejectUpdate) mapOf("notUpdated" to mapOf("m1" to mapOf("type" to "forbidden"))) else mapOf("updated" to mapOf("m1" to null))
                             }
@@ -204,14 +249,15 @@ class JmapTransportTest {
             allowPrivateMailHosts=true,allowInsecureMail=true,maxAttachmentBytes=1024)
         val vault = SecretVault(properties,jdbc)
         endpointPolicy = spy(EndpointPolicy(properties))
-        gateway = JmapGateway(mapper,vault,endpointPolicy,properties,MessageIds(mapper))
+        cache = MailCache(jdbc,mapper)
+        gateway = JmapGateway(mapper,vault,endpointPolicy,properties,MessageIds(mapper),cache)
         accounts = AccountRepository(jdbc,mapper)
         val registry = GatewayRegistry(listOf(gateway))
         service = AccountService(accounts,vault,EndpointPolicy(properties),registry)
         val view = service.save("owner",AccountInput("JMAP","alice@example.test",protocol=MailProtocol.JMAP,username="alice@example.test",
             secret="fixture-password",jmapUrl="$origin/session"))
         account = accounts.get("owner",view.id)
-        send = SendService(accounts,registry,jdbc,mapper,MailCache(jdbc,mapper))
+        send = SendService(accounts,registry,jdbc,mapper,cache)
     }
     @AfterEach fun stop() { server.stop(0) }
     @Test fun `JMAP check and encrypted account persistence work without IMAP placeholders being validated`() {
@@ -299,6 +345,119 @@ class JmapTransportTest {
         assertThatThrownBy { gateway.attachment(account,locator,"unrelated-blob") }.isInstanceOf(ApiException::class.java)
         assertThat(downloadCount).isEqualTo(1)
     }
+    @Test fun `JMAP advances durable cursors page by page and rebaselines expired state`() {
+        val registry = GatewayRegistry(listOf(gateway))
+        val service = ConversationService(accounts,registry,cache,MailService(accounts,registry,MessageIds(mapper),cache))
+        fun sync() { assertThat(service.sync("owner").failures).isEmpty() }
+        sync()
+        assertThat(cache.list("owner")).hasSize(1)
+        queriedIds = mapOf("inbox" to listOf("m2"))
+        fetchedIds.clear()
+        apiBatches.clear()
+        sync()
+        assertThat(cursors).containsExactly("email-state","second")
+        assertThat(fetchedIds.flatten()).containsExactly("m2")
+        assertThat(apiBatches.flatten()).doesNotContain("Email/query")
+        assertThat(cache.list("owner").single().summary.messageId).isEqualTo("<m2@example.test>")
+        expired = true
+        sync()
+        assertThat(cursors.last()).isEqualTo("third")
+        assertThat(apiBatches.flatten()).contains("Email/query")
+        service.stopSyncWorkers()
+    }
+
+    @Test fun `large JMAP burst survives a lost cursor with old moves and deletions beyond the recent window`() {
+        val registry = GatewayRegistry(listOf(gateway))
+        val service = ConversationService(accounts,registry,cache,MailService(accounts,registry,MessageIds(mapper),cache))
+        val arrivals = (2..1251).map { "m$it" }
+        fun sync() { assertThat(service.sync("owner").failures).isEmpty() }
+        try {
+            maxObjectsInGet = 75
+            sync()
+            queriedIds = mapOf("inbox" to arrivals + "m1")
+            createdPages = arrivals.chunked(500)
+            fetchedIds.clear()
+            sync()
+            assertThat(cursors).containsExactly("email-state","page-1","page-2")
+            assertThat(fetchedIds.flatten()).containsExactlyInAnyOrderElementsOf(arrivals)
+            assertThat(fetchedIds.all { it.size <= 75 }).isTrue()
+            assertThat(cache.list("owner")).hasSize(1251)
+            expired = true
+            val gone = arrivals.takeLast(301)
+            destroyedIds.addAll(gone)
+            val moved = arrivals.dropLast(301).takeLast(250)
+            queriedIds = mapOf("inbox" to arrivals.dropLast(551) + "m1","trash" to moved)
+            sync()
+            val remaining = cache.list("owner").map { it.summary }
+            assertThat(remaining).hasSize(950)
+            assertThat(remaining.filter { it.inTrash }.map { it.messageId })
+                .containsExactlyInAnyOrderElementsOf(moved.map { "<$it@example.test>" })
+            assertThat(remaining.map { it.messageId }).doesNotContainAnyElementsOf(gone.map { "<$it@example.test>" })
+        } finally { service.stopSyncWorkers() }
+    }
+
+    @Test fun `incomplete Email get leaves the durable cursor unchanged for replay`() {
+        val registry = GatewayRegistry(listOf(gateway))
+        val service = ConversationService(accounts,registry,cache,MailService(accounts,registry,MessageIds(mapper),cache))
+        try {
+            service.sync("owner")
+            queriedIds = mapOf("inbox" to listOf("m2"))
+            incomplete = true
+            assertThat(service.sync("owner").failures).hasSize(1)
+            incomplete = false
+            assertThat(service.sync("owner").failures).isEmpty()
+            assertThat(cursors).containsExactly("email-state","email-state","second")
+            assertThat(cache.list("owner").single().summary.messageId).isEqualTo("<m2@example.test>")
+        } finally { service.stopSyncWorkers() }
+    }
+
+    @Test fun `undo restores all JMAP memberships and refuses a concurrent move`() {
+        val mail = MailService(accounts,GatewayRegistry(listOf(gateway)),MessageIds(mapper),cache)
+        mailboxIds = mapOf("inbox" to true,"sent" to true)
+        val original = mail.inbox("owner",account.view.id,"INBOX",10).messages.single()
+        val receipt = mail.trash("owner",original.id)
+        assertThat(mailboxIds).containsOnlyKeys("trash")
+        assertThat(mail.undo("owner",requireNotNull(receipt.undoToken)).failed).isEmpty()
+        assertThat(mailboxIds).containsOnlyKeys("inbox","sent")
+        val again = mail.trash("owner",original.id)
+        mailboxIds = mapOf("drafts" to true)
+        assertThat(mail.undo("owner",requireNotNull(again.undoToken)).failed).hasSize(1)
+        assertThat(mailboxIds).containsOnlyKeys("drafts")
+    }
+
+    @Test fun `SSE validates origin and dispatches only the selected JMAP account`() {
+        eventsUrl = "/events?types={types}&closeafter={closeafter}&ping={ping}"
+        var ready = false
+        var changes = 0
+        assertThat(gateway.listen(account,{ready=true},{changes++},{true},{})).isTrue()
+        assertThat(ready).isTrue()
+        assertThat(changes).isEqualTo(1)
+        eventsUrl = "https://other.example.test/events"
+        assertThatThrownBy { gateway.listen(account,{},{},{true},{}) }.isInstanceOf(ApiException::class.java)
+    }
+
+    @Test fun `full JMAP pages recheck displaced IDs and distinguish external moves from destruction`() {
+        fun sync() = gateway.snapshot(account,1) { cache.upsertSummaries(account,it) }.also {
+            cache.removeMissing("owner",account.view.id,it.missingLocators)
+        }
+        val original = sync().messages.single()
+        val key = cache.locations.find("owner",account.view.id,listOf(original.id)).getValue(original.id)
+        // Force the newly published row ahead of the original in the recent window.
+        jdbc.update("UPDATE mail_membership SET received_at=0 WHERE cache_id=?",key)
+        queriedIds = mapOf("inbox" to listOf("m2"))
+        mailboxIds = mapOf("projects" to true)
+        val moved = sync()
+        assertThat(moved.missingLocators).isEmpty()
+        assertThat(cache.get("owner",key).summary.folderRoles).containsOnlyKeys("projects")
+        assertThat(moved.checkpoints.single().jmapState).isEqualTo("email-state")
+        queriedIds = mapOf("inbox" to listOf("m1"))
+        mailboxIds = mapOf("inbox" to true)
+        sync()
+        destroyedIds.add("m1")
+        val deleted = sync()
+        assertThat(deleted.missingLocators).containsExactly(original.id)
+    }
+
     @Test fun `progressive JMAP snapshot publishes inbox before querying sent`() {
         queriedIds = mapOf("inbox" to listOf("m1"),"sent" to listOf("m2"))
         apiBatches.clear()
@@ -328,6 +487,59 @@ class JmapTransportTest {
         assertThat(reports.flatMap { it.missing }).containsExactly(missing)
         assertThat(gateway.messages(account,"inbox",10).none { it.unread }).isTrue()
         assertThat(gateway.messages(account,"trash",10).single().unread).isTrue()
+    }
+
+    @Test fun `no JMAP move or trash confirmation on missing state or inconsistent pagination`() {
+        omitState = true
+        val target = MessageLocator(account.view.id,"JMAP",1,1,"m1")
+        assertThatThrownBy { gateway.trash(account,target) }.isInstanceOf(ApiException::class.java)
+        omitState = false
+        breakPage = true
+        queriedIds = mapOf("trash" to (1..102).map { "m$it" })
+        assertThatThrownBy { gateway.trashSnapshot(account) }.isInstanceOf(ApiException::class.java)
+        assertThat(apiBatches.flatten()).doesNotContain("Email/set")
+    }
+
+    @Test fun `JMAP rebaseline rechecks cached archive outside inbox and sent`() {
+        val original = gateway.messages(account,"INBOX",10).single()
+        val archived = original.copy(folder="projects",folderRoles=mapOf("projects" to "custom"))
+        cache.upsert(account,archived)
+        queriedIds = emptyMap()
+        destroyedIds.add("m1")
+        val page = gateway.syncPage(account,100) {}
+        assertThat(page.missingLocators).containsExactly(archived.id)
+    }
+
+    @Test fun `JMAP trash pages protect shared memberships and stop on concurrent change`() {
+        queriedIds = mapOf("trash" to (1..103).map { "m$it" })
+        mailboxIds = mapOf("sent" to true,"trash" to true)
+        val preview = gateway.trashSnapshot(account)
+        assertThat(preview.protectedCount).isOne()
+        assertThat(preview.messages).hasSize(102)
+        changeStateBeforeDestroy = true
+        assertThatThrownBy { gateway.deleteTrash(account,preview.messages,false) }.isInstanceOf(ApiException::class.java)
+        assertThat(destroyedIds).isEmpty()
+        changeStateBeforeDestroy = false
+        assertThat(gateway.deleteTrash(account,preview.messages,false)).hasSize(102)
+        assertThat(destroyedIds).doesNotContain("m1")
+    }
+
+    @Test fun `JMAP wrong read identity and conflicting destroy receipts cannot purge the cache`() {
+        val service = MailService(accounts,GatewayRegistry(listOf(gateway)),MessageIds(mapper),cache)
+        mailboxIds = mapOf("trash" to true)
+        queriedIds = mapOf("trash" to listOf("m1","m2"))
+        val targets = service.inbox("owner",account.view.id,"trash",10).messages.map { it.id }
+        wrongId = true
+        assertThatThrownBy { service.permanentlyDelete("owner",targets.first()) }.isInstanceOf(ApiException::class.java)
+        assertThat(destroyedIds).isEmpty()
+        wrongId = false
+        conflictingDelete = true
+        assertThatThrownBy { service.permanentlyDelete("owner",targets.first()) }.isInstanceOf(ApiException::class.java)
+        val result = service.batch("owner",BatchMailInput(listOf(targets.last()),BatchMailAction.PERMANENT_DELETE))
+        assertThat(result.succeeded).isEmpty()
+        assertThat(result.failed).hasSize(1)
+        assertThat(cache.list("owner")).hasSize(2)
+        assertThat(destroyedIds).containsExactly("m1","m2")
     }
 
     @Test fun `permanent JMAP deletion requires exclusive trash membership and unchanged state`() {

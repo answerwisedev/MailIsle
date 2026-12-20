@@ -135,6 +135,7 @@ class MailSummary {
     this.outgoing = false,
     this.starred = false,
     this.inTrash = false,
+    this.folderRoles = const {},
     this.attachmentNames = const [],
     this.snippet,
   });
@@ -145,6 +146,15 @@ class MailSummary {
   final List<SenderIdentity> to, cc, replyTo;
   final String? messageId, inReplyTo, snippet;
   final bool outgoing, starred, inTrash;
+  final Map<String, String> folderRoles;
+  bool get inInbox {
+    final roles = folderRoles.values;
+    if (inTrash || roles.contains('trash') || roles.contains('junk')) return false;
+    return roles.isEmpty ? folder.toUpperCase() == 'INBOX' : roles.contains('inbox');
+  }
+
+  bool get isArchived =>
+      folderRoles.containsValue('archive') && !folderRoles.containsValue('inbox');
   final List<String> attachmentNames;
   factory MailSummary.fromJson(Json j) => MailSummary(
     id: j['id'],
@@ -170,6 +180,7 @@ class MailSummary {
     outgoing: j['outgoing'] ?? false,
     starred: j['starred'] ?? false,
     inTrash: j['inTrash'] ?? false,
+    folderRoles: (j['folderRoles'] as Map? ?? {}).cast<String, String>(),
     attachmentNames: (j['attachmentNames'] as List? ?? []).cast<String>(),
     snippet: j['snippet'] as String?,
   );
@@ -191,6 +202,7 @@ class MailSummary {
     'outgoing': outgoing,
     'starred': starred,
     'inTrash': inTrash,
+    if (folderRoles.isNotEmpty) 'folderRoles': folderRoles,
     if (attachmentNames.isNotEmpty) 'attachmentNames': attachmentNames,
     if (snippet != null && snippet!.isNotEmpty) 'snippet': snippet,
   };
@@ -214,6 +226,7 @@ class MailSummary {
     outgoing: outgoing,
     starred: starred ?? this.starred,
     inTrash: inTrash,
+    folderRoles: folderRoles,
     attachmentNames: attachmentNames,
     snippet: snippet,
   );
@@ -230,6 +243,7 @@ class ChatConversation {
     required this.lastSubject,
     required this.lastAt,
     this.unreadCount = 0,
+    this.unreadByAccount = const {},
     this.messageCount = 0,
     this.blindCopy = false,
     this.lastOutgoing = false,
@@ -240,13 +254,15 @@ class ChatConversation {
     this.category = 'PEOPLE',
     this.snoozedUntil,
     this.muted = false,
+    this.archived = false,
   });
   final String id, accountId, accountName, accountEmail, title, lastSubject;
   final String category;
   final int? snoozedUntil;
-  final bool muted;
+  final bool muted, archived;
   final List<SenderIdentity> participants;
   final int lastAt, unreadCount, messageCount;
+  final Map<String, int> unreadByAccount;
   final bool blindCopy, lastOutgoing;
   final List<String> draftTo, draftCc;
   final List<String> accountIds;
@@ -272,6 +288,7 @@ class ChatConversation {
       lastSubject: lastSubject,
       lastAt: lastAt,
       unreadCount: unreadCount,
+      unreadByAccount: unreadByAccount,
       messageCount: messageCount,
       blindCopy: blindCopy,
       lastOutgoing: lastOutgoing,
@@ -282,6 +299,7 @@ class ChatConversation {
       category: category,
       snoozedUntil: snoozedUntil,
       muted: muted,
+      archived: archived,
     );
   }
 
@@ -297,6 +315,7 @@ class ChatConversation {
     lastSubject: j['lastSubject'],
     lastAt: j['lastAt'],
     unreadCount: j['unreadCount'] ?? 0,
+    unreadByAccount: (j['unreadByAccount'] as Map? ?? {}).cast<String, int>(),
     messageCount: j['messageCount'] ?? 0,
     blindCopy: j['blindCopy'] ?? false,
     lastOutgoing: j['lastOutgoing'] ?? false,
@@ -307,6 +326,7 @@ class ChatConversation {
     category: j['category'] as String? ?? 'PEOPLE',
     snoozedUntil: (j['snoozedUntil'] as num?)?.toInt(),
     muted: j['muted'] as bool? ?? false,
+    archived: j['archived'] as bool? ?? false,
   );
   Json toJson() => {
     'id': id,
@@ -318,6 +338,7 @@ class ChatConversation {
     'lastSubject': lastSubject,
     'lastAt': lastAt,
     'unreadCount': unreadCount,
+    if (unreadByAccount.isNotEmpty) 'unreadByAccount': unreadByAccount,
     'messageCount': messageCount,
     'blindCopy': blindCopy,
     'lastOutgoing': lastOutgoing,
@@ -326,6 +347,7 @@ class ChatConversation {
     if (category != 'PEOPLE') 'category': category,
     if (snoozedUntil != null) 'snoozedUntil': snoozedUntil,
     if (muted) 'muted': muted,
+    if (archived) 'archived': true,
   };
 }
 
@@ -506,7 +528,9 @@ class BatchMailFailure {
 }
 
 class BatchMailResult {
-  const BatchMailResult(this.succeeded, this.failed);
+  const BatchMailResult(this.succeeded, this.failed, [this.undoToken, this.undoCount = 0]);
+  final String? undoToken;
+  final int undoCount;
   final List<String> succeeded;
   final List<BatchMailFailure> failed;
   factory BatchMailResult.fromJson(Json j) => BatchMailResult(
@@ -514,6 +538,8 @@ class BatchMailResult {
     (j['failed'] as List? ?? [])
         .map((e) => BatchMailFailure.fromJson(e as Json))
         .toList(),
+    j['undoToken'] as String?,
+    (j['undoCount'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -685,7 +711,9 @@ class MailRuleView {
     this.matchBody,
     required this.actionType,
     this.actionValue,
+    this.options = const {},
   });
+  final Json options;
   final String id, name, actionType;
   final bool enabled;
   final String? matchFrom, matchSubject, matchBody, actionValue;
@@ -696,7 +724,28 @@ class MailRuleView {
     matchFrom: j['matchFrom'] as String?,
     matchSubject: j['matchSubject'] as String?,
     matchBody: j['matchBody'] as String?,
-    actionType: j['actionType'] as String? ?? 'ADD_LABEL',
+    options: {
+      for (final key in const [
+        'matchHasAttachment',
+        'actionMarkRead',
+        'actionArchive',
+        'actionSpam',
+        'actionTrash',
+        'actionMoveFolder',
+        'actionLabelId',
+      ])
+        if (j.containsKey(key)) key: j[key],
+    },
+    actionType:
+        j['actionType'] as String? ??
+        [
+          if (j['actionMarkRead'] == true) 'MARK_READ',
+          if (j['actionArchive'] == true) 'ARCHIVE',
+          if (j['actionTrash'] == true) 'TRASH',
+          if (j['actionSpam'] == true) 'SPAM',
+          if (j['actionLabelId'] != null) 'ADD_LABEL',
+          if (j['actionMoveFolder'] != null) 'MOVE ${j['actionMoveFolder']}',
+        ].join(' + '),
     actionValue: j['actionValue'] as String?,
   );
   Json toInputJson({bool? enabledOverride}) => {
@@ -706,9 +755,12 @@ class MailRuleView {
     if (matchSubject != null && matchSubject!.isNotEmpty)
       'matchSubject': matchSubject,
     if (matchBody != null && matchBody!.isNotEmpty) 'matchBody': matchBody,
-    'actionType': actionType,
-    if (actionValue != null && actionValue!.isNotEmpty)
-      'actionValue': actionValue,
+    ...options,
+    if (!options.keys.any((key) => key.startsWith('action'))) ...{
+      'actionType': actionType,
+      if (actionValue != null && actionValue!.isNotEmpty)
+        'actionValue': actionValue,
+    },
   };
 }
 
@@ -717,9 +769,12 @@ class RuleRunResult {
     required this.evaluated,
     required this.matched,
     required this.applied,
+    this.errors = const [],
   });
+  final List<String> errors;
   final int evaluated, matched, applied;
   factory RuleRunResult.fromJson(Json j) => RuleRunResult(
+    errors: (j['errors'] as List? ?? []).whereType<String>().toList(),
     evaluated: (j['evaluated'] as num?)?.toInt() ?? 0,
     matched: (j['matched'] as num?)?.toInt() ?? 0,
     applied: (j['applied'] as num?)?.toInt() ?? 0,

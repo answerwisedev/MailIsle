@@ -19,7 +19,7 @@
 | GET `/accounts/{id}/folders` | 邮件服务器文件夹 | 否 |
 | POST / DELETE `/accounts/{id}/folders` | 新建 / 删除自定义服务器文件夹（禁止删除系统文件夹） | 否 |
 | GET `/messages` | 统一或单账户最近邮件（支持 `?cached=true` 优先读服务端缓存并后台增量同步） | 否 |
-| GET `/messages/search` | 本地缓存全文搜索（支持 `from:` / `to:` / `subject:` / `has:attachment` / `is:unread` / `is:starred`，扫描最近 5000 封） | 否 |
+| GET `/messages/search` | 本地缓存全文搜索（支持 `from:` / `to:` / `subject:` / `has:attachment` / `is:unread` / `is:starred`，支持按文件夹角色筛选，覆盖当前用户全部可见缓存） | 否 |
 | GET `/messages/{id}` | 邮件正文、收件人、附件列表、退订/会议邀请/认证元数据（支持 `?cached=true` 命中缓存直出） | 否 |
 | GET `/messages/{id}/raw` | 下载 RFC 822 原始 MIME `.eml` 源码（`?inline=true` 用于阅读器源码查看，最大 32 MiB） | 否 |
 | PATCH `/messages/{id}/seen` | 设置已读状态 | 否 |
@@ -30,11 +30,15 @@
 | POST `/messages/{id}/unsubscribe` | 执行 RFC 8058 一键退订或返回安全退订目标 | 否 |
 | POST `/messages/{id}/rsvp` | 向会议组织者发送标准 RFC 5546 `METHOD:REPLY` `.ics` 日历回执（`ACCEPTED`/`TENTATIVE`/`DECLINED`） | 否 |
 | PUT `/messages/{id}/labels` | 覆盖设置该邮件关联的自定义标签列表 | 否 |
-| POST `/messages/batch` | 批量执行已读/未读/归档/垃圾邮件/垃圾箱/移动文件夹（最多 50 封） | 否 |
+| POST `/messages/batch` | 批量执行已读/未读/归档/垃圾邮件/垃圾箱/移动文件夹/永久删除（最多 50 封） | 否 |
+| GET `/accounts/{id}/trash/preview` | 读取整个远端垃圾箱，返回可删除数、受保护数和确认值 | 否 |
+| POST `/accounts/{id}/trash/empty` | 二次确认后按预览范围永久删除 | 否 |
+| GET / PUT `/storage/cache` | 查询索引进度与缓存用量，设置收信正文保留策略 | 否 |
+| POST `/storage/cache/clear` | 确认清理本用户可重新下载的收信正文 | 否 |
 | DELETE `/messages/{id}` | 永久删除原邮箱垃圾箱中的一封邮件（IMAP 需 UIDPLUS） | 否 |
 | GET `/messages/{id}/attachments/{part}` | 下载附件，最多 10 MiB | 否 |
 | GET / POST / PUT / DELETE `/labels` | 管理跨邮箱彩色标签（含 `GET /labels/assignments` 与 `GET /labels/{id}/messages`） | 否 |
-| GET / POST / PUT / DELETE `/rules` | 管理自动过滤规则，`POST /rules/run` 对最近入站邮件批量执行规则 | 否 |
+| GET / POST / PUT / DELETE `/rules` | 管理自动过滤规则，`POST /rules/run` 手动检查收件箱最近 200 封，默认也对新来信自动执行 | 否 |
 | GET / POST / PUT / DELETE `/templates` | 管理常用回复模板 | 否 |
 | GET `/contacts` | 历史联系人自动补全（按交互频次与人际优先排序） | 否 |
 | GET `/contacts/history` | 按联系人邮箱查询跨邮箱收发往来历史（含同主题标注 `sameSubject`） | 否 |
@@ -80,13 +84,23 @@
 
 `GET /messages?accountId=...&folder=INBOX&limit=50`；不传 accountId 时仅聚合各账户 INBOX。limit 为 1–100。结果为 `{ messages: [], failures: [{ accountId, accountName, message }] }`。客户端必须显示 failures，不能把部分失败误报为“没有邮件”。
 
-邮件 id 是不透明标识，客户端不解析、不用 Message-ID 替代。UIDVALIDITY 变化返回 409，邮件消失返回 404。查看正文不自动修改远端已读标记，显式使用 `PATCH /messages/{id}/seen` 和 `{ "seen": true }`。
+邮件列表的 `summary.id` 是服务商位置的不透明标识，IMAP 移动后需重新读取。对话消息的 `id` 是稳定缓存 ID。请勿互换两者或用 Message-ID 代替。摘要的 `folderRoles` 映射文件夹路径或 JMAP mailbox ID 到角色，旧缓存可能为空。会话的 `unreadCount` 仅统计可见收件箱来信，`unreadByAccount` 按账户 ID 分列计数。归档单封邮件保留服务商未读标记，归档会话则从默认角标中排除整个会话。UIDVALIDITY 变化返回 409，邮件消失返回 404。查看正文不自动修改远端已读标记，显式使用 `PATCH /messages/{id}/seen` 和 `{ "seen": true }`。
 
 `POST /messages/{id}/trash`、`POST /messages/{id}/archive`、`POST /messages/{id}/spam` 与 `POST /messages/{id}/move`（请求体 `{ "folder": "<目标文件夹路径>" }`）按原邮箱能力执行安全移动（IMAP 优先使用 `MOVE`，否则使用 `UIDPLUS` 复制校验后定向 `UID EXPUNGE`，绝不退化为整箱 `EXPUNGE`；JMAP 更新 `mailboxIds`），成功返回 `true`。目标文件夹无法唯一识别或服务器缺少安全移动能力时返回 `422`。
 
-`POST /messages/batch` 接受 `{ "ids": [...], "action": "MARK_READ" | "MARK_UNREAD" | "ARCHIVE" | "SPAM" | "TRASH" | "MOVE", "folder": "..." }`（单批 1–50 封，`MOVE` 时 `folder` 必填），返回 `{ "succeeded": [...], "failed": [{ "id", "message" }] }`，显式报告部分失败。
+`POST /messages/batch` 接受 `{ "ids": [...], "action": "MARK_READ" | "MARK_UNREAD" | "ARCHIVE" | "SPAM" | "TRASH" | "MOVE", "folder": "..." }`。每批 1–50 封，`MOVE` 要求目标文件夹。响应为 `{ succeeded, failed: [{ id, message }], undoToken, undoCount }`。仅更新成功项。`undoCount` 是可撤销的成功项数量。
 
-`DELETE /messages/{id}` 只接受原邮箱垃圾箱中的邮件，否则返回 409；服务器不支持 UIDPLUS 或 `\Deleted` 时返回 422，不退化为整箱 EXPUNGE。按已校验的 UID 定向删除，结果不明时返回错误并保留本地记录。
+邮件与对话消息的 `archive`、`trash`、`spam`、`move` 均可加 `?receipt=true` 获取 `{ ok, summary, undoToken }`，省略参数保持旧响应。位置未确认时 `undoToken` 为空。客户端只在有令牌时展示 5 秒撤销按钮。`POST /messages/undo/{token}` 无请求体，按原账户和原文件夹恢复，返回逐项成功和失败列表。令牌仅限当前用户领取一次，过期、已用或全部失效返回 409。位置变化会拒绝相应条目。请求超时后刷新核对，不要自动重试。永久删除不可撤销。
+
+`POST /messages/batch` 的 `PERMANENT_DELETE` 需要用户单独确认。所有位置必须唯一、有效并通过原邮箱垃圾箱校验，任意一封预检失败则整批拒绝。写入期间若发生并发变化，按 `succeeded` 和 `failed` 展示实际结果，无撤销令牌。
+
+清空时先 `GET /accounts/{id}/trash/preview`，显示账户、`count` 和 `protectedCount`，提示包含未加载的远端邮件且无法撤销。确认后 `POST /accounts/{id}/trash/empty` 并提交 `{"confirmation":"预览返回值"}`。账户版本、可删除集合或受保护数量变化返回 409，需重新预览。成功响应中的 `deleted` 表示远端已确认的删除数，`failed` 包含未确认或未执行的邮件，`protectedCount` 表示同时属于其他文件夹的 JMAP 邮件数。超时后刷新核对。
+
+`GET /messages/search?q=...` 允许最长 500 字，按时间倒序默认返回 50 条，最多 100 条。输入 `in:archive`、`in:inbox`、`in:sent`、`in:trash`、`in:junk` 或 `in:anywhere` 选择范围。默认隐藏垃圾箱和垃圾邮件。以空白分隔多个条件，需全部满足。检查摘要、地址、附件名与已缓存的正文，不下载历史正文。
+
+`GET /storage/cache` 返回 `messages`、`indexed`、`bodyBytes`、`reclaimableBytes`、`policy`、`removed`。字节数按有效缓存行的详情 JSON 统计，磁盘数据库还包括索引、附件等。`PUT /storage/cache` 提交 `{"retentionDays":30,"maxMiB":512}`，天数范围 0–3650，容量范围 0–1048576 MiB，两项各自为 0 时禁用。容量只计算可清理部分。`POST /storage/cache/clear` 要求 `{"confirm":true}`，返回清理后的统计和本次清理的正文数。清理不会删除远端邮件。
+
+`DELETE /messages/{id}` 只接受原邮箱垃圾箱中的邮件，否则返回 409。Flutter 和 Web 在永久删除前均要求二次确认。IMAP 要求 UIDPLUS 和 `\Deleted`，只定向清除已校验的 UID。JMAP 要求邮件仅属于垃圾箱，并用 `ifInState` 防止并发变更。结果不明时保留本地记录，客户端应刷新核对，禁止自动重试。
 
 ## 发信
 
@@ -128,23 +142,24 @@
 - `GET /messages/{id}` 同时解析并返回可选 `unsubscribe`（`List-Unsubscribe` / `List-Unsubscribe-Post`）、`calendarInvite`（`.ics` / `text/calendar` 会议卡片元数据）与 `authStatus`（`Authentication-Results` 的 `spf`/`dkim`/`dmarc` 状态）。`POST /messages/{id}/unsubscribe` 对公网 HTTPS 且支持 RFC 8058 的发件方执行服务端一键退订（内置内网/私网 SSRF 拦截），否则返回退订目标供客户端打开。
 - `POST /messages/{id}/rsvp` 接受 `{ "status": "ACCEPTED" | "TENTATIVE" | "DECLINED", "requestId": "<UUID>", "comment": "..." }`，自动解析原邀请的 `UID` 与组织者地址，构造标准 RFC 5546 `METHOD:REPLY` 的 `text/calendar; charset=UTF-8; method=REPLY` 附件，通过 `SendService` 幂等发回组织者。
 - `GET /messages/{id}/raw` 读取邮件服务器上的原始 RFC 822 字节流（最大 32 MiB），默认返回 `Content-Disposition: attachment` 下载 `.eml`，传 `?inline=true` 返回 `text/plain; charset=UTF-8` 供客户端“查看原始源码”。
-- `/labels`、`/rules`、`/templates` 均按当前登录 owner 隔离存储：跨邮箱标签支持按标签检索与邮件多标签绑定；自动化规则支持匹配发件人/主题/正文并执行 `ADD_LABEL` / `MARK_READ` / `ARCHIVE` / `TRASH`，且仅在命中且未处理时执行；模板支持主题与纯文本/HTML 复用。
+- `/labels`、`/rules`、`/templates` 均按当前登录 owner 隔离存储：跨邮箱标签支持按标签检索与邮件多标签绑定；规则按 `matchFrom`、`matchSubject`、`matchBody`、`matchHasAttachment` 组合匹配，至少设置一个条件。可组合 `actionLabelId` 和 `actionMarkRead`，移动目标 `actionArchive`、`actionTrash`、`actionSpam`、`actionMoveFolder` 最多选一项。旧版 `actionType` / `actionValue` 输入仍可用。`POST /rules/run?dryRun=true` 可预览，响应含 `evaluated`、`matched`、`applied`、`errors`；模板支持主题与纯文本/HTML 复用。
 - `GET /contacts?q=...&limit=20`：从当前 owner 的邮件联系人索引中检索并补全历史收件人（`limit` 为 1–50），返回 `{ email, name, lastAt, messageCount, category }`，人际联系人与高频往来优先。
-- `GET /conversations/changes?after=<revision>`：长轮询。缓存邮件或邮箱配置在 `after` 之后变化时返回，否则约 25 秒后返回，结果为 `{ revision, live }`。不传 `after` 时立即返回当前 revision。`live=true` 表示该 owner 的全部邮箱都在通过 IMAP IDLE 推送新邮件。revision 只用于比较是否变化，服务重启后会换成新的值。
-- `POST /conversations/sync`：读取各账户 INBOX 和已发送最近各 100 封，返回 `{ failures, warnings }`。同步互斥，重复进行中的调用返回 409。
+- `GET /conversations/changes?after=<revision>&delta=true` 长轮询约 25 秒，返回 `revision`、`live`、`fastPolling`。首次不传 `after` 可获取当前版本。全部邮箱均有 IMAP IDLE 或 JMAP SSE 连接时 `live=true`。增量响应的 `updated` 是需覆盖的会话摘要，`removed` 是需移除的会话 ID。若版本变化且 `reset=true` 或缺少两个数组，重新读取列表。客户端完成合并后再使用新版本。
+- `POST /conversations/sync` 从保存的进度同步，首次及降级时核对 INBOX 和已发送最近各 100 封。`?background=true` 复用已有任务，通过 `GET /conversations/sync` 查看 `syncing`、`revision`、`failures` 和 `warnings`。
+- `PATCH /conversations/{id}/archive` 接受 `{ "archived": true }` 或 `{ "archived": false }`，成功返回 `true`。会话列表返回 `archived`。此操作只修改当前用户的联系人偏好。归档后新收到的收件箱邮件自动恢复该会话。
 - `GET /conversations/{id}`：最近 100 条消息，按时间升序，包含 `summary`、`outgoing`、`blindCopy` 和可选的已缓存 `detail`。
 - `GET /conversations/{id}/messages/{messageId}` 默认读取正文并标记已读。传 `markSeen=false` 时只读取正文，优先返回可用的正文缓存。路径中的 `messageId` 是本地缓存 ID。
 - `PATCH /conversations/{id}/messages/{messageId}/seen` 将邮件标为已读。服务商确认后更新缓存和未读数，成功返回 true。
 - `PATCH /conversations/{id}/messages/{messageId}/starred`：`{ "starred": true | false }`，成功后返回更新的 `MessageSummary`。收藏使用邮箱的 IMAP `\Flagged`，不会改变已读状态。
 - `POST /conversations/{id}/messages/{messageId}/trash`：移入该消息所属邮箱的垃圾箱，成功返回 true。仅作用于该账户副本；联系人、管理身份和持久定位符均校验。此接口不永久删除；永久删除见 `DELETE /messages/{id}`。远端操作失败或结果不明时不把本地记录隐藏。
-- `POST /conversations/{id}/messages/{messageId}/archive`、`POST /conversations/{id}/messages/{messageId}/spam`、`POST /conversations/{id}/messages/{messageId}/move`（请求体 `{ "folder": "<目标文件夹路径>" }`）：在对话上下文中对指定消息执行归档、标记垃圾邮件或移动文件夹，成功返回 `true` 并从活跃对话缓存移除该消息。
+- `POST /conversations/{id}/messages/{messageId}/archive`、`POST /conversations/{id}/messages/{messageId}/spam`、`POST /conversations/{id}/messages/{messageId}/move`（请求体 `{ "folder": "<目标文件夹路径>" }`）：在对话上下文中对指定消息执行归档、标记垃圾邮件或移动文件夹，成功默认返回 `true`。归档接口可加 `?includeSummary=true` 获取更新后的摘要。归档和普通文件夹移动保留联系人历史和缓存搜索结果。垃圾箱和垃圾邮件从这两个视图隐藏，恢复到普通文件夹后重新显示。
 
 
 对话 ID 为 `SHA-256("contact|" + email.trim().lowercase())`，同一管理身份内跨本机账户聚合，相同联系人只有一条。入站按发件人归并，出站按实际收件人分别投影；主题、抄送和密送变化不拆联系人，聊天只向当前联系人单独发送。消息仍保留真实账户和密送元数据，正文接口检查联系人归属和管理身份。SMTP 成功后先保存正文，之后出现的已发送副本更新定位符并去重。服务商改写 Message-ID 时，仅凭已持久化的同身份、同邮箱发送记录认可 `clientRequestId` 的关联；`summary.messageId` 始终保留当前实际邮件头中的值，回复使用它，不能直接把 SMTP 返回的原始 ID 当作投递后的 ID。
 
 `POST /conversations/history` 的请求指定 `accountId`。填入 `keyword` 搜索主题和联系人，或另设 `attachmentName: true` 按附件名搜索。加载对话历史时改传 `contact` 邮箱地址。可用 `since`（含）和 `before`（不含）限制日期，两者均为 Unix 毫秒。首次查询省略 `cursor` 或传空对象；后续沿用本邮箱、本条件返回的 `cursor`。返回 `messages`、`cursor`、`more`、`warnings`。某批无匹配时仍可能有后续页。客户端逐个查询所选邮箱并合并结果。历史搜索读取收件箱和已发送的元数据，打开结果时才读取正文和更新已读状态。
 
-列表索引最多读取最近 5000 条缓存。常规同步读取近期邮件，正文按打开的消息读取。`POST /send` 也接受 `inReplyTo` 与最多 30 个有效 Message-ID 的 `references`，用标准邮件头保留外部邮箱客户端的回复关系。
+会话列表按联系人索引聚合，单个联系人历史通过该索引分页，缓存邮件搜索分批扫描已同步的邮件，包括归档邮件。常规同步读取近期邮件，正文按打开的消息读取。`POST /send` 也接受 `inReplyTo` 与最多 30 个有效 Message-ID 的 `references`，用标准邮件头保留外部邮箱客户端的回复关系。
 
 ## 浏览器 OAuth
 
@@ -184,4 +199,4 @@ MessageDetail 新增 `contentVersion`（当前 2）。旧缓存缺失时按 0 �
 
 主机必须在 `mailisle.allowed-jmap-hosts` 中；服务发现的 API / 附件 URL 限定同源，TLS 和大小限制与普通邮箱一致。修改协议、地址、登录名或授权方式必须重填凭据。邮箱列表仅返回连接元数据，不返回凭据。
 
-每次 `/auth/login` 建立独立会话。相同 owner 的各设备读取同一 `/accounts`、`/conversations` 和发送状态；`/auth/logout` 仅撤销当前令牌。`POST /conversations/sync` 发现已有任务时返回 `syncing=true`，不重复启动；此时可继续读共享缓存，等待下次刷新。当前是最近邮件的同步，不是完整历史；前台客户端通过 `/conversations/changes` 得到新邮件推送，移动端后台推送尚未实现。
+每次 `/auth/login` 建立独立会话。相同 owner 的各设备读取同一 `/accounts`、`/conversations` 和发送状态；`/auth/logout` 仅撤销当前令牌。`POST /conversations/sync` 发现已有任务时返回 `syncing=true`，不重复启动；此时可继续读共享缓存，等待下次刷新。首次同步只读取近期窗口。前台通过 `/conversations/changes` 获取变更，移动后台推送与 Webhook 按配置和注册状态投递。

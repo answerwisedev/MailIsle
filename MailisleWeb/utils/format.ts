@@ -1,4 +1,9 @@
-import type { MailAddress, MessageDetail } from '../types/mailisle'
+import type { MailAddress, MessageDetail, MessageSummary } from '../types/mailisle'
+
+export function isArchivedMail(message: MessageSummary): boolean {
+  const roles = Object.values(message.folderRoles || {})
+  return roles.includes('archive') && !roles.includes('inbox')
+}
 
 export function formatMailTime(timestampMs: number, nowMs = Date.now()): string {
   if (!timestampMs || !Number.isFinite(timestampMs)) return ''

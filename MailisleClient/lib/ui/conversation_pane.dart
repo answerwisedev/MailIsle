@@ -976,7 +976,7 @@ class _ChatPaneState extends State<ChatPane> {
         _scope == _state.scope;
     final finishAction = _state.beginConversationMailAction(entry.id);
     if (finishAction == null) return;
-    final removesFromThread =
+    final movesMessage =
         action == ChatMailAction.trash ||
         action == ChatMailAction.archive ||
         action == ChatMailAction.spam;
@@ -987,21 +987,27 @@ class _ChatPaneState extends State<ChatPane> {
       ChatMailAction.star || ChatMailAction.unstar => 'starred',
     };
     MailSummary? updatedSummary;
+    String? undoToken;
     try {
       _invalidateMailPages();
       _timelineETag = null;
-      if (removesFromThread) _state.invalidateConversationPreviews(entry.id);
+      if (movesMessage) _state.invalidateConversationPreviews(entry.id);
       final path =
           '/conversations/${Uri.encodeComponent(entry.conversationId)}/messages/${Uri.encodeComponent(entry.id)}';
       final result = await _state.api.request(
-        removesFromThread ? 'POST' : 'PATCH',
+        movesMessage ? 'POST' : 'PATCH',
         '$path/$actionSegment',
-        body: removesFromThread
+        query: movesMessage
+            ? {'receipt': 'true', if (action == ChatMailAction.archive) 'includeSummary': 'true'}
+            : null,
+        body: movesMessage
             ? null
             : {'starred': action == ChatMailAction.star},
       );
-      if (!removesFromThread) {
-        updatedSummary = MailSummary.fromJson(result as Json);
+      if (movesMessage && result is Json) undoToken = result['undoToken'] as String?;
+      final summary = result is Json && result['ok'] == true ? result['summary'] : result;
+      if (!movesMessage || (action == ChatMailAction.archive && summary is Json)) {
+        updatedSummary = MailSummary.fromJson(summary as Json);
       }
     } on ApiFailure catch (error) {
       if (error.status == 401 && sameSession()) {
@@ -1020,7 +1026,7 @@ class _ChatPaneState extends State<ChatPane> {
     } finally {
       try {
         if (sameSession()) {
-          if (updatedSummary case final confirmed?) {
+          if (updatedSummary case final confirmed? when !movesMessage) {
             _state.rememberConversationStar(
               entry,
               confirmed,
@@ -1037,19 +1043,20 @@ class _ChatPaneState extends State<ChatPane> {
     if (!mounted || _closing || !sameSession()) return;
     _invalidateMailPages();
     setState(() {
-      if (removesFromThread) {
+      if (action == ChatMailAction.archive) _bodies.remove(entry.id);
+      if (movesMessage && action != ChatMailAction.archive) {
         _entries = _entries.where((e) => e.id != entry.id).toList();
         _older.remove(entry.id);
         if (_focused?.id == entry.id) _focused = null;
         _bodies.remove(entry.id);
-      } else {
+      } else if (updatedSummary != null) {
         final updated = ChatEntry(
           entry.id,
           entry.conversationId,
-          updatedSummary!,
+          updatedSummary,
           entry.outgoing,
           entry.blindCopy,
-          entry.detail,
+          movesMessage ? null : entry.detail,
           participants: entry.participants,
         );
         _entries = _entries.map((e) => e.id == entry.id ? updated : e).toList();
@@ -1058,18 +1065,14 @@ class _ChatPaneState extends State<ChatPane> {
       }
       _sortedTimeline = null;
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(switch (action) {
-          ChatMailAction.trash => '已移入垃圾箱',
-          ChatMailAction.archive => '已归档',
-          ChatMailAction.spam => '已标记为垃圾邮件',
-          ChatMailAction.star => '已收藏',
-          ChatMailAction.unstar => '已取消收藏',
-        }),
-      ),
-    );
-    if (removesFromThread) await _reload();
+    showMailAction(context, switch (action) {
+      ChatMailAction.trash => '已移入垃圾箱',
+      ChatMailAction.archive => '已归档',
+      ChatMailAction.spam => '已标记为垃圾邮件',
+      ChatMailAction.star => '已收藏',
+      ChatMailAction.unstar => '已取消收藏',
+    }, undoToken);
+    if (movesMessage) await _reload();
     await _state.loadConversations();
   }
 
@@ -1474,6 +1477,17 @@ class _ChatPaneState extends State<ChatPane> {
                         );
                       } else if (value == 'snooze_clear') {
                         await _state.snoozeConversation(c.id, null);
+                      } else if (value == 'archive_toggle') {
+                        await _state.archiveConversation(c.id, !c.archived);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                c.archived ? '已恢复会话' : '会话已归档，收到新邮件后将自动恢复',
+                              ),
+                            ),
+                          );
+                        }
                       } else if (value == 'mute_toggle') {
                         await _state.muteConversation(c.id, !c.muted);
                       }
@@ -1495,6 +1509,10 @@ class _ChatPaneState extends State<ChatPane> {
                         value: 'snooze_clear',
                         child: Text('取消稍后处理'),
                       ),
+                    PopupMenuItem(
+                      value: 'archive_toggle',
+                      child: Text(c.archived ? '恢复会话' : '归档会话（保留原邮件）'),
+                    ),
                     PopupMenuItem(
                       value: 'mute_toggle',
                       child: Text(c.muted ? '取消静音此联系人' : '静音此联系人'),

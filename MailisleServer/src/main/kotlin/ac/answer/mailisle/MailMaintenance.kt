@@ -52,15 +52,15 @@ class MailMaintenance(private val jdbc: JdbcTemplate, private val mapper: Object
      */
     private fun sentAttachments(now: Long): Int {
         val rows = jdbc.query("""SELECT DISTINCT c.id,c.owner_id,c.summary_json FROM sent_attachment f
-            JOIN mail_cache c ON c.id=f.cache_id WHERE c.received_at < ?""",
+            JOIN mail_cache c ON c.id=f.cache_id WHERE c.detached=FALSE AND c.received_at < ?""",
             { rs,_ -> Triple(rs.getString(1),rs.getString(2),rs.getString(3)) },now - SENT_ATTACHMENT_RETENTION_MS)
         val archived = rows.filter { (_,_,json) ->
-            runCatching { !mapper.readValue(json,StoredLocator::class.java).id.startsWith("local:") }.getOrDefault(false)
+            runCatching { mapper.readValue(json,StoredLocator::class.java).id.let { !it.startsWith("local:") && !it.startsWith("pending:") } }.getOrDefault(false)
         }
         var removed = 0
         for ((id,ownerId,_) in archived) {
             removed += jdbc.update("DELETE FROM sent_attachment WHERE cache_id=?",id)
-            jdbc.update("UPDATE mail_cache SET detail_json=NULL WHERE id=? AND owner_id=?",id,ownerId)
+            jdbc.update("UPDATE mail_cache SET detail_json=NULL,body_cached_at=NULL,search_ready=FALSE WHERE id=? AND owner_id=?",id,ownerId)
         }
         return removed
     }

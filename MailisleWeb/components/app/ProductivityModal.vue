@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MailStoragePanel from './MailStoragePanel.vue'
 import { useUiPrefs } from '~/composables/useUiPrefs'
 import { useMailStore } from '~/stores/mail'
 
@@ -9,7 +10,7 @@ const emit = defineEmits<{
 const mail = useMailStore()
 const ui = useUiPrefs()
 
-const tab = ref<'labels' | 'rules' | 'templates'>('labels')
+const tab = ref<'labels' | 'rules' | 'templates' | 'storage'>('labels')
 const busy = ref(false)
 
 // Label form
@@ -20,10 +21,12 @@ const presetColors = ['#145a46', '#a84b34', '#2a5d9f', '#8e5c1a', '#6b469c', '#3
 // Rule form
 const ruleName = ref('')
 const ruleMatchFrom = ref('')
+const ruleMatchBody = ref('')
 const ruleMatchSubject = ref('')
 const ruleMatchAttachment = ref(false)
 const ruleMarkRead = ref(true)
 const ruleArchive = ref(false)
+const ruleTrash = ref(false)
 const ruleSpam = ref(false)
 const ruleMoveFolder = ref('')
 const ruleLabelId = ref('')
@@ -63,10 +66,12 @@ async function submitRule() {
     await mail.createRule({
       name: ruleName.value.trim(),
       matchFrom: ruleMatchFrom.value.trim(),
+      matchBody: ruleMatchBody.value.trim(),
       matchSubject: ruleMatchSubject.value.trim(),
       matchHasAttachment: ruleMatchAttachment.value,
       actionMarkRead: ruleMarkRead.value,
       actionArchive: ruleArchive.value,
+      actionTrash: ruleTrash.value,
       actionSpam: ruleSpam.value,
       actionMoveFolder: ruleMoveFolder.value.trim() || null,
       actionLabelId: ruleLabelId.value || null
@@ -76,6 +81,8 @@ async function submitRule() {
     ruleMatchSubject.value = ''
     ruleMatchAttachment.value = false
     ruleArchive.value = false
+    ruleMatchBody.value = ''
+    ruleTrash.value = false
     ruleSpam.value = false
     ruleMoveFolder.value = ''
     ruleLabelId.value = ''
@@ -139,7 +146,7 @@ async function submitTemplate() {
       </div>
 
       <!-- Tabs -->
-      <div class="flex border-b border-[#d4ded5] bg-white px-5 pt-2 text-xs font-semibold">
+      <div class="flex flex-wrap border-b border-[#d4ded5] bg-white px-5 pt-2 text-xs font-semibold">
         <button
           type="button"
           class="border-b-2 px-3 py-2 transition"
@@ -164,6 +171,9 @@ async function submitTemplate() {
         >
           {{ ui.t('回复模板', 'Templates') }} ({{ mail.templates.length }})
         </button>
+        <button type="button" class="border-b-2 px-3 py-2 transition"
+          :class="tab === 'storage' ? 'border-[#145a46] text-[#145a46]' : 'border-transparent text-[#52635c]'"
+          @click="tab = 'storage'">{{ ui.t('服务器缓存', 'Server cache') }}</button>
       </div>
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
@@ -230,7 +240,9 @@ async function submitTemplate() {
                 {{ runningRules ? ui.t('执行中…', 'Running…') : ui.t('立即对收件箱运行全部规则', 'Run Rules Now') }}
               </button>
             </div>
-            <div class="grid gap-2 sm:grid-cols-3">
+            <p>{{ ui.t('新来信在通知前自动处理。正文条件会下载邮件。手动执行检查最近 200 封收件箱邮件。','New mail is filtered before alerts. Body filters download content. Manual runs check the latest 200 inbox messages.') }}</p>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <input v-model="ruleMatchBody" type="text" maxlength="200" :placeholder="ui.t('正文包含（可选）', 'Body contains')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
               <input v-model="ruleName" type="text" :placeholder="ui.t('规则名称', 'Rule name')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
               <input v-model="ruleMatchFrom" type="text" :placeholder="ui.t('发件人包含（可选）', 'From contains')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
               <input v-model="ruleMatchSubject" type="text" :placeholder="ui.t('主题包含（可选）', 'Subject contains')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
@@ -238,11 +250,12 @@ async function submitTemplate() {
             <div class="flex flex-wrap items-center gap-3 text-[#142e2a]">
               <label class="inline-flex items-center gap-1"><input v-model="ruleMatchAttachment" type="checkbox"> {{ ui.t('仅含附件', 'Has attachment') }}</label>
               <label class="inline-flex items-center gap-1"><input v-model="ruleMarkRead" type="checkbox"> {{ ui.t('标为已读', 'Mark read') }}</label>
-              <label class="inline-flex items-center gap-1"><input v-model="ruleArchive" type="checkbox"> {{ ui.t('自动归档', 'Archive') }}</label>
-              <label class="inline-flex items-center gap-1"><input v-model="ruleSpam" type="checkbox"> {{ ui.t('标垃圾邮件', 'Mark spam') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleArchive" :disabled="ruleSpam || ruleTrash || !!ruleMoveFolder.trim()" type="checkbox"> {{ ui.t('自动归档', 'Archive') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleTrash" :disabled="ruleSpam || ruleArchive || !!ruleMoveFolder.trim()" type="checkbox"> {{ ui.t('移入垃圾箱', 'Trash') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleSpam" :disabled="ruleTrash || ruleArchive || !!ruleMoveFolder.trim()" type="checkbox"> {{ ui.t('标垃圾邮件', 'Mark spam') }}</label>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <input v-model="ruleMoveFolder" type="text" :placeholder="ui.t('移动到文件夹（可选）', 'Move to folder')" class="min-w-[10rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="ruleMoveFolder" :disabled="ruleSpam || ruleTrash || ruleArchive" type="text" :placeholder="ui.t('移动到文件夹（可选）', 'Move to folder')" class="min-w-[10rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
               <select v-model="ruleLabelId" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
                 <option value="">{{ ui.t('附加标签（可选）', 'Apply label (optional)') }}</option>
                 <option v-for="l in mail.labels" :key="l.id" :value="l.id">{{ l.name }}</option>
@@ -268,6 +281,10 @@ async function submitTemplate() {
                 <div class="text-[11px] text-[#52635c]">
                   <span v-if="rule.matchFrom">发件人:{{ rule.matchFrom }} · </span>
                   <span v-if="rule.matchSubject">主题:{{ rule.matchSubject }} · </span>
+                  <span v-if="rule.matchBody">正文含“{{ rule.matchBody }}” · </span>
+                  <span v-if="rule.matchHasAttachment">含附件 · </span>
+                  <span v-if="rule.actionTrash">移入垃圾箱 </span>
+                  <span v-if="rule.actionLabelId">添加标签 </span>
                   <span v-if="rule.actionMarkRead">标已读 </span>
                   <span v-if="rule.actionArchive">归档 </span>
                   <span v-if="rule.actionSpam">垃圾邮件 </span>
@@ -292,6 +309,7 @@ async function submitTemplate() {
         </template>
 
         <!-- TEMPLATES TAB -->
+        <MailStoragePanel v-else-if="tab === 'storage'" />
         <template v-else>
           <div class="space-y-2 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3.5">
             <div class="font-semibold text-[#142e2a]">{{ ui.t('新建常用回复模板', 'Create Reply Template') }}</div>

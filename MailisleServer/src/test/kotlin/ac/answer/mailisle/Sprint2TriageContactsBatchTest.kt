@@ -132,9 +132,10 @@ class Sprint2TriageContactsBatchTest {
                     "Email/get" -> {
                         val requested = args["ids"]?.map { it.asText() } ?: emails.keys.toList()
                         val list = requested.mapNotNull { emails[it] }
-                        responses += listOf("Email/get", mapOf("list" to list), cid)
+                        responses += listOf("Email/get", mapOf("state" to "v1","list" to list), cid)
                     }
                     "Email/set" -> {
+                        check(args["ifInState"].asText() == "v1")
                         val updated = mutableMapOf<String, Any?>()
                         args["update"]?.properties()?.forEach { (id, patch) ->
                             val target = emails[id]
@@ -269,6 +270,13 @@ class Sprint2TriageContactsBatchTest {
             assertThat((emails["e-human"]!!["mailboxIds"] as Map<*, *>).keys).containsExactly("mb-work")
             assertThat((emails["e-bot"]!!["mailboxIds"] as Map<*, *>).keys).containsExactly("mb-work")
 
+            val undo = moveData["undoToken"].asText()
+            assertThat(moveData["undoCount"].asInt()).isEqualTo(2)
+            mvc.perform(post("/api/v1/messages/undo/$undo").header("Authorization","Bearer $token"))
+                .andExpect(status().isOk)
+            assertThat((emails["e-human"]!!["mailboxIds"] as Map<*, *>).keys).containsExactly("mb-inbox")
+            mvc.perform(post("/api/v1/messages/undo/$undo").header("Authorization","Bearer $token"))
+                .andExpect(status().isConflict)
             // Reject MOVE without folder
             mvc.perform(
                 post("/api/v1/messages/batch")

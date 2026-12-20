@@ -78,7 +78,10 @@ CREATE TABLE IF NOT EXISTS mail_cache (
     detail_json MEDIUMTEXT,
     outgoing BOOLEAN NOT NULL,
     participants_json TEXT NOT NULL,
-    blind_copy BOOLEAN NOT NULL DEFAULT FALSE
+    blind_copy BOOLEAN NOT NULL DEFAULT FALSE,
+    search_ready BOOLEAN NOT NULL DEFAULT FALSE,
+    body_cached_at BIGINT,
+    detached BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE TABLE IF NOT EXISTS sent_attachment (
     request_id VARCHAR(36) NOT NULL,
@@ -207,6 +210,7 @@ CREATE TABLE IF NOT EXISTS conversation_preference (
     conversation_id VARCHAR(64) NOT NULL,
     snoozed_until BIGINT,
     muted BOOLEAN NOT NULL DEFAULT FALSE,
+    archived_at BIGINT,
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (owner_id, conversation_id)
 );
@@ -245,10 +249,12 @@ CREATE TABLE IF NOT EXISTS mail_rule (
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     match_from VARCHAR(200) NOT NULL DEFAULT '',
     match_subject VARCHAR(200) NOT NULL DEFAULT '',
+    match_body VARCHAR(200) NOT NULL DEFAULT '',
     match_has_attachment BOOLEAN NOT NULL DEFAULT FALSE,
     action_mark_read BOOLEAN NOT NULL DEFAULT FALSE,
     action_archive BOOLEAN NOT NULL DEFAULT FALSE,
     action_spam BOOLEAN NOT NULL DEFAULT FALSE,
+    action_trash BOOLEAN NOT NULL DEFAULT FALSE,
     action_move_folder VARCHAR(256),
     action_label_id VARCHAR(36),
     created_at BIGINT NOT NULL
@@ -263,4 +269,89 @@ CREATE TABLE IF NOT EXISTS mail_template (
     body_text TEXT NOT NULL,
     body_html TEXT,
     updated_at BIGINT NOT NULL
+);
+
+-- A provider locator is a position, not the primary key of the cached message.
+CREATE TABLE IF NOT EXISTS mail_membership (
+    cache_id VARCHAR(64) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    folder_key CHAR(64) NOT NULL,
+    folder_path VARCHAR(512) NOT NULL,
+    folder_role VARCHAR(24) NOT NULL,
+    locator_hash CHAR(64) NOT NULL,
+    locator_id TEXT NOT NULL,
+    uid_validity BIGINT,
+    remote_uid BIGINT,
+    received_at BIGINT NOT NULL,
+    unread BOOLEAN NOT NULL,
+    starred BOOLEAN NOT NULL,
+    snippet VARCHAR(512),
+    PRIMARY KEY (cache_id,folder_key),
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mailbox_sync_state (
+    account_id VARCHAR(36) NOT NULL,
+    folder_key CHAR(64) NOT NULL,
+    folder_path VARCHAR(512) NOT NULL,
+    account_version BIGINT NOT NULL,
+    uid_validity BIGINT,
+    next_uid BIGINT,
+    highest_modseq BIGINT,
+    window_min_uid BIGINT,
+    jmap_state TEXT,
+    synced_at BIGINT NOT NULL,
+    PRIMARY KEY (account_id,folder_key),
+    FOREIGN KEY (account_id) REFERENCES mail_account(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_move_undo (
+    cache_id VARCHAR(64) PRIMARY KEY,
+    token VARCHAR(36) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    account_version BIGINT NOT NULL,
+    current_locator TEXT NOT NULL,
+    previous_roles TEXT NOT NULL,
+    expected_roles TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id) REFERENCES mail_account(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_rule_job (
+    cache_id VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    account_version BIGINT NOT NULL,
+    queued_at BIGINT NOT NULL,
+    notify_new BOOLEAN NOT NULL,
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mail_rule_run (
+    cache_id VARCHAR(64) NOT NULL,
+    rule_id VARCHAR(36) NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    started_at BIGINT NOT NULL,
+    PRIMARY KEY (cache_id,rule_id),
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE,
+    FOREIGN KEY (rule_id) REFERENCES mail_rule(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_search_document (
+    doc_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    cache_id VARCHAR(64) NOT NULL UNIQUE,
+    FOREIGN KEY (cache_id) REFERENCES mail_cache(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mail_search_gram (
+    gram INTEGER NOT NULL,
+    doc_id BIGINT NOT NULL,
+    PRIMARY KEY (gram,doc_id),
+    FOREIGN KEY (doc_id) REFERENCES mail_search_document(doc_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mail_storage_policy (
+    owner_id VARCHAR(36) PRIMARY KEY,
+    retention_days INTEGER NOT NULL DEFAULT 0,
+    max_mib INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (owner_id) REFERENCES app_owner(id) ON DELETE CASCADE
 );

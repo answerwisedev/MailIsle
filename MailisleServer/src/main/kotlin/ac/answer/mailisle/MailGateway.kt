@@ -18,6 +18,8 @@ interface MailGateway {
         throw ApiException(501,"此协议暂不支持删除文件夹")
     }
     fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary>
+    fun folderPage(account: StoredAccount, folder: String, limit: Int): MailboxSnapshot =
+        MailboxSnapshot(messages(account,folder,limit))
     fun history(account: StoredAccount, query: HistoryQuery): HistoryBatch =
         throw ApiException(501,"此协议暂不支持历史邮件")
     fun detail(account: StoredAccount, locator: MessageLocator): MessageDetail
@@ -52,6 +54,42 @@ interface MailGateway {
     fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) {
         throw ApiException(501,"此协议暂不支持移动文件夹")
     }
+    fun relocate(account: StoredAccount, locator: MessageLocator, action: BatchMailAction, target: String?): MailMove {
+        when (action) {
+            BatchMailAction.ARCHIVE -> archive(account,locator)
+            BatchMailAction.TRASH -> trash(account,locator)
+            BatchMailAction.SPAM -> markSpam(account,locator)
+            BatchMailAction.MOVE -> move(account,locator,requireNotNull(target))
+            else -> error("Not a move")
+        }
+        val role = when (action) {
+            BatchMailAction.TRASH -> "trash"
+            BatchMailAction.SPAM -> "junk"
+            BatchMailAction.ARCHIVE -> "archive"
+            else -> "custom"
+        }
+        return MailMove(null,target ?: role,mapOf((target ?: role) to role))
+    }
+    fun batch(account: StoredAccount, locators: List<MessageLocator>, action: BatchMailAction,
+              target: String?): Map<MessageLocator,MailOutcome> = locators.associateWith { locator ->
+        try {
+            if (action == BatchMailAction.MARK_READ || action == BatchMailAction.MARK_UNREAD) {
+                setSeen(account,locator,action == BatchMailAction.MARK_READ)
+                MailOutcome()
+            } else MailOutcome(relocate(account,locator,action,target))
+        } catch (error: ApiException) { MailOutcome(error=error.message) }
+    }
+    fun restore(account: StoredAccount, locator: MessageLocator, expected: Map<String,String>,
+                previous: Map<String,String>): MailMove =
+        relocate(account,locator,BatchMailAction.MOVE,previous.keys.single())
+
+    fun trashSnapshot(account: StoredAccount): TrashSnapshot =
+        throw ApiException(422,"此协议不支持安全地清空垃圾箱")
+
+    /** Validate the whole selection before writing. Repeat all checks on the connection performing deletion. */
+    fun deleteTrash(account: StoredAccount, selected: List<MessageLocator>, verifyOnly: Boolean): Set<MessageLocator> =
+        throw ApiException(422,"此协议不支持安全地批量永久删除")
+
     fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) {
         throw ApiException(501,"此协议暂不支持永久删除")
     }
@@ -60,15 +98,22 @@ interface MailGateway {
         MailboxSnapshot(messages(account, "INBOX", limit), listOf("尚未同步此账户的已发送文件夹"))
     fun snapshot(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot =
         snapshot(account,limit).also { publish(it.messages) }
+    fun syncPage(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot =
+        snapshot(account,limit,publish)
     fun inboxChanges(account: StoredAccount, position: InboxPosition?, publish: (List<MessageSummary>) -> Unit): InboxPosition? = null
 }
+
+data class MailMove(val locator: MessageLocator?, val folder: String, val roles: Map<String,String>,
+    val previous: Map<String,String>? = null)
+data class MailOutcome(val move: MailMove? = null, val error: String? = null)
 
 data class InboxPosition(val uidValidity: Long, val nextUid: Long)
 
 data class SeenBatch(val marked: List<MessageLocator> = emptyList(), val missing: List<MessageLocator> = emptyList())
 
 data class MailboxSnapshot(val messages: List<MessageSummary>, val warnings: List<String> = emptyList(),
-    val missingLocators: Set<String> = emptySet())
+    val missingLocators: Set<String> = emptySet(),
+    val checkpoints: List<FolderCheckpoint> = emptyList(), val positionsOnly: Boolean = false, val more: Boolean = false)
 
 @Component
 class GatewayRegistry(gateways: List<MailGateway>) {

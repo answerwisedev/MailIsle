@@ -16,6 +16,9 @@ import java.util.Base64
 private const val JMAP_CORE = "urn:ietf:params:jmap:core"
 private const val JMAP_MAIL = "urn:ietf:params:jmap:mail"
 private const val JMAP_SEND = "urn:ietf:params:jmap:submission"
+// Phase-three observations were taken after reads and are unsafe as initial change cursors.
+private const val EMAIL_CURSOR = "JMAP:changes"
+private class ExpiredState : RuntimeException()
 private const val JMAP_HEADER_BATCH_LIMIT = 25L
 private val jmapHeaders = listOf("id","mailboxIds","keywords","size","subject","from","to","cc","bcc","replyTo",
     "receivedAt","sentAt","messageId","inReplyTo","header:X-MailIsle-Request-ID:asText")
@@ -23,10 +26,13 @@ private val jmapHeaders = listOf("id","mailboxIds","keywords","size","subject","
 /** RFC 8620/8621. Transport credentials and discovered URLs never reach the client. */
 @Component
 class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVault, private val policy: EndpointPolicy,
-    private val properties: MailProperties, private val ids: MessageIds) : MailGateway {
+    private val properties: MailProperties, private val ids: MessageIds, private val cache: MailCache? = null) : MailGateway {
     override val protocol = MailProtocol.JMAP
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(properties.connectionTimeoutMs.toLong()))
         .followRedirects(HttpClient.Redirect.NEVER).build()
+
+    private data class BoxCache(val version: Long, val primary: String, val timestamp: Long, val boxes: List<JsonNode>)
+    private val boxCache = java.util.concurrent.ConcurrentHashMap<String,BoxCache>()
 
     private inner class Session(val account: StoredAccount) {
         private val origin = policy.jmapUrl(account.view.jmapUrl ?: throw ApiException(400,"请填写 JMAP 会话地址"))
@@ -38,6 +44,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         private val maxBatchCalls = core.path("maxCallsInRequest").asLong(1).coerceIn(1,2).toInt()
         private val maxRequestBytes = core.path("maxSizeRequest").asLong(Long.MAX_VALUE)
         private val boxArguments = mapOf("properties" to listOf("id","name","role","myRights"))
+        val writeLimit = minOf(core.path("maxObjectsInGet").asInt(50),core.path("maxObjectsInSet").asInt(50)).coerceIn(1,50)
         val headerBatchSize = core.path("maxObjectsInGet")
             .asLong(JMAP_HEADER_BATCH_LIMIT).coerceIn(1,JMAP_HEADER_BATCH_LIMIT).toInt()
         val accountId: String
@@ -82,6 +89,41 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             } catch (e: ApiException) { throw e }
             catch (_: Exception) { throw ApiException(502,"无法完成 JMAP 请求，请检查地址、TLS 和网络") }
         }
+        fun listen(ready: () -> Unit, changed: () -> Unit, active: () -> Boolean,
+                   register: (() -> Unit) -> Unit, heartbeat: () -> Unit): Boolean {
+            val url = document.path("eventSourceUrl").asText("").takeIf { it.isNotBlank() } ?: return false
+            val target = destination(url.replace("{types}","Email").replace("{closeafter}","no").replace("{ping}","30"))
+            val request = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(45))
+                .header("Authorization",authorization).header("Accept","text/event-stream").GET().build()
+            val response = http.send(request,HttpResponse.BodyHandlers.ofInputStream())
+            response.body().use { input ->
+                if (response.statusCode() != 200 ||
+                    response.headers().firstValue("Content-Type").orElse("").substringBefore(';').trim() != "text/event-stream")
+                    throw ApiException(502,"JMAP 推送不可用")
+                register { runCatching { input.close() } }
+                if (!active()) return true
+                ready()
+                val stream = input.bufferedReader(Charsets.UTF_8)
+                val data = StringBuilder()
+                val line = StringBuilder()
+                while (active()) {
+                    val ch = stream.read()
+                    if (ch < 0) break
+                    if (ch == 13) continue
+                    if (line.length + data.length > 128 * 1024) throw ApiException(502,"推送事件过大")
+                    if (ch != 10) { line.append(ch.toChar()); continue }
+                    if (line.isEmpty()) heartbeat()
+                    if (line.isEmpty() && data.isNotEmpty()) {
+                        val state = runCatching { mapper.readTree(data.toString()) }.getOrNull()
+                        if (state?.path("changed")?.path(accountId)?.has("Email") == true) changed()
+                        data.clear()
+                    } else if (line.startsWith("data:")) data.appendLine(line.substring(5).trimStart())
+                    line.clear()
+                }
+            }
+            return true
+        }
+
         private fun methodCall(method: String, arguments: Map<String,Any?>, callId: String): List<Any> =
             listOf(method,arguments + ("accountId" to accountId),callId)
 
@@ -94,6 +136,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             val match = responses.firstOrNull { it.path(0).asText("") == method }
             if (match == null) {
                 val error = responses.firstOrNull { it.path(0).asText("") == "error" }?.path(1)?.path("type")?.asText("")
+                if (method == "Email/changes" && error in setOf("cannotCalculateChanges","unknownMethod")) throw ExpiredState()
                 if (error == "anchorNotFound") throw ApiException(409,"邮箱历史已变化，请重新搜索")
                 if (error == "stateMismatch") throw ApiException(409,"邮箱内容已变化，请刷新后再操作")
                 throw ApiException(if (error in listOf("invalidArguments","forbidden","accountReadOnly","unknownMethod")) 422 else 502,
@@ -127,8 +170,24 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
                 else batchReadReplies(batch.map { method to it }).map { callResult(method,it) }
             }
         fun queryEmails(arguments: List<Map<String,Any?>>): List<JsonNode> = readBatch("Email/query",arguments).toList()
+        var emailState: String? = null
         fun getEmails(arguments: List<Map<String,Any?>>): Sequence<JsonNode> = readBatch("Email/get",arguments)
-        fun boxes(): List<JsonNode> = call("Mailbox/get",boxArguments).path("list").toList()
+            .onEach { emailState = it.path("state").asText(null) ?: emailState }
+        // Only reuse roles for read-side changes. All writes and trash checks use a fresh Mailbox/get.
+        fun boxes(cached: Boolean = false): List<JsonNode> {
+            val now = System.currentTimeMillis()
+            val view = account.view
+            if (cached) boxCache[view.id]?.takeIf { it.version == view.updatedAt && it.primary == accountId &&
+                now-it.timestamp in 0 until 600_000L }?.let { return it.boxes }
+            val list = call("Mailbox/get",boxArguments).path("list")
+            if (!list.isArray || list.isEmpty || list.any { it.path("id").asText("").isBlank() } ||
+                list.map { it.path("id").asText() }.distinct().size != list.size())
+                throw ApiException(502,"JMAP 文件夹列表不完整")
+            val boxes = list.toList()
+            boxCache.entries.removeIf { now - it.value.timestamp >= 600_000L }
+            boxCache[view.id] = BoxCache(view.updatedAt,accountId,now,boxes)
+            return boxes
+        }
         fun role(boxes: List<JsonNode>, role: String): JsonNode = boxes.singleOrNull { it.path("role").asText("") == role }
             ?: throw ApiException(422,"JMAP 服务未提供唯一的 $role 文件夹")
         private fun emailArguments(id: String, fields: List<String>, fetchBodyValues: Boolean) =
@@ -141,14 +200,16 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         fun email(id: String, fields: List<String>): JsonNode = firstEmail(call("Email/get",emailArguments(id,fields,false)))
         fun emailWithBoxes(id: String, fields: List<String>): Pair<JsonNode,() -> List<JsonNode>> {
             val arguments = emailArguments(id,fields,true)
-            if (maxBatchCalls == 1) return firstEmail(call("Email/get",arguments)) to ::boxes
+            if (maxBatchCalls == 1) return firstEmail(call("Email/get",arguments)) to { boxes() }
             val (emails,mailboxes) = batchReadReplies(listOf("Email/get" to arguments,"Mailbox/get" to boxArguments))
             val email = firstEmail(callResult("Email/get",emails))
             return email to { callResult("Mailbox/get",mailboxes).path("list").toList() }
         }
-        fun update(id: String, patch: Map<String,Any?>) {
-            val result = call("Email/set",mapOf("update" to mapOf(id to patch)))
-            if (!result.path("updated").has(id)) throw ApiException(422,"JMAP 服务未接受邮件修改，请刷新后检查权限")
+        fun update(id: String, patch: Map<String,Any?>, state: String? = null) {
+            val arguments = mutableMapOf<String,Any>("update" to mapOf(id to patch))
+            if (!state.isNullOrEmpty()) arguments["ifInState"] = state
+            val result = call("Email/set",arguments)
+            if (!confirmedUpdate(result,id)) throw ApiException(422,"JMAP 服务未接受邮件修改，请刷新后检查权限")
         }
         fun markRead(locators: List<MessageLocator>, report: (SeenBatch) -> Unit) {
             val trash = boxes().filter { it.path("role").asText() == "trash" }.map { it.path("id").asText() }
@@ -157,6 +218,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             for (batch in locators.chunked(batchSize)) {
                 val byId = batch.associateBy { remote(it) }
                 val current = call("Email/get",mapOf("ids" to byId.keys,"properties" to listOf("id","mailboxIds")))
+                checkedEmails(current,byId.keys)
                 val missing = current.path("notFound").mapNotNull { byId[it.asText()] }
                 if (missing.isNotEmpty()) report(SeenBatch(missing=missing))
                 val updates = current.path("list").filter { email ->
@@ -168,13 +230,13 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
                 val state = current.path("state").asText("").takeIf { it.isNotBlank() }
                     ?: throw ApiException(502,"JMAP 服务未返回可核对的邮件状态")
                 val result = call("Email/set",mapOf("ifInState" to state,"update" to updates))
-                val marked = updates.keys.filter { result.path("updated").has(it) }.map(byId::getValue)
+                val marked = updates.keys.filter { confirmedUpdate(result,it) }.map(byId::getValue)
                 report(SeenBatch(marked=marked))
             }
         }
         fun permanentlyDelete(id: String, trash: String) {
             val current = call("Email/get",mapOf("ids" to listOf(id),"properties" to listOf("id","mailboxIds")))
-            val email = firstEmail(current)
+            val email = checkedEmails(current,listOf(id))[id] ?: throw RemoteMessageMissing()
             val mailboxes = email.path("mailboxIds")
             if (!mailboxes.path(trash).asBoolean() || mailboxes.size() != 1)
                 throw ApiException(409,"只能永久删除仅在垃圾箱中的邮件，请刷新列表")
@@ -182,7 +244,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
                 ?: throw ApiException(502,"JMAP 服务未返回可核对的邮件状态")
             // Reject the delete if another client moved or restored this email since the read.
             val result = call("Email/set",mapOf("ifInState" to state,"destroy" to listOf(id)))
-            if (result.path("destroyed").any { it.asText() == id }) return
+            if (id in confirmedDestruction(result,setOf(id))) return
             if (result.path("notDestroyed").has(id))
                 throw ApiException(422,"JMAP 服务未接受永久删除，请检查原邮箱权限")
             throw ApiException(502,"永久删除结果待确认，请刷新并检查原邮箱")
@@ -211,9 +273,33 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
     }
     private fun json(bytes: ByteArray): JsonNode = try { mapper.readTree(bytes) ?: throw IllegalArgumentException() }
         catch (_: Exception) { throw ApiException(502,"JMAP 服务返回了无法识别的数据") }
-    private fun remote(locator: MessageLocator): String = locator.remoteId ?: throw ApiException(400,"邮件协议标识不匹配，请刷新列表")
+    private fun remote(locator: MessageLocator): String =
+        locator.remoteId?.takeIf { locator.folder == "JMAP" && locator.uid == 1L && locator.uidValidity == 1L }
+            ?: throw ApiException(400,"邮件协议标识不匹配，请刷新列表")
+
+    private fun confirmedUpdate(result: JsonNode, id: String) =
+        result.path("updated").isObject && result.path("updated").has(id) && !result.path("notUpdated").has(id)
+
+    private fun confirmedDestruction(result: JsonNode, requested: Set<String>): Set<String> {
+        val deleted = result.path("destroyed")
+        val rejected = result.path("notDestroyed")
+        if (deleted.isMissingNode || deleted.isNull) return emptySet()
+        val ids = deleted.map { it.asText("") }.toSet()
+        if (!deleted.isArray || !deleted.all { it.isTextual } || ids.size != deleted.size() ||
+            (!rejected.isMissingNode && !rejected.isNull && !rejected.isObject) ||
+            ids.any { it !in requested || rejected.has(it) })
+            throw ApiException(502,"永久删除结果不一致，请刷新并检查原邮箱")
+        return ids
+    }
     private fun addresses(node: JsonNode): List<MailAddress> = node.take(50).map { MailAddress(it.path("name").asText(""),it.path("email").asText("")) }
     private fun messageId(node: JsonNode): String? = node.firstOrNull()?.asText("")?.takeIf { it.isNotBlank() }?.let { "<${it.removeSurrounding("<",">")}>" }
+    private fun roles(boxes: List<JsonNode>, paths: Collection<String>): Map<String,String> {
+        if (paths.any { it.length !in 1..512 }) throw ApiException(502,"JMAP 文件夹标识无效")
+        val roles = boxes.associate {
+            it.path("id").asText() to (it.path("role").asText("").takeIf { role -> role.length in 1..24 } ?: "custom")
+        }
+        return paths.associateWith { roles[it] ?: "custom" }
+    }
     private fun summary(session: Session, node: JsonNode, boxes: List<JsonNode>): MessageSummary {
         val account = session.account.view
         val mailboxIds = node.path("mailboxIds")
@@ -228,15 +314,35 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             !sent && !node.path("keywords").path("\$seen").asBoolean(),addresses(node.path("to")),addresses(node.path("cc")),
             messageId(node.path("messageId")),messageId(node.path("inReplyTo")),addresses(node.path("replyTo")),addresses(node.path("bcc")),sent,
             node.path("header:X-MailIsle-Request-ID:asText").asText("").takeIf { it.length in 1..100 },
-            node.path("keywords").path("\$flagged").asBoolean(),trash)
+            node.path("keywords").path("\$flagged").asBoolean(),trash,
+            folderRoles=roles(boxes,mailboxIds.fieldNames().asSequence().toList()))
     }
+    private fun checkedEmails(result: JsonNode, ids: Collection<String>): Map<String,JsonNode> {
+        val list = result.path("list")
+        val absent = result.path("notFound")
+        val found = list.associateBy { it.path("id").asText("") }
+        val missing = absent.map { it.asText("") }
+        if (!list.isArray || (!absent.isMissingNode && !absent.isNull && !absent.isArray) || found.size != list.size() ||
+            found.size + missing.size != ids.size || found.keys + missing != ids.toSet() ||
+            found.values.any { email ->
+                val boxes = email.path("mailboxIds")
+                !boxes.isObject || boxes.isEmpty || boxes.any { !it.isBoolean || !it.asBoolean() }
+            }) throw ApiException(502,"JMAP 邮件响应不完整，请重新同步")
+        return found
+    }
+
     private fun recentIds(session: Session, boxes: List<JsonNode>, limit: Int): List<String> {
         val pageSize = limit.coerceIn(1,100)
         val queries = boxes.map { box ->
             mapOf("filter" to mapOf("inMailbox" to box.path("id").asText("")),
                 "sort" to listOf(mapOf("property" to "receivedAt","isAscending" to false)),"limit" to pageSize)
         }
-        return session.queryEmails(queries).flatMap { it.path("ids").take(pageSize).map { id -> id.asText("") } }.distinct()
+        return session.queryEmails(queries).flatMap { response ->
+            val ids = response.path("ids")
+            if (!ids.isArray || ids.any { !it.isTextual || it.asText().length !in 1..512 })
+                throw ApiException(502,"JMAP 邮件列表不完整")
+            ids.take(pageSize).map { it.asText() }
+        }.distinct()
     }
     private fun readEmails(session: Session, emailIds: Collection<String>, properties: List<String>,
         bodyProperties: List<String>? = null): List<JsonNode> {
@@ -249,7 +355,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             }
         }
         return batches.asSequence().zip(session.getEmails(arguments)).flatMap { (batch,result) ->
-            val found = result.path("list").associateBy { it.path("id").asText() }
+            val found = checkedEmails(result,batch)
             // Email/get can return objects in a different order from Email/query.
             batch.mapNotNull(found::get)
         }.toList()
@@ -274,6 +380,75 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             ?: throw ApiException(404,"邮件文件夹不存在")
         return readHeaders(session,boxes,recentIds(session,listOf(box),limit))
     }
+    internal fun listen(account: StoredAccount, ready: () -> Unit, changed: () -> Unit,
+                        active: () -> Boolean, register: (() -> Unit) -> Unit, heartbeat: () -> Unit = {}) =
+        Session(account).listen(ready,changed,active,register,heartbeat)
+
+    override fun syncPage(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot {
+        val since = cache?.locations?.checkpoint(account,EMAIL_CURSOR)?.jmapState
+        val session = Session(account)
+        val changes = if (since == null) null else try {
+            session.call("Email/changes",mapOf("sinceState" to since,"maxChanges" to 500))
+        } catch (_: ExpiredState) { null }
+        if (changes == null) {
+            // Read the state BEFORE the first query to replay concurrent arrivals on the next pass.
+            val baseline = session.call("Email/get",mapOf("ids" to emptyList<String>(),"properties" to listOf("id")))
+                .path("state").asText("").takeIf { it.isNotBlank() }
+                ?: throw ApiException(502,"JMAP 未返回同步状态")
+            val page = snapshot(account,limit,publish)
+            // Expired states can hide moves and deletions outside the two recent windows.
+            val missing = page.missingLocators.toMutableSet()
+            val recent = page.messages.mapTo(hashSetOf()) { it.id }
+            val boxes = session.boxes(cached=true)
+            var after = ""
+            while (cache != null) {
+                val rows = cache.locations.remotePage(account,after)
+                if (rows.isEmpty()) break
+                val keys = rows.mapNotNull { (_,key) ->
+                    if (key in recent || key in missing) null else
+                        runCatching { ids.decode(key).remoteId }.getOrNull()?.let { it to key }
+                }.toMap()
+                for (batch in keys.keys.chunked(session.headerBatchSize)) {
+                    val response = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders))
+                    val found = checkedEmails(response,batch)
+                    if (found.isNotEmpty()) publish(found.values.map { summary(session,it,boxes) })
+                    (batch - found.keys).mapTo(missing) { keys.getValue(it) }
+                }
+                after = rows.last().first
+                if (rows.size < 250) break
+            }
+            return page.copy(missingLocators=missing,checkpoints=listOf(FolderCheckpoint(EMAIL_CURSOR,jmapState=baseline)))
+        }
+        fun invalid(): Nothing = throw ApiException(502,"JMAP 变更响应不完整，请稍后同步")
+        val state = changes.path("newState").asText("")
+        val more = changes.path("hasMoreChanges")
+        if (changes.path("oldState").asText() != since || state.isBlank() || !more.isBoolean ||
+            (more.asBoolean() && state == since)) invalid()
+        fun identifiers(field: String): Set<String> {
+            val values = changes.path(field)
+            if (!values.isArray || values.size() > 500) invalid()
+            return values.map { if (!it.isTextual || it.asText().length !in 1..512) invalid() else it.asText() }.toSet()
+        }
+        val gone = identifiers("destroyed").toMutableSet()
+        val changed = (identifiers("created") + identifiers("updated")) - gone
+        var boxes = if (changed.isEmpty()) emptyList() else session.boxes(cached=true)
+        for (batch in changed.chunked(session.headerBatchSize)) {
+            val result = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders))
+            val found = checkedEmails(result,batch)
+            gone.addAll(batch - found.keys)
+            val knownBoxes = boxes.mapTo(hashSetOf()) { it.path("id").asText() }
+            if (found.values.any { it.path("mailboxIds").fieldNames().asSequence().any { path -> path !in knownBoxes } })
+                boxes = session.boxes()
+            val headers = found.values.map { summary(session,it,boxes) }
+            // Do not add private drafts or unrelated historical folders to the contact index.
+            val known = cache?.locations?.find(account.ownerId,account.view.id,headers.map { it.id }).orEmpty()
+            publish(headers.filter { it.id in known || it.folderRoles.values.any { role -> role == "inbox" || role == "sent" } })
+        }
+        val missing = gone.map { ids.encode(MessageLocator(account.view.id,"JMAP",1,1,it)) }.toSet()
+        return MailboxSnapshot(emptyList(),missingLocators=missing,
+            checkpoints=listOf(FolderCheckpoint(EMAIL_CURSOR,jmapState=state)),more=more.asBoolean())
+    }
+
     override fun snapshot(account: StoredAccount, limit: Int): MailboxSnapshot {
         val session = Session(account); val boxes = session.boxes()
         val recentBoxes = listOf(session.role(boxes,"inbox"),session.role(boxes,"sent"))
@@ -282,6 +457,8 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
     override fun snapshot(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot {
         val session = Session(account)
         val boxes = session.boxes()
+        // Capture the previous window before publishing a full page of new arrivals.
+        val previous = listOf("inbox","sent").flatMap { cache?.locations?.recent(account,it,limit).orEmpty() }
         val messages = linkedMapOf<String,MessageSummary>()
         for (role in listOf("inbox","sent")) {
             val box = session.role(boxes,role)
@@ -289,7 +466,22 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             publish(headers)
             headers.forEach { messages[it.id] = it }
         }
-        return MailboxSnapshot(messages.values.toList())
+        // Absence from a sorted page is not deletion. Ask for the missing IDs and rely
+        // only on explicit notFound, or update their complete new set of mailboxes.
+        val missing = mutableSetOf<String>()
+        val candidates = previous.distinct().filterNot { it in messages }.mapNotNull { key ->
+                runCatching { ids.decode(key).remoteId }.getOrNull()?.let { it to key }
+            }.toMap()
+        var state: String? = session.emailState
+        for (batch in candidates.keys.chunked(session.headerBatchSize)) {
+            val result = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders))
+            val refreshed = checkedEmails(result,batch).values.map { summary(session,it,boxes) }
+            if (refreshed.isNotEmpty()) publish(refreshed)
+            for (id in result.path("notFound")) if (id.asText() in batch) candidates[id.asText()]?.let(missing::add)
+            state = result.path("state").asText(null) ?: state
+        }
+        return MailboxSnapshot(messages.values.toList(),missingLocators=missing,
+            checkpoints=listOfNotNull(state?.let { FolderCheckpoint("JMAP:Email",jmapState=it) }))
     }
     override fun history(account: StoredAccount, query: HistoryQuery): HistoryBatch {
         val session = Session(account)
@@ -417,38 +609,108 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         Session(account).update(remote(locator),mapOf("keywords/\$flagged" to if (starred) true else null))
     }
     override fun trash(account: StoredAccount, locator: MessageLocator) {
-        val session = Session(account); val id = remote(locator)
-        val email = session.email(id,listOf("mailboxIds")); val trash = session.role(session.boxes(),"trash").path("id").asText("")
-        if (email.path("mailboxIds").path(trash).asBoolean()) throw ApiException(409,"邮件已在垃圾箱中，请从邮件视图打开垃圾箱执行永久删除")
-        session.update(id,mapOf("mailboxIds" to mapOf(trash to true)))
+        relocate(account,locator,BatchMailAction.TRASH,null)
     }
     override fun archive(account: StoredAccount, locator: MessageLocator) {
-        val session = Session(account); val id = remote(locator)
-        val email = session.email(id,listOf("mailboxIds"))
-        val boxes = session.boxes()
-        val archive = boxes.firstOrNull { it.path("role").asText("") == "archive" }?.path("id")?.asText("")
-            ?: throw ApiException(422,"JMAP 服务未配置归档文件夹，请使用“移动到文件夹”手动选择")
-        if (email.path("mailboxIds").path(archive).asBoolean()) throw ApiException(409,"邮件已在归档文件夹中")
-        session.update(id,mapOf("mailboxIds" to mapOf(archive to true)))
+        relocate(account,locator,BatchMailAction.ARCHIVE,null)
     }
     override fun markSpam(account: StoredAccount, locator: MessageLocator) {
-        val session = Session(account); val id = remote(locator)
-        val email = session.email(id,listOf("mailboxIds"))
-        val boxes = session.boxes()
-        val junk = boxes.firstOrNull { it.path("role").asText("") == "junk" }?.path("id")?.asText("")
-            ?: throw ApiException(422,"JMAP 服务未配置垃圾邮件文件夹")
-        if (email.path("mailboxIds").path(junk).asBoolean()) throw ApiException(409,"邮件已在垃圾邮件文件夹中")
-        session.update(id,mapOf("mailboxIds" to mapOf(junk to true)))
+        relocate(account,locator,BatchMailAction.SPAM,null)
     }
     override fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) {
-        val session = Session(account); val id = remote(locator)
-        val email = session.email(id,listOf("mailboxIds"))
+        relocate(account,locator,BatchMailAction.MOVE,targetFolder)
+    }
+    override fun relocate(account: StoredAccount, locator: MessageLocator, action: BatchMailAction, target: String?): MailMove {
+        val session = Session(account)
+        val id = remote(locator)
+        val current = session.call("Email/get",mapOf("ids" to listOf(id),"properties" to listOf("id","mailboxIds")))
+        val email = checkedEmails(current,listOf(id))[id] ?: throw RemoteMessageMissing()
+        val state = current.path("state").asText("").takeIf { it.isNotBlank() }
+            ?: throw ApiException(502,"服务未提供可校验的邮件状态")
         val boxes = session.boxes()
-        val target = boxes.firstOrNull { it.path("id").asText("") == targetFolder || it.path("name").asText("") == targetFolder }
-            ?.path("id")?.asText("")
-            ?: throw ApiException(404,"目标文件夹不存在，请刷新文件夹列表")
-        if (email.path("mailboxIds").path(target).asBoolean()) throw ApiException(409,"邮件已在该文件夹中")
-        session.update(id,mapOf("mailboxIds" to mapOf(target to true)))
+        val move = planMove(session,boxes,locator,email,action,target)
+        session.update(id,mapOf("mailboxIds" to move.roles.keys.associateWith { true }),state)
+        return move
+    }
+
+    private fun planMove(session: Session, boxes: List<JsonNode>, locator: MessageLocator, email: JsonNode,
+                         action: BatchMailAction, target: String?): MailMove {
+        val destination = when (action) {
+            BatchMailAction.TRASH -> session.role(boxes,"trash")
+            BatchMailAction.ARCHIVE -> session.role(boxes,"archive")
+            BatchMailAction.SPAM -> session.role(boxes,"junk")
+            BatchMailAction.MOVE -> boxes.singleOrNull { it.path("id").asText() == target }
+                ?: boxes.singleOrNull { it.path("name").asText() == target } ?: throw ApiException(404,"目标文件夹不存在")
+            else -> error("Not a move")
+        }.path("id").asText()
+        val previous = email.path("mailboxIds").fieldNames().asSequence().toSet()
+        val next = when (action) {
+            BatchMailAction.ARCHIVE -> {
+                val inbox = session.role(boxes,"inbox").path("id").asText()
+                if (destination in previous && inbox !in previous) throw ApiException(409,"邮件已在归档文件夹中")
+                previous - inbox + destination
+            }
+            else -> {
+                if (destination in previous) throw ApiException(409,"邮件已在目标文件夹中")
+                setOf(destination)
+            }
+        }
+        if (previous.isEmpty()) throw ApiException(409,"邮件位置已失效")
+        return MailMove(locator,destination,roles(boxes,next),roles(boxes,previous))
+    }
+
+    override fun restore(account: StoredAccount, locator: MessageLocator, expected: Map<String,String>,
+                         previous: Map<String,String>): MailMove {
+        val session = Session(account)
+        val id = remote(locator)
+        val boxes = session.boxes()
+        val result = session.call("Email/get",mapOf("ids" to listOf(id),"properties" to listOf("id","mailboxIds")))
+        val current = checkedEmails(result,listOf(id))[id]
+        val state = result.path("state").asText("")
+        if (state.isBlank() || current?.path("mailboxIds")?.fieldNames()?.asSequence()?.toSet() != expected.keys ||
+            previous.isEmpty() || !boxes.map { it.path("id").asText() }.containsAll(previous.keys))
+            throw ApiException(409,"邮件位置已变化，无法撤销")
+        session.update(id,mapOf("mailboxIds" to previous.keys.associateWith { true }),state)
+        return MailMove(locator,previous.keys.first(),roles(boxes,previous.keys))
+    }
+
+    override fun batch(account: StoredAccount, locators: List<MessageLocator>, action: BatchMailAction,
+                       target: String?): Map<MessageLocator,MailOutcome> {
+        val session = Session(account)
+        val toggle = action == BatchMailAction.MARK_READ || action == BatchMailAction.MARK_UNREAD
+        val boxes = if (toggle) emptyList() else session.boxes()
+        val results = mutableMapOf<MessageLocator,MailOutcome>()
+        for (batch in locators.chunked(session.writeLimit)) {
+            val byId = batch.filter { it.remoteId != null && it.accountId == account.view.id }.associateBy(::remote)
+            if (byId.isEmpty()) continue
+            try {
+                val current = session.call("Email/get",mapOf("ids" to byId.keys,"properties" to listOf("id","mailboxIds")))
+                val state = current.path("state").asText("").takeIf { it.isNotBlank() }
+                    ?: throw ApiException(502,"服务未提供可校验的邮件状态")
+                val updates = mutableMapOf<String,Any>()
+                val moves = mutableMapOf<String,MailMove>()
+                for (email in checkedEmails(current,byId.keys).values) {
+                    val id = email.path("id").asText()
+                    val locator = byId[id] ?: continue
+                    try {
+                        if (toggle) updates[id] = mapOf("keywords/\$seen" to true.takeIf { action == BatchMailAction.MARK_READ })
+                        else {
+                            val move = planMove(session,boxes,locator,email,action,target)
+                            moves[id] = move
+                            updates[id] = mapOf("mailboxIds" to move.roles.keys.associateWith { true })
+                        }
+                    } catch (error: ApiException) { results[locator] = MailOutcome(error=error.message) }
+                }
+                if (updates.isEmpty()) continue
+                val result = session.call("Email/set",mapOf("ifInState" to state,"update" to updates))
+                for (id in updates.keys) results[byId.getValue(id)] =
+                    if (confirmedUpdate(result,id)) MailOutcome(moves[id])
+                    else MailOutcome(error="服务商未确认操作，请刷新后核对")
+            } catch (error: ApiException) {
+                for (locator in batch) results.putIfAbsent(locator,MailOutcome(error=error.message))
+            }
+        }
+        return results
     }
     override fun createFolder(account: StoredAccount, name: String): FolderView {
         val clean = name.trim()
@@ -458,6 +720,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             .path("created").path("f1")
         val id = created.path("id").asText("")
         if (id.isBlank()) throw ApiException(422, "JMAP 服务未能创建文件夹")
+        boxCache.remove(account.view.id)
         return FolderView(id, clean, false, null)
     }
     override fun deleteFolder(account: StoredAccount, path: String) {
@@ -469,11 +732,80 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             throw ApiException(409, "系统文件夹不允许删除")
         }
         val id = box.path("id").asText("")
+        boxCache.remove(account.view.id)
         val res = session.call("Mailbox/set", mapOf("destroy" to listOf(id)))
         if (!res.path("destroyed").any { it.asText("") == id }) {
             throw ApiException(422, "JMAP 服务拒绝删除该文件夹")
         }
     }
+    override fun trashSnapshot(account: StoredAccount): TrashSnapshot {
+        val session = Session(account)
+        val trash = session.role(session.boxes(),"trash").path("id").asText()
+        val all = linkedSetOf<String>()
+        var queryState: String? = null
+        while (true) {
+            val result = session.call("Email/query",mapOf("filter" to mapOf("inMailbox" to trash),
+                "position" to all.size,"limit" to 100,"calculateTotal" to true))
+            val state = result.path("queryState").asText("").takeIf { it.isNotBlank() }
+                ?: throw ApiException(502,"无法核验垃圾箱分页状态")
+            if (result.path("position").asInt(-1) != all.size) throw ApiException(409,"垃圾箱分页已变化")
+            if (queryState != null && state != queryState) throw ApiException(409,"垃圾箱已变化，请重新确认")
+            queryState = state
+            val page = result.path("ids")
+            if (!page.isArray) throw ApiException(502,"垃圾箱列表不完整")
+            if (page.isEmpty) {
+                if (result.has("total") && result.path("total").asLong() != all.size.toLong())
+                    throw ApiException(409,"垃圾箱分页不完整")
+                break
+            }
+            for (id in page) if (!id.isTextual || id.asText().length !in 1..512 || !all.add(id.asText()))
+                throw ApiException(409,"垃圾箱分页已变化，请重新确认")
+            if (result.path("total").asLong(-1L) == all.size.toLong()) break
+        }
+        val eligible = mutableListOf<MessageLocator>()
+        for (batch in all.chunked(session.headerBatchSize)) {
+            val current = session.call("Email/get",mapOf("ids" to batch,"properties" to listOf("id","mailboxIds")))
+            val found = checkedEmails(current,batch)
+            if (found.keys != batch.toSet()) throw ApiException(409,"垃圾箱已变化，请重新确认")
+            for ((id,email) in found) {
+                val boxes = email.path("mailboxIds")
+                if (boxes.size() == 1 && boxes.path(trash).asBoolean())
+                    eligible.add(MessageLocator(account.view.id,"JMAP",1,1,id))
+            }
+        }
+        return TrashSnapshot(eligible,all.size-eligible.size)
+    }
+
+    override fun deleteTrash(account: StoredAccount, selected: List<MessageLocator>, verifyOnly: Boolean): Set<MessageLocator> {
+        val session = Session(account)
+        val trash = session.role(session.boxes(),"trash").path("id").asText()
+        val done = mutableSetOf<MessageLocator>()
+        for (batch in selected.chunked(session.writeLimit)) {
+            try {
+                val requested = batch.associateBy { remote(it) }
+                if (batch.any { it != MessageLocator(account.view.id,"JMAP",1,1,it.remoteId) })
+                    throw ApiException(409,"邮件位置无效")
+                val result = session.call("Email/get",mapOf("ids" to requested.keys,"properties" to listOf("id","mailboxIds")))
+                val found = checkedEmails(result,requested.keys)
+                val state = result.path("state").takeIf { it.isTextual }?.asText().orEmpty()
+                if (state.isBlank() || found.keys != requested.keys || found.values.any {
+                        val boxes = it.path("mailboxIds")
+                        boxes.size() != 1 || !boxes.path(trash).asBoolean()
+                    }) throw ApiException(409,"只能永久删除仅在垃圾箱中的邮件")
+                if (!verifyOnly) {
+                    val response = session.call("Email/set",mapOf("destroy" to requested.keys,"ifInState" to state))
+                    val confirmed = confirmedDestruction(response,requested.keys)
+                    confirmed.mapTo(done,requested::getValue)
+                    if (confirmed.size != requested.size) break
+                }
+            } catch (e: ApiException) {
+                if (done.isEmpty()) throw e
+                break
+            }
+        }
+        return done
+    }
+
     override fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) {
         val session = Session(account)
         val trash = session.role(session.boxes(),"trash").path("id").asText("")

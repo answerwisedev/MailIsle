@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mailisle/api_client.dart';
 import 'package:mailisle/main.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/app_state.dart';
@@ -205,6 +206,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('long poll applies contact updates and removals without refetching the list', () async {
+    final state = testState(
+      withAccount: true,
+      onChanges: (request) async {
+        expect(request.url.queryParameters['delta'], 'true');
+        return jsonResponse({
+          'revision': 2, 'live': true,
+          'updated': [{...conversationJson, 'id': 'fresh', 'archived': true}],
+          'removed': [conversationJson['id']],
+        });
+      },
+    );
+    addTearDown(state.dispose);
+    await state.start();
+    await state.authenticate('tester', 'test-password-long');
+    await state.loadConversations();
+    final event = await state.waitForChanges(1);
+    expect(state.applyConversationChanges(event!.delta), isTrue);
+    expect(state.conversations.single.id, 'fresh');
+    expect(state.conversations.single.archived, isTrue);
+    expect(state.applyConversationChanges(null), isFalse);
+  });
+
+  test('a failed list read cannot acknowledge a change until replay', () async {
+    var disconnected = false;
+    final state = testState(
+      withAccount: true,
+      onConversationList: () async => disconnected
+          ? jsonResponse(null, 503)
+          : jsonResponse([conversationJson]),
+      onInboxList: (_) async => disconnected
+          ? jsonResponse(null, 503)
+          : jsonResponse({'messages': [messageJson], 'failures': []}),
+    );
+    addTearDown(state.dispose);
+    await state.start();
+    await state.authenticate('tester', 'test-password-long');
+    await state.refreshChangedConversations(null);
+    await state.refreshChangedInbox();
+    disconnected = true;
+    await expectLater(
+      state.refreshChangedConversations(null),
+      throwsA(isA<ApiFailure>()),
+    );
+    await expectLater(state.refreshChangedInbox(), throwsA(isA<ApiFailure>()));
+    expect(state.messages.single.id, messageJson['id']);
+    disconnected = false;
+    await state.refreshChangedConversations(null);
+    await state.refreshChangedInbox();
+    expect(state.offline, isFalse);
+  });
+
+  test('undo uses the issued token and does not repeat the original action', () async {
+    final paths = <String>[];
+    final state = testState(withAccount: true, onMailAction: (request) async {
+      if (request.url.path.endsWith('/trash')) {
+        paths.add(request.url.path);
+        return jsonResponse({'ok': true, 'undoToken': 'move-1'});
+      }
+      if (request.url.path.contains('/undo/')) {
+        paths.add(request.url.path);
+        return jsonResponse({'succeeded': ['id'], 'failed': []});
+      }
+      return jsonResponse(true);
+    });
+    addTearDown(state.dispose);
+    await state.start();
+    await state.authenticate('tester', 'test-password-long');
+    await state.loadInbox();
+    final token = await state.trashMessage(state.messages.first);
+    await state.undoMove(token!);
+    await Future<void>.delayed(Duration.zero);
+    expect(paths, ['/api/v1/messages/opaque-id/trash', '/api/v1/messages/undo/move-1']);
+  });
+
   testWidgets('swipe archive snackbar auto-dismisses instead of persisting', (
     tester,
   ) async {
@@ -213,7 +289,13 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final state = testState(withAccount: true);
+    final state = testState(withAccount: true, onMailAction: (request) async {
+      if (request.url.path.endsWith('/archive')) {
+        expect(request.url.queryParameters['receipt'], 'true');
+        return jsonResponse({'ok': true, 'undoToken': 'archive-1'});
+      }
+      return jsonResponse(true);
+    });
     addTearDown(state.dispose);
     await state.start();
     await state.authenticate('tester', 'test-password-long');
@@ -236,8 +318,8 @@ void main() {
     expect(find.text('撤销'), findsOneWidget);
     final snack = tester.widget<SnackBar>(find.byType(SnackBar));
     expect(snack.persist, isFalse);
-
-    await tester.pump(const Duration(seconds: 4));
+    expect(snack.duration, const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 6));
     await tester.pumpAndSettle();
     expect(find.text('已归档'), findsNothing);
     expect(tester.takeException(), isNull);

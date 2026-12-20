@@ -167,6 +167,7 @@ export interface MessageSummary {
   clientRequestId?: string | null
   starred?: boolean
   inTrash?: boolean
+  folderRoles?: Record<string, string>
   attachmentNames?: string[] | null
   snippet?: string | null
 }
@@ -239,16 +240,32 @@ export interface MailLabelInput {
   color: string
 }
 
+export interface StoragePolicy {
+  retentionDays: number
+  maxMiB: number
+}
+
+export interface StorageView {
+  messages: number
+  indexed: number
+  bodyBytes: number
+  reclaimableBytes: number
+  policy: StoragePolicy
+  removed: number
+}
+
 export interface MailRuleView {
   id: string
   name: string
   enabled: boolean
   matchFrom: string
   matchSubject: string
+  matchBody: string
   matchHasAttachment: boolean
   actionMarkRead: boolean
   actionArchive: boolean
   actionSpam: boolean
+  actionTrash: boolean
   actionMoveFolder?: string | null
   actionLabelId?: string | null
   createdAt: number
@@ -259,10 +276,12 @@ export interface MailRuleInput {
   enabled?: boolean
   matchFrom?: string
   matchSubject?: string
+  matchBody?: string
   matchHasAttachment?: boolean
   actionMarkRead?: boolean
   actionArchive?: boolean
   actionSpam?: boolean
+  actionTrash?: boolean
   actionMoveFolder?: string | null
   actionLabelId?: string | null
 }
@@ -351,6 +370,7 @@ export interface ConversationView {
   lastSubject: string
   lastAt: number
   unreadCount: number
+  unreadByAccount?: Record<string, number>
   messageCount: number
   blindCopy: boolean
   lastOutgoing: boolean
@@ -359,6 +379,7 @@ export interface ConversationView {
   category?: 'PEOPLE' | 'NOTIFICATIONS' | string
   snoozedUntil?: number | null
   muted?: boolean
+  archived?: boolean
 }
 
 export interface ContactSuggestion {
@@ -369,7 +390,7 @@ export interface ContactSuggestion {
   category: 'PEOPLE' | 'NOTIFICATIONS' | string
 }
 
-export type BatchMailAction = 'MARK_READ' | 'MARK_UNREAD' | 'ARCHIVE' | 'SPAM' | 'TRASH' | 'MOVE'
+export type BatchMailAction = 'MARK_READ' | 'MARK_UNREAD' | 'ARCHIVE' | 'SPAM' | 'TRASH' | 'MOVE' | 'PERMANENT_DELETE'
 
 export interface BatchMailInput {
   ids: string[]
@@ -382,7 +403,15 @@ export interface BatchMailFailure {
   message: string
 }
 
+export interface MoveReceipt {
+  ok: boolean
+  summary?: MessageSummary | null
+  undoToken?: string | null
+}
+
 export interface BatchMailResult {
+  undoToken?: string | null
+  undoCount?: number
   succeeded: string[]
   failed: BatchMailFailure[]
 }
@@ -406,6 +435,9 @@ export interface ConversationSync {
 }
 
 export interface ChangesResponse {
+  updated?: ConversationView[]
+  removed?: string[]
+  reset?: boolean
   revision: number
   live: boolean
   fastPolling?: boolean

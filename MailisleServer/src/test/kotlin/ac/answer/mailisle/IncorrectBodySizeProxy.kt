@@ -12,6 +12,7 @@ class IncorrectBodySizeProxy(private val upstreamPort: Int, private val rejectUi
     private val rejectBoundedSearch: Boolean = false, private val hideUidPlus: Boolean = false,
     /** When set, advertises CONDSTORE and answers STATUS HIGHESTMODSEQ with this value. */
     private val modSeq: java.util.concurrent.atomic.AtomicLong? = null,
+    private val qresync: Boolean = false,
     private val dropLoginCount: Int = 0, private val dropCloseCount: Int = 0,
     private val dropBodyCount: Int = 0) : AutoCloseable {
     private val listener=ServerSocket(0,10,java.net.InetAddress.getByName("127.0.0.1"))
@@ -25,6 +26,8 @@ class IncorrectBodySizeProxy(private val upstreamPort: Int, private val rejectUi
     val boundedSearches=AtomicInteger()
     val connections=AtomicInteger()
     val statusCommands=AtomicInteger()
+    val deltaCommands=AtomicInteger()
+    var vanished: Long? = null
     val droppedLogins=AtomicInteger()
     val droppedCloses=AtomicInteger()
     val droppedBodies=AtomicInteger()
@@ -89,7 +92,21 @@ class IncorrectBodySizeProxy(private val upstreamPort: Int, private val rejectUi
                     if (statusCommand.containsMatchIn(line)) statusCommands.incrementAndGet()
                     val bounded = boundedSearch.containsMatchIn(line)
                     if (bounded) boundedSearches.incrementAndGet()
-                    val command = if (rejectBoundedSearch && bounded ||
+                    if (modSeq != null && line.contains(" ENABLE ",true)) {
+                        val capability = line.substringAfterLast(' ')
+                        client.getOutputStream().apply {
+                            write("* ENABLED $capability\r\n${line.substringBefore(' ')} OK enabled\r\n".toByteArray())
+                            flush()
+                        }
+                        continue
+                    }
+                    val command = if (modSeq != null && line.contains(" EXAMINE ",true) && line.contains(" (")) {
+                        if (line.contains("QRESYNC")) deltaCommands.incrementAndGet()
+                        line.substringBefore(" (")
+                    } else if (modSeq != null && line.contains("CHANGEDSINCE",true)) {
+                        deltaCommands.incrementAndGet()
+                        line.substringBefore(" (CHANGEDSINCE")
+                    } else if (rejectBoundedSearch && bounded ||
                         rejectUidFlags && line.contains(" UID FETCH ", true) && line.endsWith("(UID FLAGS)", true)) {
                         line.substringBefore(' ') + " UNSUPPORTED"
                     } else if (modSeq != null && statusCommand.containsMatchIn(line)) {
@@ -107,11 +124,15 @@ class IncorrectBodySizeProxy(private val upstreamPort: Int, private val rejectUi
                 var capabilities = if (hideUidPlus && line.contains("CAPABILITY",true))
                     line.replace(Regex(" UIDPLUS\\b",RegexOption.IGNORE_CASE),"") else line
                 if (modSeq != null && capabilities.contains("CAPABILITY IMAP4rev1",true))
-                    capabilities = capabilities.replace("IMAP4rev1","IMAP4rev1 CONDSTORE")
+                    capabilities = capabilities.replace("IMAP4rev1",if (qresync) "IMAP4rev1 CONDSTORE ENABLE QRESYNC" else "IMAP4rev1 CONDSTORE ENABLE")
                 if (dropCloseCount > droppedCloses.get() && capabilities.contains("CAPABILITY IMAP4rev1",true))
                     capabilities = capabilities.replace("IMAP4rev1","IMAP4rev1 UNSELECT")
                 if (modSeq != null && capabilities.startsWith("* STATUS ",true) && capabilities.endsWith(")"))
                     capabilities = capabilities.dropLast(1) + " HIGHESTMODSEQ ${modSeq.get()})"
+                if (modSeq != null && line.startsWith("* OK [UIDVALIDITY ",true)) {
+                    output.write("* OK [HIGHESTMODSEQ ${modSeq.get()}] state\r\n".toByteArray())
+                    if (qresync && vanished != null) output.write("* VANISHED (EARLIER) $vanished\r\n".toByteArray())
+                }
                 val altered=pattern.replace(capabilities) {match -> replacements.incrementAndGet();match.groupValues[1]+"0"}
                 output.write((altered+"\r\n").toByteArray(StandardCharsets.ISO_8859_1));output.flush()
             }

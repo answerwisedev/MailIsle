@@ -523,6 +523,40 @@ class ApiIntegrationTest {
     }
 
 
+    @Test fun `storage and empty trash require authentication and explicit confirmation`() {
+        val path = "/api/v1/storage/cache"
+        val auth = "Bearer $token"
+        val trash = "/api/v1/accounts/${add()}/trash"
+        mvc.perform(get(path)).andExpect(status().isUnauthorized)
+        mvc.perform(get("$trash/preview")).andExpect(status().isUnauthorized)
+        mvc.perform(post("$trash/empty").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON)
+            .content("{}")).andExpect(status().isBadRequest)
+        mvc.perform(get(path).header("Authorization",auth)).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.policy.maxMiB").value(0))
+        fun save(days: Int, size: Int) = mvc.perform(put(path).header("Authorization",auth)
+            .contentType(MediaType.APPLICATION_JSON).content("""{"retentionDays":$days,"maxMiB":$size}"""))
+        save(-1,1).andExpect(status().isBadRequest)
+        save(30,1048577).andExpect(status().isBadRequest)
+        save(30,64).andExpect(status().isOk).andExpect(jsonPath("$.data.policy.maxMiB").value(64))
+        mvc.perform(post("$path/clear").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"confirm":false}""")).andExpect(status().isBadRequest)
+        mvc.perform(post("$path/clear").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"confirm":true}""")).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.policy.retentionDays").value(30))
+    }
+
+    @Test fun `legacy Flutter rules map to server fields and unsafe combinations are rejected`() {
+        val path = "/api/v1/rules"
+        fun create(json: String) = mvc.perform(post(path).header("Authorization","Bearer $token")
+            .contentType(MediaType.APPLICATION_JSON).content(json))
+        create("""{"name":"legacy","matchBody":"发票","actionType":"TRASH"}""")
+            .andExpect(status().isCreated).andExpect(jsonPath("$.data.matchBody").value("发票"))
+            .andExpect(jsonPath("$.data.actionTrash").value(true))
+        create("""{"name":"conflict","matchSubject":"项目","actionTrash":true,"actionArchive":true}""")
+            .andExpect(status().isBadRequest)
+        create("""{"name":"blank","actionType":"TRASH"}""").andExpect(status().isBadRequest)
+    }
+
     private fun cachedIncoming(): Pair<String,CachedMail> {
         val accountId=add()
         val ownerId=jdbc.queryForObject("SELECT id FROM app_owner",String::class.java)!!
@@ -530,6 +564,46 @@ class ApiIntegrationTest {
         val entry=cache.upsert(account,fake.messages(account,"INBOX",1).single())
         return ownerId to entry
     }
+    @Test fun `conversation archive is scoped reversible and only fresh incoming mail reopens it`() {
+        val (owner,entry) = cachedIncoming()
+        val account = accountRepository.get(owner,entry.summary.accountId)
+        val contact = ConversationKeys.contact(entry.summary.from.email)
+        val path = "/api/v1/conversations/$contact/archive"
+        fun toggle(value: Boolean) {
+            mvc.perform(patch(path).header("Authorization","Bearer $token").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(mapOf("archived" to value)))).andExpect(status().isOk)
+            assertThat(conversations.list(owner).single().archived).isEqualTo(value)
+        }
+        mvc.perform(patch(path).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isUnauthorized)
+        conversations.setMuted(owner,contact,true)
+        toggle(true)
+        assertThat(cache.get(owner,entry.id).summary).isEqualTo(entry.summary)
+        toggle(false)
+        toggle(true)
+        cache.upsert(account,entry.summary.copy(id="old",messageId="<old@example.test>"))
+        assertThat(conversations.list(owner).single().archived).isTrue()
+        cache.upsert(account,entry.summary.copy(id="fresh",messageId="<new@example.test>",receivedAt=System.currentTimeMillis()+10))
+        val reopened = conversations.list(owner).single()
+        assertThat(reopened.archived).isFalse()
+        assertThat(reopened.muted).isTrue()
+    }
+
+    @Test fun `contact deltas include removals and fall back on expired or unrelated revisions`() {
+        val (owner,entry) = cachedIncoming()
+        val contact = ConversationKeys.contact(entry.summary.from.email)
+        fun changes(since: Long) = mvc.perform(get("/api/v1/conversations/changes")
+            .param("after",since.toString()).param("delta","true").header("Authorization","Bearer $token"))
+            .andExpect(status().isOk)
+        val previous = changeFeed.current(owner)
+        cache.flags(owner,entry.id,starred=true)
+        changes(previous).andExpect(jsonPath("$.data.updated[0].id").value(contact))
+        val start = changeFeed.current(owner)
+        cache.flags(owner,entry.id,inTrash=true)
+        changes(start).andExpect(jsonPath("$.data.removed[0]").value(contact))
+        changes(1).andExpect(jsonPath("$.data.reset").value(true))
+        assertThat(changeFeed.contacts("other",start,changeFeed.current(owner))).isNull()
+    }
+
     private fun actionPath(entry: CachedMail, action: String) = "/api/v1/conversations/${ConversationKeys.contact(entry.summary.from.email)}/messages/${entry.id}/$action"
 
     @Test fun `conversation lists can be revalidated only after authentication`() {
@@ -939,7 +1013,7 @@ class ApiIntegrationTest {
         assertThat(reads).hasSize(2)
         val writes = calls.filter { it.method.name == "update" && it.method.isVarArgs }.map { it.arguments[0] }
         assertThat(writes)
-            .containsExactly("UPDATE mail_cache SET detail_json=? WHERE owner_id=? AND id=?")
+            .containsExactly("UPDATE mail_cache SET search_ready=FALSE,body_cached_at=?,detail_json=? WHERE owner_id=? AND id=?")
     }
 
     @Test fun `mail actions are authenticated contact scoped and update persistent cache after remote success`() {
@@ -1787,6 +1861,8 @@ class ApiIntegrationTest {
         assertThat(chats[0]["participants"].size()).isEqualTo(1)
         assertThat(chats[0]["accountIds"].size()).isEqualTo(2)
         assertThat(chats[0]["messageCount"].asInt()).isEqualTo(3)
+        assertThat(chats[0]["unreadByAccount"][id].asInt()).isEqualTo(1)
+        assertThat(chats[0]["unreadByAccount"][other.view.id].asInt()).isEqualTo(1)
         assertThat(chats[0]["id"].asText()).isEqualTo(ConversationKeys.contact(base.from.email))
     }
     @Test fun `conversation reads reuse only unchanged summaries from the previous list`() {

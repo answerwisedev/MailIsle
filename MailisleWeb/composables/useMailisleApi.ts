@@ -4,6 +4,8 @@ import type {
   AiReplyDraftResult,
   AiSummaryResult,
   ApiResponse,
+  AttachmentHubPage,
+  SubscriptionHubPage,
   AuthView,
   BatchMailInput,
   BatchMailResult,
@@ -25,12 +27,15 @@ import type {
   MailLabelInput,
   MailLabelView,
   MailRuleInput,
+  StoragePolicy,
+  StorageView,
   MailRuleView,
   MailTemplateInput,
   MailTemplateView,
   MarkReadResult,
   MessageDetail,
   MessageSummary,
+  MoveReceipt,
   MessageTriageState,
   OAuthFlowView,
   OAuthProviderView,
@@ -257,7 +262,7 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       return request<ContactSuggestion[]>(`/api/v1/contacts?${sp.toString()}`)
     },
     pollChanges: (after?: number, signal?: AbortSignal) => {
-      const qs = after !== undefined ? `?after=${encodeURIComponent(String(after))}` : ''
+      const qs = after !== undefined ? `?after=${encodeURIComponent(String(after))}&delta=true` : ''
       return request<ChangesResponse>(`/api/v1/conversations/changes${qs}`, {
         signal,
         timeoutMs: 35_000
@@ -312,29 +317,34 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         { method: 'PATCH', body: { starred } }
       ),
     trashConversationMessage: (conversationId: string, messageId: string) =>
-      request<boolean>(
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/trash`,
+      request<MoveReceipt | true>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/trash?receipt=true`,
         { method: 'POST', timeoutMs: 30_000 }
       ),
     archiveConversationMessage: (conversationId: string, messageId: string) =>
-      request<boolean>(
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/archive`,
+      request<MessageSummary | MoveReceipt | true>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/archive?includeSummary=true&receipt=true`,
         { method: 'POST', timeoutMs: 30_000 }
       ),
     spamConversationMessage: (conversationId: string, messageId: string) =>
-      request<boolean>(
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/spam`,
+      request<MoveReceipt | true>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/spam?receipt=true`,
         { method: 'POST', timeoutMs: 30_000 }
       ),
     moveConversationMessage: (conversationId: string, messageId: string, folder: string) =>
-      request<boolean>(
-        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/move`,
+      request<MoveReceipt | true>(
+        `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/move?receipt=true`,
         { method: 'POST', body: { folder }, timeoutMs: 30_000 }
       ),
     snoozeConversation: (conversationId: string, until: number | null) =>
       request<boolean>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/snooze`, {
         method: 'PATCH',
         body: { until }
+      }),
+    archiveConversation: (conversationId: string, archived: boolean) =>
+      request<boolean>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/archive`, {
+        method: 'PATCH',
+        body: { archived }
       }),
     muteConversation: (conversationId: string, muted: boolean) =>
       request<boolean>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/mute`, {
@@ -421,6 +431,18 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     getLabelAssignments: () => request<Record<string, string[]>>('/api/v1/labels/assignments'),
     getMessagesForLabel: (id: string) => request<MessageSummary[]>(`/api/v1/labels/${encodeURIComponent(id)}/messages`),
 
+    cacheUsage: () => request<StorageView>('/api/v1/storage/cache'),
+    saveCachePolicy: (body: StoragePolicy) => request<StorageView>('/api/v1/storage/cache', { method: 'PUT', body }),
+    clearServerBodies: () => request<StorageView>('/api/v1/storage/cache/clear', {
+      method: 'POST', body: { confirm: true }, timeoutMs: 120_000
+    }),
+    trashPreview: (accountId: string) =>
+      request<{ count: number, protectedCount: number, confirmation: string }>(
+        `/api/v1/accounts/${encodeURIComponent(accountId)}/trash/preview`, { timeoutMs: 120_000 }),
+    emptyTrash: (accountId: string, confirmation: string) =>
+      request<{ deleted: number, failed: number, protectedCount: number }>(
+        `/api/v1/accounts/${encodeURIComponent(accountId)}/trash/empty`,
+        { method: 'POST', body: { confirmation }, timeoutMs: 180_000 }),
     listRules: () => request<MailRuleView[]>('/api/v1/rules'),
     createRule: (input: MailRuleInput) => request<MailRuleView>('/api/v1/rules', { method: 'POST', body: input }),
     updateRule: (id: string, input: MailRuleInput) =>
@@ -448,26 +470,28 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         body: { seen }
       }),
     trashMessage: (id: string) =>
-      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/trash`, {
+      request<MoveReceipt | true>(`/api/v1/messages/${encodeURIComponent(id)}/trash?receipt=true`, {
         method: 'POST',
         timeoutMs: 30_000
       }),
     archiveMessage: (id: string) =>
-      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/archive`, {
+      request<MoveReceipt | true>(`/api/v1/messages/${encodeURIComponent(id)}/archive?receipt=true`, {
         method: 'POST',
         timeoutMs: 30_000
       }),
     spamMessage: (id: string) =>
-      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/spam`, {
+      request<MoveReceipt | true>(`/api/v1/messages/${encodeURIComponent(id)}/spam?receipt=true`, {
         method: 'POST',
         timeoutMs: 30_000
       }),
     moveMessage: (id: string, folder: string) =>
-      request<boolean>(`/api/v1/messages/${encodeURIComponent(id)}/move`, {
+      request<MoveReceipt | true>(`/api/v1/messages/${encodeURIComponent(id)}/move?receipt=true`, {
         method: 'POST',
         body: { folder },
         timeoutMs: 30_000
       }),
+    undoMove: (token: string) =>
+      request<BatchMailResult>(`/api/v1/messages/undo/${encodeURIComponent(token)}`, { method: 'POST', timeoutMs: 60_000 }),
     batchMailAction: (input: BatchMailInput) =>
       request<BatchMailResult>('/api/v1/messages/batch', {
         method: 'POST',

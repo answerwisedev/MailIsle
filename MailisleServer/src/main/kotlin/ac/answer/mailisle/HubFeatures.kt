@@ -90,14 +90,14 @@ class HubFeatureService(
         val rows = if (acct != null) {
             jdbc.query(
                 """SELECT summary_json, detail_json FROM mail_cache
-                   WHERE owner_id=? AND account_id=? ORDER BY received_at DESC LIMIT 1200""",
+                   WHERE owner_id=? AND detached=FALSE AND account_id=? ORDER BY received_at DESC LIMIT 1200""",
                 { rs, _ -> rs.getString(1) to rs.getString(2) },
                 ownerId, acct,
             )
         } else {
             jdbc.query(
                 """SELECT summary_json, detail_json FROM mail_cache
-                   WHERE owner_id=? ORDER BY received_at DESC LIMIT 1200""",
+                   WHERE owner_id=? AND detached=FALSE ORDER BY received_at DESC LIMIT 1200""",
                 { rs, _ -> rs.getString(1) to rs.getString(2) },
                 ownerId,
             )
@@ -115,7 +115,7 @@ class HubFeatureService(
 
         for ((summaryJson, detailJson) in rows) {
             val summary = runCatching { mapper.readValue(summaryJson, MessageSummary::class.java) }.getOrNull() ?: continue
-            if (summary.inTrash) continue
+            if (summary.hiddenFromContacts) continue
             val detail = detailJson?.let { runCatching { mapper.readValue(it, MessageDetail::class.java) }.getOrNull() }
 
             val extracted = when {
@@ -197,14 +197,14 @@ class HubFeatureService(
         val rows = if (acct != null) {
             jdbc.query(
                 """SELECT summary_json, detail_json FROM mail_cache
-                   WHERE owner_id=? AND account_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
+                   WHERE owner_id=? AND detached=FALSE AND account_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
                 { rs, _ -> rs.getString(1) to rs.getString(2) },
                 ownerId, acct,
             )
         } else {
             jdbc.query(
                 """SELECT summary_json, detail_json FROM mail_cache
-                   WHERE owner_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
+                   WHERE owner_id=? AND detached=FALSE AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
                 { rs, _ -> rs.getString(1) to rs.getString(2) },
                 ownerId,
             )
@@ -230,7 +230,7 @@ class HubFeatureService(
         val groups = linkedMapOf<String, Acc>()
         for ((summaryJson, detailJson) in rows) {
             val summary = runCatching { mapper.readValue(summaryJson, MessageSummary::class.java) }.getOrNull() ?: continue
-            if (summary.inTrash || summary.outgoing) continue
+            if (summary.hiddenFromContacts || summary.outgoing) continue
             val email = summary.from.email.trim().lowercase(Locale.ROOT)
             if (email.isBlank() || '@' !in email) continue
             val detail = detailJson?.let { runCatching { mapper.readValue(it, MessageDetail::class.java) }.getOrNull() }
@@ -317,14 +317,14 @@ class HubFeatureService(
         val rows = if (acct != null) {
             jdbc.query(
                 """SELECT summary_json FROM mail_cache
-                   WHERE owner_id=? AND account_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
+                   WHERE owner_id=? AND detached=FALSE AND account_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
                 { rs, _ -> rs.getString(1) },
                 ownerId, acct,
             )
         } else {
             jdbc.query(
                 """SELECT summary_json FROM mail_cache
-                   WHERE owner_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
+                   WHERE owner_id=? AND detached=FALSE AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1500""",
                 { rs, _ -> rs.getString(1) },
                 ownerId,
             )
@@ -332,7 +332,7 @@ class HubFeatureService(
         val ids = mutableListOf<String>()
         for (summaryJson in rows) {
             val summary = runCatching { mapper.readValue(summaryJson, MessageSummary::class.java) }.getOrNull() ?: continue
-            if (summary.inTrash || summary.outgoing) continue
+            if (summary.hiddenFromContacts || summary.outgoing) continue
             if (summary.from.email.trim().lowercase(Locale.ROOT) == sender) {
                 ids += summary.id
                 if (ids.size >= cap) break
@@ -346,14 +346,14 @@ class HubFeatureService(
         val sender = rawSender?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
         val rows = jdbc.query(
             """SELECT summary_json, detail_json FROM mail_cache
-               WHERE owner_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1000""",
+               WHERE owner_id=? AND detached=FALSE AND outgoing=FALSE ORDER BY received_at DESC LIMIT 1000""",
             { rs, _ -> rs.getString(1) to rs.getString(2) },
             ownerId,
         )
         var fallbackId: String? = null
         for ((summaryJson, detailJson) in rows) {
             val summary = runCatching { mapper.readValue(summaryJson, MessageSummary::class.java) }.getOrNull() ?: continue
-            if (summary.inTrash || summary.from.email.trim().lowercase(Locale.ROOT) != sender) continue
+            if (summary.hiddenFromContacts || summary.from.email.trim().lowercase(Locale.ROOT) != sender) continue
             if (fallbackId == null) fallbackId = summary.id
             val detail = detailJson?.let { runCatching { mapper.readValue(it, MessageDetail::class.java) }.getOrNull() }
             if (detail?.unsubscribe != null) return summary.id

@@ -190,8 +190,12 @@ AppState testState({
       if (path.endsWith('/starred') ||
           path.endsWith('/pin') ||
           path.endsWith('/messages/triage-state') ||
+          path.contains('/storage/cache') ||
+          path.endsWith('/trash/preview') ||
+          path.endsWith('/trash/empty') ||
           path.endsWith('/trash') ||
           path.endsWith('/archive') ||
+          path.contains('/messages/undo/') ||
           path.endsWith('/spam') ||
           path.endsWith('/move') ||
           path.endsWith('/messages/batch') ||

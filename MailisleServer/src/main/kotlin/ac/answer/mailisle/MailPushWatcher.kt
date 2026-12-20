@@ -7,13 +7,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * While a client is listening, uses IMAP IDLE for direct connections and short inbox checks for the
- * limited Gmail route. Ordinary sync reconciles the rest of each mailbox and covers other providers.
+ * Maintain IDLE/SSE connections and reconcile periodically, including when clients are offline.
  */
 @Component
 class MailPushWatcher(private val accounts: AccountRepository, private val gateway: ImapSmtpGateway,
-    private val conversations: ConversationService, private val route: GmailMailRoute, properties: MailProperties) {
+    private val conversations: ConversationService, private val route: GmailMailRoute, properties: MailProperties, private val jmap: JmapGateway? = null) {
     private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
+    private val interval = properties.backgroundSyncSeconds.takeIf { it > 0 }?.coerceAtLeast(15)
     private val proxyPollMs = properties.gmailProxyInboxPollMs.takeIf { it > 0 }?.coerceAtLeast(1_000)?.toLong()
 
     internal enum class Monitoring { FALLBACK, IDLE, FAST_POLL }
@@ -22,6 +22,7 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
         @Volatile var stopped = false
         @Volatile var live = false
         @Volatile var lastPollAt = 0L
+        @Volatile var lastEventAt = 0L
         @Volatile var close: () -> Unit = {}
         var pending = false
         var reconcileFlags = false
@@ -40,6 +41,15 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
         Thread(task,"mail-push").apply { isDaemon = true }
     }.also {
         it.scheduleWithFixedDelay(::reconcile,30,30,TimeUnit.SECONDS)
+        if (interval != null) it.scheduleWithFixedDelay({
+            runCatching { syncOwners() }
+                .onFailure { error -> log.warn("Background sync failed: {}",error.javaClass.simpleName) }
+        },30,interval,TimeUnit.SECONDS)
+    }
+
+    internal fun syncOwners() {
+        if (interval == null) return
+        accounts.owners().forEach { owner -> conversations.startSync(owner) }
     }
 
     fun touch(ownerId: String) {
@@ -56,7 +66,7 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
         var usesPolling = false
         for (account in owned) {
             val watch = watches[account.id] ?: return Monitoring.FALLBACK
-            if (watch.stopped || watch.updatedAt != account.updatedAt) return Monitoring.FALLBACK
+            if (watch.ownerId != ownerId || watch.stopped || watch.updatedAt != account.updatedAt) return Monitoring.FALLBACK
             val pollMs = watch.pollMs
             if (pollMs != null) {
                 if (watch.lastPollAt == 0L || now - watch.lastPollAt > maxOf(pollMs * 3,15_000L)) return Monitoring.FALLBACK
@@ -66,15 +76,21 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
         return if (usesPolling) Monitoring.FAST_POLL else Monitoring.IDLE
     }
 
-    private fun reconcile() {
+    internal fun reconcile() {
         try {
             val cutoff = System.currentTimeMillis() - LISTENER_TTL_MS
             listeners.entries.removeIf { it.value < cutoff }
-            val desired = listeners.keys.flatMap { ownerId -> accounts.list(ownerId).map { ownerId to it } }
-                .filter { (_,account) -> account.protocol == MailProtocol.IMAP_SMTP }
+            val owners = if (interval == null) listeners.keys else listeners.keys + accounts.owners()
+            val desired = owners.flatMap { ownerId -> accounts.list(ownerId).map { ownerId to it } }
+                .filter { (_,account) -> account.protocol == MailProtocol.IMAP_SMTP || jmap != null }
                 .associateBy { it.second.id }
             for ((id,watch) in watches) {
                 val wanted = desired[id]
+                // An open TCP connection alone is not proof that an SSE stream is healthy.
+                if (watch.live && watch.lastEventAt > 0 && System.currentTimeMillis()-watch.lastEventAt > 90_000) {
+                    watch.live = false
+                    watch.close()
+                }
                 // An unsupported account keeps its inactive entry until its settings change.
                 if (wanted == null || wanted.second.updatedAt != watch.updatedAt) {
                     watch.stop()
@@ -91,7 +107,7 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
                     continue
                 }
                 val stored = runCatching { accounts.get(ownerId,id) }.getOrNull() ?: continue
-                val pollMs = if (route.proxies(stored)) proxyPollMs ?: continue else null
+                val pollMs = if (view.protocol == MailProtocol.IMAP_SMTP && route.proxies(stored)) proxyPollMs ?: continue else null
                 if (pollMs != null && !hasPollListener(ownerId)) continue
                 start(Watch(ownerId,id,view.updatedAt,pollMs))
             }
@@ -102,7 +118,7 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
 
     private fun start(watch: Watch) {
         watches[watch.accountId] = watch
-        if (watch.pollMs == null) Thread({ run(watch) },"imap-idle").apply { isDaemon = true; start() }
+        if (watch.pollMs == null) Thread({ run(watch) },"mail-events").apply { isDaemon = true; start() }
         else synchronized(watch) { submitInbox(watch) }
     }
 
@@ -111,8 +127,19 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
         while (!watch.stopped) {
             try {
                 val account = accounts.get(watch.ownerId,watch.accountId)
-                if (account.view.updatedAt != watch.updatedAt || route.proxies(account)) return
-                val supported = gateway.idleInbox(account,
+                if (account.view.updatedAt != watch.updatedAt) return
+                val supported = if (account.view.protocol == MailProtocol.JMAP) {
+                    jmap?.listen(account,
+                        ready = {
+                            watch.lastEventAt = System.currentTimeMillis()
+                            watch.live = true
+                            backoffMs = 30_000L
+                            scheduleInbox(watch)
+                        },
+                        heartbeat = { watch.lastEventAt = System.currentTimeMillis() },
+                        changed = { scheduleInbox(watch) },active = { !watch.stopped },
+                        register = { close -> watch.close = close }) ?: false
+                } else if (route.proxies(account)) return else gateway.idleInbox(account,
                     ready = {
                         watch.live = true
                         backoffMs = 30_000L
@@ -126,7 +153,7 @@ class MailPushWatcher(private val accounts: AccountRepository, private val gatew
                 if (!supported) return
             } catch (_: Exception) {
                 // Messages can contain mailbox data; record only that the connection will be retried.
-                if (!watch.stopped) log.info("IMAP IDLE connection ended; retrying in {} s",backoffMs / 1000)
+                if (!watch.stopped) log.info("Mailbox stream ended; retrying in {} s",backoffMs / 1000)
             } finally {
                 watch.live = false
             }

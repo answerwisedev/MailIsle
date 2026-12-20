@@ -39,6 +39,7 @@ class MailTransportTest {
     private lateinit var gateway: ImapSmtpGateway
     private lateinit var account: StoredAccount
     private lateinit var cache: MailCache
+    private lateinit var fixtureJdbc: JdbcTemplate
     private val changes = ChangeFeed()
     private lateinit var fixtureProperties: MailProperties
     private lateinit var fixtureVault: SecretVault
@@ -52,7 +53,8 @@ class MailTransportTest {
         val props=MailProperties(dataDirectory=Files.createTempDirectory("mailisle-mail-test-").toString(),allowedMailHosts=listOf("127.0.0.1"),allowPrivateMailHosts=true,allowInsecureMail=true)
         val vault=SecretVault(props,JdbcTemplate(ds))
         fixtureProperties=props;fixtureVault=vault
-        cache=spy(MailCache(JdbcTemplate(ds),jacksonObjectMapper(),changes))
+        fixtureJdbc=JdbcTemplate(ds)
+        cache=spy(MailCache(fixtureJdbc,jacksonObjectMapper(),changes))
         account=StoredAccount("owner",AccountView("account","个人邮箱","alice@example.test","custom",MailProtocol.IMAP_SMTP,
             Endpoint("127.0.0.1",server.imap.port,TransportSecurity.NONE),Endpoint("127.0.0.1",server.smtp.port,TransportSecurity.NONE),
             "alice",MailAuthType.PASSWORD,listOf(Identity("alice@example.test","Alice")),true,0),vault.encrypt("test-secret"))
@@ -68,6 +70,362 @@ class MailTransportTest {
         server.managers.userManager.getUser("alice").deliver(mail)
     }
     @AfterEach fun stop() { gateway.closeIdleConnections();server.stop() }
+
+    @Test fun `IMAP batch preflight rejects mixed locations and stale empty confirmations never delete new arrivals`() {
+        val repo = AccountRepository(fixtureJdbc,jacksonObjectMapper())
+        repo.save(account,updating=false)
+        val service = MailService(repo,GatewayRegistry(listOf(gateway)),ids,cache)
+        val owner = account.ownerId
+        val id = account.view.id
+        connectedStore().use { it.getFolder("Trash").create(Folder.HOLDS_MESSAGES) }
+        repeat(3) { deliverTo("extra-$it") }
+        val headers = service.inbox(owner,id,"INBOX",10).messages
+        fun move(index: Int) = requireNotNull(service.trash(owner,headers[index].id).summary).id
+        val targets = listOf(move(0),move(1))
+        val first = service.trashPreview(owner,id)
+        assertThat(first.count).isEqualTo(2)
+        assertThatThrownBy { service.batch(owner,BatchMailInput(targets + headers[2].id,BatchMailAction.PERMANENT_DELETE)) }
+            .isInstanceOf(ApiException::class.java)
+        move(2)
+        assertThatThrownBy { service.emptyTrash(owner,id,EmptyTrashInput(first.confirmation)) }
+            .isInstanceOf(ApiException::class.java).hasMessageContaining("重新确认")
+        assertThat(service.trashPreview(owner,id).count).isEqualTo(3)
+        val result = service.batch(owner,BatchMailInput(targets,BatchMailAction.PERMANENT_DELETE))
+        assertThat(result.succeeded).isEqualTo(targets)
+        assertThat(result.undoToken).isNull()
+        val last = service.trashPreview(owner,id)
+        assertThat(last.count).isOne()
+        assertThat(service.emptyTrash(owner,id,EmptyTrashInput(last.confirmation))).isEqualTo(EmptyTrashResult(1,0,0))
+        assertThat(cache.list(owner).single().summary.id).isEqualTo(headers[3].id)
+        assertThat(gateway.messages(account,"INBOX",10)).hasSize(1)
+        assertThat(gateway.messages(account,"Trash",10)).isEmpty()
+    }
+
+    @Test fun `incoming rules defer both pushes apply only once and exclude history`() {
+        val mapper = jacksonObjectMapper()
+        val repo = AccountRepository(fixtureJdbc,mapper)
+        repo.save(account,updating=false)
+        val mobile = mock(MobilePush::class.java)
+        val webhook = mock(WebhookPushService::class.java)
+        val store = MailCache(fixtureJdbc,mapper,changes,mobile,webhook)
+        val service = MailService(repo,GatewayRegistry(listOf(gateway)),ids,store)
+        val rules = MailRuleService(fixtureJdbc,mapper,service,LabelService(fixtureJdbc,mapper),store,repo,MailboxLocks())
+        val owner = account.ownerId
+        val rule = rules.create(owner,MailRuleInput("已读",matchBody="你好",actionType="MARK_READ"))
+        val header = gateway.messages(account,"INBOX",10).single().copy(receivedAt=rule.createdAt+1,unread=true)
+        store.upsertSummaries(account,listOf(header),notifyNewMail=true)
+        org.mockito.Mockito.verifyNoInteractions(mobile,webhook)
+        assertThat(store.cachedInbox(owner,setOf(account.view.id),null,"INBOX",10)).isEmpty()
+        assertThat(service.inbox(owner,account.view.id,"INBOX",10).messages).isEmpty()
+        // Keep an arrival timestamp after rule creation even when the provider rounds to seconds.
+        store.upsertSummaries(account,listOf(header),notifyNewMail=true)
+        val before = changes.current(owner)
+        rules.drain()
+        assertThat(changes.current(owner)).isGreaterThan(before)
+        assertThat(store.cachedInbox(owner,setOf(account.view.id),null,"INBOX",10)).hasSize(1)
+        assertThat(store.list(owner).single().summary.unread).isFalse()
+        org.mockito.Mockito.verifyNoInteractions(mobile,webhook)
+        store.upsertSummaries(account,listOf(header),notifyNewMail=true)
+        rules.drain()
+        assertThat(rules.runAgainstRecent(owner).applied).isZero()
+        assertThat(fixtureJdbc.queryForObject("SELECT status FROM mail_rule_run",String::class.java)).isEqualTo("DONE")
+        deliverTo("old")
+        val old = gateway.messages(account,"INBOX",10).first { it.subject=="old" }.copy(receivedAt=rule.createdAt-1)
+        store.upsertSummaries(account,listOf(old),processRules=true)
+        assertThat(fixtureJdbc.queryForObject("SELECT COUNT(*) FROM mail_rule_job",Int::class.java)).isZero()
+    }
+
+    @Test fun `search walks equal timestamps across pages and checks indexed and pending mail together`() {
+        val source = gateway.messages(account,"INBOX",1).single()
+        val headers = (1..510).map { n ->
+            source.copy(id=ids.encode(MessageLocator(account.view.id,"INBOX",42,n.toLong())),
+                messageId=null,subject="common ${n.toString().padStart(3,'0')}",receivedAt=1234)
+        }
+        cache.upsertSummaries(account,headers)
+        val ordered = headers.sortedBy { sha256("${account.view.id}|${it.id}") }
+        val target = ordered.last()
+        val owner = account.ownerId
+        assertThat(cache.search(owner,"subject:${target.subject.substringAfter(' ')}")
+            .map { it.id }).contains(target.id)
+        assertThat(cache.search(owner,"common",limit=100).map { it.id }).isEqualTo(ordered.take(100).map { it.id })
+        cache.searchIndex.rebuildBatch(500)
+        assertThat(cache.search(owner,"common").map { it.id }).isEqualTo(ordered.take(50).map { it.id })
+        for (item in listOf(ordered.first(),target)) {
+            assertThat(cache.search(owner,"subject:${item.subject.substringAfter(' ')}").map { it.id }).contains(item.id)
+        }
+    }
+
+    @Test fun `search verifies decoded content during rebuild and trim leaves headers and remote mail intact`() {
+        AccountRepository(fixtureJdbc,jacksonObjectMapper()).save(account,updating=false)
+        val owner = account.ownerId
+        fixtureJdbc.update("INSERT INTO app_owner(id,username,password_hash,created_at) VALUES(?,?,?,1)",owner,"fixture","x")
+        val storage = MailStorage(fixtureJdbc,cache,changes)
+        val header = gateway.messages(account,"INBOX",10).single()
+        val detail = gateway.detail(account,ids.decode(header.id)).copy(bodyText="山水信件",bodyHtml=null)
+        val entry = cache.upsert(account,header,detail)
+        assertThat(cache.search(owner,"山水")).hasSize(1)
+        assertThat(cache.search(owner,"has:attachment 说明").single().attachmentNames).contains("说明.txt")
+        cache.searchIndex.rebuildBatch()
+        assertThat(cache.search(owner,"in:inbox 水信 from:sender")).hasSize(1)
+        assertThat(cache.search(owner,"bodyText")).isEmpty()
+        assertThat(cache.search("other","山水")).isEmpty()
+        assertThat(storage.view(owner).indexed).isOne()
+        assertThat(storage.view(owner).reclaimableBytes).isPositive()
+        assertThat(storage.trim(owner).removed).isZero()
+        cache.cacheDetail(owner,entry.id,detail.copy(bodyText="更改正文"))
+        assertThat(cache.search(owner,"更改")).hasSize(1)
+        assertThat(cache.search(owner,"山水")).isEmpty()
+        storage.save(owner,StoragePolicy(1))
+        assertThat(storage.trim(owner,now=System.currentTimeMillis()+90000000).removed).isOne()
+        assertThat(cache.search(owner,"更改")).isEmpty()
+        assertThat(cache.search(owner,"中文主题")).hasSize(1)
+        assertThat(cache.get(owner,entry.id).detail).isNull()
+        assertThat(gateway.messages(account,"INBOX",10)).hasSize(1)
+        cache.cacheDetail(owner,entry.id,detail)
+        assertThat(storage.trim(owner,clear=true).removed).isOne()
+        assertThat(storage.trim(owner,clear=true).removed).isZero()
+        cache.cacheDetail(owner,entry.id,detail.copy(bodyText="z".repeat(1048577)))
+        storage.save(owner,StoragePolicy(maxMiB=1))
+        assertThat(storage.trim(owner).removed).isOne()
+        val protected = header.copy(id="local:fixture",messageId="<local@fixture>",outgoing=true,folder="Sent")
+        val local = cache.upsert(account,protected,detail.copy(summary=protected))
+        assertThat(storage.trim(owner,clear=true).removed).isZero()
+        assertThat(cache.get(owner,local.id).detail).isNotNull()
+        val draft = header.copy(id=ids.encode(ids.decode(header.id).copy(folder="Drafts")),folder="Drafts",
+            messageId="<draft@fixture>",folderRoles=mapOf("Drafts" to "drafts"))
+        cache.upsert(account,draft,detail.copy(summary=draft))
+        fixtureJdbc.update("UPDATE mail_membership SET folder_role='custom' WHERE folder_path='Drafts'")
+        // Simulate a legacy IMAP summary with no role map.
+        fixtureJdbc.update("UPDATE mail_cache SET summary_json=? WHERE id=(SELECT cache_id FROM mail_membership WHERE folder_path='Drafts')",
+            jacksonObjectMapper().writeValueAsString(draft.copy(folderRoles=emptyMap())))
+        repeat(2) { MailCache(fixtureJdbc,jacksonObjectMapper()).locations.migrateLegacyRoles() }
+        assertThat(storage.trim(owner,clear=true).removed).isZero()
+    }
+
+    @Test fun `archive retains stable identity body search and contact and trash hides them until restored`() {
+        AccountRepository(fixtureJdbc,jacksonObjectMapper()).save(account,updating=false)
+        val repo = mock(AccountRepository::class.java)
+        `when`(repo.get(account.ownerId,account.view.id)).thenReturn(account)
+        val service = MailService(repo,GatewayRegistry(listOf(gateway)),ids,cache)
+        connectedStore().use { it.getFolder("Trash").create(Folder.HOLDS_MESSAGES) }
+        val header = gateway.messages(account,"INBOX",10).single()
+        val entry = cache.upsert(account,header,gateway.detail(account,ids.decode(header.id)))
+        val owner = account.ownerId
+        val contact = ConversationKeys.contact(header.from.email)
+        service.archive(owner,header.id)
+        // A body fetch that started before MOVE may return after it.
+        cache.storeFetchedDetail(account,entry.id,requireNotNull(entry.detail))
+        val archived = cache.get(owner,entry.id)
+        assertThat(archived.summary.folder).isEqualTo("Archive")
+        assertThat(archived.summary.id).isEqualTo(gateway.messages(account,"Archive",10).single().id)
+        assertThat(cache.cachedInbox(owner,setOf(account.view.id),null,"INBOX",50)).isEmpty()
+        assertThat(cache.search(owner,"中文主题").single().id).isEqualTo(archived.summary.id)
+        assertThat(cache.collectContact(owner,contact,20) { it }.single().id).isEqualTo(entry.id)
+        assertThat(archived.detail?.bodyHtml).contains("MailIsle")
+        cache.forEachContactGroup(owner) { assertThat(it.unread).isFalse() }
+        cache.upsertSummaries(account,gateway.messages(account,"Archive",10))
+        service.trash(owner,archived.summary.id)
+        val trashed = cache.get(owner,entry.id)
+        assertThat(trashed.summary.inTrash).isTrue()
+        assertThat(cache.collectContact(owner,contact,20) { it }).isEmpty()
+        assertThat(cache.search(owner,"中文主题")).isEmpty()
+        assertThat(cache.search(owner,"in:trash 中文主题")).hasSize(1)
+        service.move(owner,trashed.summary.id,"INBOX")
+        assertThat(cache.list(owner).single().id).isEqualTo(entry.id)
+        assertThat(cache.get(owner,entry.id).summary.inTrash).isFalse()
+        assertThat(cache.search(owner,"中文主题")).hasSize(1)
+    }
+
+    @Test fun `batch archive verifies COPYUID before expunge and persists single use undo`() {
+        val repo = AccountRepository(fixtureJdbc,jacksonObjectMapper())
+        repo.save(account,updating=false)
+        val service = MailService(repo,GatewayRegistry(listOf(gateway)),ids,cache)
+        val owner = account.ownerId
+        val mail = MimeMessage(Session.getInstance(Properties())).apply {
+            setFrom("foo@example.test"); setRecipients(jakarta.mail.Message.RecipientType.TO,"alice@example.test")
+            subject="batch"; setText("second"); saveChanges()
+        }
+        server.managers.userManager.getUser("alice").deliver(mail)
+        val headers = service.inbox(owner,account.view.id,"INBOX",10).messages
+        assertThat(headers).hasSize(2)
+        val batch = service.batch(owner,BatchMailInput(headers.map { it.id } + "invalid",BatchMailAction.ARCHIVE))
+        assertThat(batch.failed.map { it.id }).containsExactly("invalid")
+        assertThat(batch.undoCount).isEqualTo(2)
+        assertThat(gateway.messages(account,"Archive",10)).hasSize(2)
+        val token = requireNotNull(batch.undoToken)
+        assertThatThrownBy { service.undo("other",token) }.isInstanceOf(ApiException::class.java)
+        val restarted = MailService(repo,GatewayRegistry(listOf(gateway)),ids,MailCache(fixtureJdbc,jacksonObjectMapper()))
+        assertThat(restarted.undo(owner,token).succeeded).hasSize(2)
+        assertThat(gateway.messages(account,"INBOX",10)).hasSize(2)
+        assertThatThrownBy { service.undo(owner,token) }.isInstanceOf(ApiException::class.java)
+        val archived = service.archive(owner,gateway.messages(account,"INBOX",10).first().id)
+        fixtureJdbc.update("UPDATE mail_move_undo SET expires_at=0")
+        assertThatThrownBy { service.undo(owner,requireNotNull(archived.undoToken)) }.isInstanceOf(ApiException::class.java)
+        cache.expireUndo()
+        assertThat(fixtureJdbc.queryForObject("SELECT COUNT(*) FROM mail_move_undo",Int::class.java)).isZero()
+    }
+
+    @Test fun `incomplete duplicate or unrelated COPYUID sets cannot authorize source deletion`() {
+        val picked = listOf(1L,2L).map { MessageLocator("a","INBOX",1,it) }
+        fun receipts(set: String) = copyReceipts(listOf("* OK [COPYUID 9 "+set+"] done"),picked,"Archive")
+        assertThat(receipts("1:2 7:8").values.map { it.uid }).containsExactly(7,8)
+        for (set in listOf("1 8","1:2 8,8","2:3 8:9","1:2 1:4294967295"))
+            assertThat(receipts(set)).isEmpty()
+    }
+
+    @Test fun `read mail expunged outside the application disappears even from an empty inbox`() {
+        val header = gateway.messages(account,"INBOX",10).single()
+        cache.upsert(account,header.copy(unread=false))
+        connectedStore().use { store ->
+            val inbox = store.getFolder("INBOX") as IMAPFolder
+            inbox.open(Folder.READ_WRITE)
+            val m = inbox.getMessageByUID(ids.decode(header.id).uid)
+            m.setFlag(Flags.Flag.DELETED,true)
+            inbox.expunge(arrayOf(m))
+            inbox.close(false)
+        }
+        val snapshot = gateway.snapshot(account,100)
+        assertThat(snapshot.missingLocators).containsExactly(header.id)
+        assertThat(snapshot.positionsOnly).isTrue()
+        cache.detach(account.ownerId,account.view.id,snapshot.missingLocators)
+        assertThat(cache.search(account.ownerId,"中文主题")).isEmpty()
+        assertThat(cache.list(account.ownerId)).isEmpty()
+        assertThat(cache.indexMissingContacts()).isZero()
+        val restored = cache.upsert(account,header)
+        assertThat(cache.get(account.ownerId,restored.id).summary).isEqualTo(header)
+        assertThat(cache.search(account.ownerId,"中文主题")).hasSize(1)
+    }
+
+    @Test fun `separate provider locations with duplicate Message-ID stay separate and survive a move`() {
+        val header = gateway.messages(account,"INBOX",10).single()
+        val locator = ids.decode(header.id)
+        val second = header.copy(id=ids.encode(locator.copy(uid=locator.uid+1)))
+        cache.upsertSummaries(account,listOf(header,second))
+        val rows = cache.list(account.ownerId)
+        assertThat(rows).hasSize(2)
+        val original = rows.single { it.summary.id == second.id }.id
+        val next = locator.copy(folder="Archive",uid=79)
+        cache.relocated(account,second.id,MailMove(next,"Archive",mapOf("Archive" to "archive")))
+        cache.upsert(account,second.copy(id=ids.encode(next),folder="Archive"))
+        assertThat(cache.get(account.ownerId,original).summary.id).isEqualTo(ids.encode(next))
+        assertThat(cache.list(account.ownerId)).hasSize(2)
+    }
+
+    @Test fun `a refresh outside Sent keeps archived outgoing mail in its recipient history`() {
+        val header = gateway.messages(account,"INBOX",10).single()
+        val sent = header.copy(folder="Sent",outgoing=true,from=header.to.first(),to=listOf(header.from),
+            id=ids.encode(ids.decode(header.id).copy(folder="Sent")),bcc=listOf(MailAddress("","private@example.test")))
+        val entry = cache.upsert(account,sent)
+        val target = ids.decode(sent.id).copy(folder="Archive",uid=77)
+        val roles = mapOf("Archive" to "archive")
+        cache.relocated(account,sent.id,MailMove(target,"Archive",roles))
+        cache.upsertSummaries(account,listOf(sent.copy(id=ids.encode(target),folder="Archive",folderRoles=roles,
+            outgoing=false,bcc=emptyList())))
+        val archived = cache.collectContact(account.ownerId,ConversationKeys.contact(header.from.email),10) { it }.single()
+        assertThat(archived.id).isEqualTo(entry.id)
+        assertThat(archived.outgoing).isTrue()
+        assertThat(archived.summary.bcc).isEqualTo(sent.bcc)
+    }
+
+    @Test fun `reading an empty remote archive detaches stale positions without deleting local history`() {
+        val mapper = jacksonObjectMapper()
+        val repo = AccountRepository(fixtureJdbc,mapper)
+        repo.save(account,updating=false)
+        val service = MailService(repo,GatewayRegistry(listOf(gateway)),ids,cache)
+        val owner = account.ownerId
+        val header = service.inbox(owner,account.view.id,"INBOX",10).messages.single()
+        val archived = requireNotNull(service.archive(owner,header.id).summary)
+        val key = cache.list(owner).single().id
+        val labels = LabelService(fixtureJdbc,mapper)
+        val label = labels.create(owner,MailLabelInput("保留","#145a46"))
+        labels.setMessageLabels(owner,archived.id,listOf(label.id))
+        gateway.move(account,ids.decode(archived.id),"INBOX")
+        assertThat(service.inbox(owner,account.view.id,"Archive",10).messages).isEmpty()
+        assertThat(cache.search(owner,"in:archive")).isEmpty()
+        service.inbox(owner,account.view.id,"INBOX",10)
+        val restored = cache.list(owner).single()
+        assertThat(restored.id).isEqualTo(key)
+        assertThat(labels.assignments(owner)[restored.summary.id]).containsExactly(label.id)
+        repo.delete(owner,account.view.id)
+        assertThat(labels.assignments(owner)).isEmpty()
+    }
+
+    @Test fun `legacy location migration is restartable and preserves contacts bodies and saved cursors`() {
+        val source = DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","")
+        ResourceDatabasePopulator(ClassPathResource("schema.sql")).execute(source)
+        val jdbc = JdbcTemplate(source)
+        val mapper = jacksonObjectMapper()
+        val before = MailCache(jdbc,mapper)
+        AccountRepository(jdbc,mapper).save(account,updating=false)
+        val header = gateway.messages(account,"INBOX",10).single()
+        val original = before.upsert(account,header,gateway.detail(account,ids.decode(header.id)))
+        val owner = account.ownerId
+        val labels = LabelService(jdbc,mapper)
+        val tag = labels.create(owner,MailLabelInput("项目","#145a46"))
+        jdbc.update("INSERT INTO mail_message_label(owner_id,message_key,label_id,created_at) VALUES(?,?,?,1)",
+            owner,header.id,tag.id)
+        jdbc.update("INSERT INTO mail_message_triage(owner_id,message_key,pinned,updated_at) VALUES(?,?,TRUE,1)",owner,header.id)
+        jdbc.execute("DROP INDEX mail_search_pending")
+        jdbc.execute("DROP INDEX mail_body_age")
+        jdbc.execute("ALTER TABLE mail_cache DROP COLUMN search_ready")
+        jdbc.execute("ALTER TABLE mail_cache DROP COLUMN body_cached_at")
+        jdbc.execute("DROP TABLE mail_search_gram")
+        jdbc.execute("DROP TABLE mail_search_document")
+        jdbc.execute("DROP TABLE mail_membership")
+        jdbc.execute("ALTER TABLE mail_cache DROP COLUMN detached")
+        jdbc.execute("DROP TABLE mailbox_sync_state")
+        jdbc.execute("DROP TABLE mail_move_undo")
+        jdbc.execute("ALTER TABLE conversation_preference DROP COLUMN archived_at")
+        ResourceDatabasePopulator(ClassPathResource("schema.sql")).execute(source)
+        jdbc.execute("ALTER TABLE mailbox_sync_state DROP COLUMN window_min_uid")
+        val migrated = MailCache(jdbc,mapper)
+        migrated.searchIndex.migrate()
+        val stamp = jdbc.queryForObject("SELECT body_cached_at FROM mail_cache",Long::class.java)
+        assertThat(stamp).isPositive()
+        assertThat(migrated.searchIndex.rebuildBatch()).isEqualTo(1)
+        migrated.searchIndex.migrate()
+        assertThat(jdbc.queryForObject("SELECT body_cached_at FROM mail_cache",Long::class.java)).isEqualTo(stamp)
+        assertThat(migrated.searchIndex.rebuildBatch()).isZero()
+        assertThat(migrated.search(owner,"你好")).hasSize(1)
+        jdbc.execute("ALTER TABLE mail_rule DROP COLUMN match_body")
+        jdbc.execute("ALTER TABLE mail_rule DROP COLUMN action_trash")
+        jdbc.update("""INSERT INTO mail_rule(id,owner_id,name,enabled,match_from,match_subject,match_has_attachment,
+            action_mark_read,action_archive,action_spam,created_at) VALUES('legacy',?,'legacy',TRUE,'','中文',FALSE,TRUE,FALSE,FALSE,1)""",owner)
+        val repo = AccountRepository(jdbc,mapper)
+        val mail = MailService(repo,GatewayRegistry(listOf(gateway)),ids,migrated)
+        repeat(2) {
+            val rules = MailRuleService(jdbc,mapper,mail,labels,migrated,repo,MailboxLocks())
+            val rule = rules.list(owner).single()
+            assertThat(rule.actionMarkRead).isTrue()
+            assertThat(rule.matchBody).isEmpty()
+            assertThat(rule.actionTrash).isFalse()
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_rule_job",Int::class.java)).isZero()
+        }
+        val cursor = InboxPosition(10,28)
+        migrated.locations.save(account,FolderCheckpoint("INBOX",cursor,123,firstUid=5))
+        migrated.locations.save(account,FolderCheckpoint("INBOX",InboxPosition(10,22)))
+        assertThat(migrated.locations.checkpoint(account,"INBOX")?.firstUid).isEqualTo(5)
+        val restarted = MailCache(jdbc,mapper)
+        restarted.locations.save(account,FolderCheckpoint("INBOX",InboxPosition(10,300),firstUid=200))
+        assertThat(restarted.locations.position(account)).isEqualTo(cursor)
+        assertThat(restarted.locations.position(StoredAccount(account.ownerId,account.view.copy(updatedAt=1),account.encryptedSecret))).isNull()
+        assertThat(restarted.get(account.ownerId,original.id).detail?.bodyHtml).contains("MailIsle")
+        assertThat(restarted.cachedInbox(account.ownerId,setOf(account.view.id),null,"INBOX",10).single().id).isEqualTo(header.id)
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_membership",Int::class.java)).isEqualTo(1)
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_contact",Int::class.java)).isEqualTo(1)
+        val next = ids.decode(header.id).copy(folder="Archive",uid=30)
+        restarted.relocated(account,header.id,MailMove(next,"Archive",mapOf("Archive" to "archive")))
+        assertThat(restarted.search(owner,"in:archive 中文")).hasSize(1)
+        val movedId = ids.encode(next)
+        assertThat(labels.assignments(owner)[movedId]).containsExactly(tag.id)
+        assertThat(labels.messagesForLabel(owner,tag.id).single().id).isEqualTo(movedId)
+        val triage = MessageTriageService(jdbc)
+        assertThat(triage.state(owner).pinnedIds).containsExactly(movedId)
+        restarted.purge(owner,account.view.id,movedId)
+        assertThat(labels.assignments(owner)).isEmpty()
+        assertThat(triage.state(owner).pinnedIds).isEmpty()
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_membership",Int::class.java)).isZero()
+    }
 
     @Test fun `a cleanup disconnect does not discard successfully fetched inbox headers`() {
         IncorrectBodySizeProxy(server.imap.port,dropCloseCount=1).use { proxy ->
@@ -723,6 +1081,30 @@ class MailTransportTest {
             assertThat(proxy.connections.get()).isEqualTo(3)
         }
     }
+    @Test fun `persisted IMAP state drives CHANGEDSINCE and QRESYNC VANISHED without republishing the full window`() {
+        connectedStore().use { it.getFolder("Sent").create(Folder.HOLDS_MESSAGES) }
+        val repo = AccountRepository(fixtureJdbc,jacksonObjectMapper())
+        repo.save(account,updating=false)
+        for (quick in listOf(false,true)) {
+            val mod = java.util.concurrent.atomic.AtomicLong(1)
+            IncorrectBodySizeProxy(server.imap.port,modSeq=mod,qresync=quick).use { proxy ->
+                val current = StoredAccount(account.ownerId,account.view.copy(imap=account.view.imap.copy(port=proxy.port)),
+                    account.encryptedSecret)
+                val first = gateway.snapshot(current,100)
+                cache.upsertSummaries(current,first.messages)
+                first.checkpoints.forEach { cache.locations.save(current,it) }
+                val original = first.messages.first()
+                val locator = ids.decode(original.id)
+                if (quick) proxy.vanished = locator.uid else gateway.setSeen(current,locator,true)
+                mod.incrementAndGet()
+                val result = gateway.syncPage(current,100) {}
+                assertThat(proxy.deltaCommands.get()).isPositive()
+                if (quick) assertThat(result.missingLocators).containsExactly(original.id)
+                else assertThat(result.messages.single().unread).isFalse()
+            }
+        }
+    }
+
     @Test fun `an unchanged CONDSTORE mailbox skips folder listing and fetches until it changes`() {
         val modSeq = java.util.concurrent.atomic.AtomicLong(1)
         IncorrectBodySizeProxy(server.imap.port,modSeq=modSeq).use { proxy ->
@@ -747,6 +1129,46 @@ class MailTransportTest {
             assertThat(proxy.listCommands.get()).isEqualTo(1)
         }
     }
+    @Test fun `sync after a disconnect fills a gap larger than the visible IMAP window`() {
+        AccountRepository(fixtureJdbc,jacksonObjectMapper()).save(account,updating=false)
+        fun sync() {
+            val page = gateway.syncPage(account,2) { cache.upsertSummaries(account,it) }
+            page.checkpoints.forEach { cache.locations.save(account,it) }
+        }
+        sync()
+        val start = requireNotNull(cache.locations.position(account))
+        repeat(5) { deliverTo("gap-"+it) }
+        sync()
+        assertThat(cache.list(account.ownerId)).hasSize(6)
+        assertThat(requireNotNull(cache.locations.position(account)).nextUid).isGreaterThan(start.nextUid)
+        sync()
+        assertThat(cache.list(account.ownerId)).hasSize(6)
+    }
+
+    @Test fun `offline worker syncs persisted mailboxes without a long poll and supports disabling`() {
+        val accounts = AccountRepository(fixtureJdbc,jacksonObjectMapper())
+        accounts.save(account,updating=false)
+        val registry = GatewayRegistry(listOf(gateway))
+        val service = ConversationService(accounts,registry,cache,MailService(accounts,registry,ids,cache))
+        val route = GmailMailRoute(fixtureProperties)
+        val disabled = MailPushWatcher(accounts,gateway,service,route,fixtureProperties.copy(backgroundSyncSeconds=0))
+        val enabled = MailPushWatcher(accounts,gateway,service,route,fixtureProperties)
+        try {
+            disabled.syncOwners()
+            assertThat(service.syncStatus(account.ownerId).syncing).isFalse()
+            enabled.syncOwners()
+            val end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+            while (service.syncStatus(account.ownerId).syncing && System.nanoTime() < end) Thread.sleep(20)
+            assertThat(service.syncStatus(account.ownerId).failures).isEmpty()
+            assertThat(cache.list(account.ownerId)).hasSize(1)
+            assertThat(cache.locations.position(account)).isNotNull()
+        } finally {
+            enabled.close()
+            disabled.close()
+            service.stopSyncWorkers()
+        }
+    }
+
     @Test fun `a server without CONDSTORE is always read in full`() {
         IncorrectBodySizeProxy(server.imap.port).use { proxy ->
             val proxied = StoredAccount(account.ownerId,account.view.copy(imap=account.view.imap.copy(port=proxy.port)),

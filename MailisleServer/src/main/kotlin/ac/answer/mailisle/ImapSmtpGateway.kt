@@ -16,6 +16,8 @@ import org.eclipse.angus.mail.iap.Argument
 import org.eclipse.angus.mail.iap.BadCommandException
 import org.eclipse.angus.mail.iap.CommandFailedException
 import org.eclipse.angus.mail.imap.IMAPBodyPart
+import org.eclipse.angus.mail.imap.MessageVanishedEvent
+import org.eclipse.angus.mail.imap.ResyncData
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPStore
 import org.eclipse.angus.mail.imap.protocol.FLAGS
@@ -54,12 +56,14 @@ internal fun mailHeaderMessage(source: Message): MimeMessage = MimeMessage(Sessi
 class MessageIds(private val mapper: ObjectMapper) {
     fun encode(locator: MessageLocator): String = Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(locator))
     fun decode(value: String): MessageLocator = try {
+        if (value.startsWith("pending:")) throw ApiException(409,"请刷新目标文件夹，等待原邮箱确认邮件位置")
         if (value.length > 2048) throw IllegalArgumentException()
         mapper.readValue(Base64.getUrlDecoder().decode(value), MessageLocator::class.java).also {
             require(it.uid > 0 && it.uidValidity > 0 && it.folder.length in 1..512)
             require(it.remoteId == null || (it.remoteId.length in 1..512 && it.remoteId.none(Char::isISOControl)))
         }
-    } catch (_: Exception) { throw ApiException(400, "邮件标识无效，请刷新列表") }
+    } catch (e: ApiException) { throw e }
+    catch (_: Exception) { throw ApiException(400, "邮件标识无效，请刷新列表") }
 }
 
 @Component
@@ -305,6 +309,7 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         if (!target.create(Folder.HOLDS_MESSAGES)) {
             throw ApiException(422, "邮件服务器未能创建文件夹，请检查名称和权限")
         }
+        clearRoles(account)
         FolderView(target.fullName, target.name, false, null)
     }
     override fun deleteFolder(account: StoredAccount, path: String) = withStore(account) { store ->
@@ -321,6 +326,7 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             folder.fullName == spam?.fullName || sentFolder(folder) || draftsFolder(folder)) {
             throw ApiException(409, "系统文件夹不允许删除")
         }
+        clearRoles(account)
         if (!folder.delete(false)) {
             throw ApiException(422, "无法删除该文件夹（可能包含子文件夹或服务器禁止删除）")
         }
@@ -328,6 +334,22 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
     override fun messages(account: StoredAccount, folder: String, limit: Int): List<MessageSummary> = withFolder(account,folder,readFlags=true,retryRead=true) { f,flags ->
         readSummaries(account,f,limit,flags=flags)
     }
+    override fun folderPage(account: StoredAccount, folder: String, limit: Int): MailboxSnapshot =
+        withFolder(account,folder,readFlags=true,retryRead=true) { source,flags ->
+            val imap = source as IMAPFolder
+            val count = imap.messageCount
+            val recent = readSummaries(account,source,limit,flags=flags)
+            val next = imap.uidNext
+            val validity = imap.uidValidity
+            val remote = recent.mapTo(hashSetOf()) { ids.decode(it.id).uid }
+            // A live folder read can prove disappearance only inside a complete UID window.
+            val missing = if (count == imap.messageCount && count >= 0 && validity > 0 && next > 0 &&
+                remote.size == minOf(count,limit) && remote.all { it in 1 until next }) {
+                val first = if (count <= limit) 1L else remote.min()
+                cache?.locations?.missingInWindow(account,source.fullName,validity,first,next,remote).orEmpty()
+            } else emptySet()
+            MailboxSnapshot(recent,missingLocators=missing,positionsOnly=true)
+        }
     private fun credential(account: StoredAccount) = oauth?.credential(account) ?: vault.decrypt(account.encryptedSecret)
     private fun sentFolder(folder: Folder): Boolean =
         (folder is IMAPFolder && folder.attributes.any { it.equals("\\Sent",true) }) ||
@@ -344,8 +366,15 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
     private fun spamFolder(folder: Folder): Boolean =
         (folder is IMAPFolder && folder.attributes.any { it.equals("\\Junk",true) }) ||
             folder.name.lowercase(java.util.Locale.ROOT) in spamFolderNames
-    private data class FolderFlags(val outgoing: Boolean, val inTrash: Boolean)
-    private fun folderFlags(folder: Folder) = FolderFlags(sentFolder(folder),trashFolder(folder))
+    private data class FolderFlags(val outgoing: Boolean, val inTrash: Boolean, val role: String? = null)
+    private fun folderFlags(folder: Folder) = FolderFlags(sentFolder(folder),trashFolder(folder),when {
+        folder.fullName.equals("INBOX",true) -> null
+        trashFolder(folder) -> "trash"
+        draftsFolder(folder) -> "drafts"
+        spamFolder(folder) -> "junk"
+        archiveFolder(folder) -> "archive"
+        else -> null
+    })
     private fun listedInboxFlags(folders: Array<out Folder>): FolderFlags? =
         folders.firstOrNull { it.fullName.equals("INBOX",true) }?.let(::folderFlags)
 
@@ -406,15 +435,96 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
 
     /** STATUS with HIGHESTMODSEQ changes on new mail, expunges and flag changes; null without CONDSTORE. */
     private fun folderStatuses(store: Store, names: List<String>): Map<String,FolderStatus>? {
-        if (store !is IMAPStore || !store.hasCapability("CONDSTORE")) return null
+        if (store !is IMAPStore || !(store.hasCapability("CONDSTORE") || store.hasCapability("QRESYNC"))) return null
         val probe = store.getFolder("INBOX") as IMAPFolder
         return names.associateWith { name ->
             val status = probe.doCommand { protocol ->
                 protocol.status(name,arrayOf("MESSAGES","UIDNEXT","UIDVALIDITY","HIGHESTMODSEQ"))
             } as? org.eclipse.angus.mail.imap.protocol.Status ?: return null
-            if (status.highestmodseq <= 0) return null
+            if (status.highestmodseq <= 0 || status.uidvalidity <= 0 || status.uidnext <= 0 || status.total < 0) return null
             FolderStatus(status.uidvalidity,status.uidnext,status.total,status.highestmodseq)
         }
+    }
+
+    override fun syncPage(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot {
+        val previous = cache?.locations?.checkpoint(account,"INBOX")
+        if (previous?.modSeq != null) {
+            // Do not publish a partial delta if the server rejects an extension or changed generations.
+            val page = try { withStore(account,background=true) { store -> delta(account,store,limit) } }
+                catch (_: ApiException) { null }
+            if (page != null) {
+                try { page.messages.chunked(25).forEach(publish) }
+                catch (e: Exception) { snapshotMemos.remove(account.view.id); throw e }
+                return page
+            }
+            snapshotMemos.remove(account.view.id)
+        }
+        // A memo alone cannot prove that the caller persisted the last page.
+        if (previous == null) snapshotMemos.remove(account.view.id)
+        return snapshot(account,limit,publish)
+    }
+
+    private fun delta(account: StoredAccount, store: Store, limit: Int): MailboxSnapshot? {
+        if (store !is IMAPStore) return null
+        val locations = cache?.locations ?: return null
+        val fingerprint = connectionFingerprint(account)
+        val memo = snapshotMemos[account.view.id]?.takeIf {
+            it.fingerprint == fingerprint && System.currentTimeMillis() - it.listedAt < FOLDER_LIST_TTL_MS
+        } ?: listFolders(store,fingerprint)
+        val statuses = folderStatuses(store,listOfNotNull("INBOX",memo.sentName)) ?: return null
+        val qresync = store.hasCapability("QRESYNC")
+        val changed = mutableListOf<MessageSummary>()
+        val gone = mutableSetOf<String>()
+        val checkpoints = mutableListOf<FolderCheckpoint>()
+        for ((name,status) in statuses) {
+            val old = locations.checkpoint(account,name) ?: return null
+            val cursor = old.position ?: return null
+            val seq = old.modSeq ?: return null
+            if (cursor.uidValidity != status.uidValidity || cursor.nextUid > status.uidNext || seq > status.modSeq) return null
+            if (seq == status.modSeq && cursor.nextUid == status.uidNext) continue
+            val known = locations.knownUids(account,name,cursor.uidValidity)
+            if (known.isEmpty() && status.messages == 0) {
+                checkpoints.add(FolderCheckpoint(name,InboxPosition(status.uidValidity,status.uidNext),status.modSeq))
+                continue
+            }
+            if (known.isEmpty() || known.size > 5000) return null
+            val folder = store.getFolder(name) as IMAPFolder
+            try {
+                val uids = known.keys.sorted().toLongArray()
+                val events = folder.open(Folder.READ_ONLY,if (qresync) ResyncData(cursor.uidValidity,seq,uids)
+                    else ResyncData.CONDSTORE).orEmpty()
+                if (folder.uidValidity != cursor.uidValidity || folder.highestModSeq < status.modSeq) return null
+                val updates = linkedMapOf<Long,Message>()
+                if (qresync) {
+                    for (event in events) when (event) {
+                        is MessageVanishedEvent -> event.getUIDs().forEach { known[it]?.let(gone::add) }
+                        is jakarta.mail.event.MessageChangedEvent -> updates[folder.getUID(event.message)] = event.message
+                    }
+                } else {
+                    // CHANGEDSINCE alone cannot describe expunges. Probe stored UIDs without loading bodies.
+                    if (status.uidNext > 1) for (msg in folder.getMessagesByUIDChangedSince(1,status.uidNext-1,seq))
+                        updates[folder.getUID(msg)] = msg
+                    for (batch in uids.asList().chunked(250)) {
+                        val present = folder.getMessagesByUID(batch.toLongArray()).filterNotNull().mapTo(hashSetOf(),folder::getUID)
+                        batch.filterNot { it in present }.mapNotNullTo(gone) { known[it] }
+                    }
+                }
+                if (cursor.nextUid < status.uidNext) {
+                    val arrivals = folder.getMessagesByUID(cursor.nextUid,status.uidNext-1)
+                    if (arrivals.size > limit) return null
+                    for (msg in arrivals) updates[folder.getUID(msg)] = msg
+                }
+                val relevant = updates.filterKeys { it in known || it in cursor.nextUid until status.uidNext }
+                val sent = name != "INBOX"
+                val headers = readSummaries(account,folder,relevant.values.toTypedArray(),
+                    flags=FolderFlags(sent,sent && memo.sentInTrash))
+                changed.addAll(if (sent) headers.map { it.copy(unread=false) } else headers)
+                checkpoints.add(FolderCheckpoint(name,InboxPosition(status.uidValidity,status.uidNext),status.modSeq))
+            } finally { if (folder.isOpen) folder.close(false) }
+        }
+        snapshotMemos[account.view.id] = memo.copy(statuses=statuses)
+        val warnings = if (memo.sentName == null) listOf("未找到已发送文件夹；在信屿发送的邮件仍会保留在对话中") else emptyList()
+        return MailboxSnapshot(changed,warnings,missingLocators=gone,checkpoints=checkpoints,positionsOnly=true)
     }
 
     override fun snapshot(account: StoredAccount, limit: Int, publish: (List<MessageSummary>) -> Unit): MailboxSnapshot = withStore(account,background=true) { store ->
@@ -432,10 +542,40 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         val inbox = store.getFolder("INBOX")
         val cached = cache?.headers(account.ownerId,account.view.id).orEmpty()
         val list = mutableListOf<MessageSummary>(); val warnings = mutableListOf<String>();val missing=mutableSetOf<String>()
+        val checkpoints = mutableListOf<FolderCheckpoint>()
+        fun reconcile(folder: Folder, recent: List<MessageSummary>) {
+            val imap = folder as IMAPFolder
+            val validity = imap.uidValidity
+            val next = imap.uidNext
+            if (validity <= 0 || next <= 0) return
+            val remote = recent.map { ids.decode(it.id).uid }.toSet()
+            // Only use a complete, bounded sequence window. A truncated FETCH or a new
+            // delivery beyond the observed upper bound must never evict another message.
+            val count = imap.messageCount
+            if (remote.size != minOf(count,limit) || remote.any { it <= 0 || it >= next }) return
+            val first = if (count <= limit) 1L else remote.minOrNull() ?: return
+            val previous = cache?.locations?.checkpoint(account,folder.fullName)?.position
+            var covered = first
+            if (previous != null && previous.uidValidity == validity && previous.nextUid < first) {
+                // A long disconnect can leave an entire UID range below the newest page.
+                // Publish it before certifying the new cursor, including on non-IDLE servers.
+                val sent = folder.fullName != "INBOX"
+                val flags = if (sent) FolderFlags(true,memo.sentInTrash) else memo.inboxFlags
+                val gap = imap.getMessagesByUID(previous.nextUid,first-1)
+                for (batch in gap.asList().chunked(25)) {
+                    val headers = readSummaries(account,folder,batch.toTypedArray(),cached=cached,flags=flags)
+                    publish(if (sent) headers.map { it.copy(unread=false) } else headers)
+                }
+                covered = previous.nextUid
+            }
+            cache?.locations?.missingInWindow(account,folder.fullName,validity,first,next,remote)?.let(missing::addAll)
+            checkpoints.add(FolderCheckpoint(folder.fullName,InboxPosition(validity,next),statuses?.get(folder.fullName)?.modSeq,firstUid=covered))
+        }
         var complete = true
         try {
             inbox.open(Folder.READ_ONLY)
             val recent = readSummaries(account,inbox,limit,cached,memo.inboxFlags)
+            reconcile(inbox,recent)
             list.addAll(recent)
             publish(recent)
             val checked = checkCachedUnread(account,inbox,cached.values,recent.mapTo(hashSetOf()) { it.id })
@@ -456,8 +596,10 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             val sentFlags = FolderFlags(outgoing=true,inTrash=memo.sentInTrash)
             sent.open(Folder.READ_ONLY)
             val outgoing = readSummaries(account,sent,limit,cached,sentFlags).map { it.copy(unread=false) }
-            list.addAll(outgoing)
+            // A failed Sent write must not certify a cursor for rows that never committed.
             publish(outgoing)
+            reconcile(sent,outgoing)
+            list.addAll(outgoing)
         } catch (_: Exception) {
             complete = false
             warnings.add("暂时无法同步已发送文件夹，已保留现有对话")
@@ -466,7 +608,7 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         // A failed Sent read lists folders again next time; only a complete read can skip an unchanged mailbox.
         if (complete) snapshotMemos[account.view.id] = memo.copy(statuses=statuses)
         else snapshotMemos.remove(account.view.id)
-        MailboxSnapshot(list,warnings,missing)
+        MailboxSnapshot(list,warnings,missing,checkpoints,positionsOnly=true)
     }
     override fun history(account: StoredAccount, query: HistoryQuery): HistoryBatch = withStore(account,retryRead=true) { store ->
         val messages = mutableListOf<MessageSummary>()
@@ -598,7 +740,7 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         recentIds: Set<String>): MailboxSnapshot {
         val uidFolder=folder as IMAPFolder
         val unread = cached.filter {
-            it.folder == folder.fullName && it.unread && !it.outgoing && it.id !in recentIds && !it.id.startsWith("local:")
+            it.folder == folder.fullName && it.unread && !it.outgoing && it.id !in recentIds && !it.id.startsWith("local:") && !it.id.startsWith("pending:")
         }
         val missing=mutableSetOf<String>();val refreshed=mutableListOf<MessageSummary>()
         val valid=unread.mapNotNull { summary ->
@@ -720,7 +862,8 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         return located.map { (message,id) ->
             val header = headers[id]?.copy(accountName=account.view.name,accountEmail=account.view.email,
                 unread=!roles.outgoing && !message.isSet(Flags.Flag.SEEN),outgoing=roles.outgoing,
-                starred=message.isSet(Flags.Flag.FLAGGED),inTrash=roles.inTrash)
+                starred=message.isSet(Flags.Flag.FLAGGED),inTrash=roles.inTrash,
+                folderRoles=roles.role?.let { mapOf(f.fullName to it) }.orEmpty())
                 ?: summary(account,f,message,id,flags=roles)
             if (filenames && header.attachmentNames == null)
                 header.copy(attachmentNames=knownNames[id] ?: attachmentNames(message)) else header
@@ -778,7 +921,8 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             headerAddresses(metadata,"Bcc"),flags.outgoing,
             metadata.getHeader("X-MailIsle-Request-ID")?.firstOrNull()?.trim()?.takeIf { value ->
                 value.length == 36 && runCatching { java.util.UUID.fromString(value).toString().equals(value,true) }.getOrDefault(false)
-            },starred=message.isSet(Flags.Flag.FLAGGED),inTrash=flags.inTrash)
+            },starred=message.isSet(Flags.Flag.FLAGGED),inTrash=flags.inTrash,
+            folderRoles=flags.role?.let { mapOf(folder.fullName to it) }.orEmpty())
     }
     private fun find(folder: Folder, locator: MessageLocator): Message {
         if (locator.remoteId != null) throw ApiException(400, "邮件协议标识不匹配，请刷新列表")
@@ -937,52 +1081,188 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
             it.attributes.none { a -> a.lowercase(java.util.Locale.ROOT) in nonSpamRoles } } }
         .singleOrNull()
 
-    override fun trash(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
-        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
-        val target=trashDestination(selectableFolders(store))
-            ?: throw ApiException(422,"未能确定原邮箱的垃圾箱，请在原邮箱中操作")
-        if (target.fullName == source.fullName || trashFolder(source)) throw ApiException(422,"邮件已在垃圾箱中，请从邮件视图打开垃圾箱执行永久删除")
-        val message=find(source,locator)
-        try { moveMessageToTrash(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS")) }
-        catch (e: ApiException) { throw e }
-        catch (_: Exception) { throw ApiException(502,"移入垃圾箱的结果待确认，请刷新并检查原邮箱后再操作") }
+    override fun trash(account: StoredAccount, locator: MessageLocator) {
+        relocate(account,locator,BatchMailAction.TRASH,null)
     }
-    override fun archive(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
-        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
-        val target=archiveDestination(selectableFolders(store)) ?: run {
-            // Providers like QQ Mail / Exmail don't ship a default \Archive folder; create one on first archive.
-            val candidate = store.defaultFolder.getFolder("Archive")
-            if (candidate.exists() || runCatching { candidate.create(Folder.HOLDS_MESSAGES) }.getOrDefault(false)) {
+    override fun archive(account: StoredAccount, locator: MessageLocator) {
+        relocate(account,locator,BatchMailAction.ARCHIVE,null)
+    }
+    override fun markSpam(account: StoredAccount, locator: MessageLocator) {
+        relocate(account,locator,BatchMailAction.SPAM,null)
+    }
+    override fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) {
+        relocate(account,locator,BatchMailAction.MOVE,targetFolder)
+    }
+    private data class Destination(val fingerprint: String, val path: String, val role: String, val listed: Long)
+    private val destinations = ConcurrentHashMap<Pair<String,BatchMailAction>,Destination>()
+
+    private fun clearRoles(account: StoredAccount) {
+        snapshotMemos.remove(account.view.id)
+        destinations.keys.removeIf { it.first == account.view.id }
+    }
+
+    private fun resolveDestination(account: StoredAccount, source: Folder, store: IMAPStore, action: BatchMailAction,
+                                   target: String?): Pair<Folder,String> {
+        val key = account.view.id to action
+        val fingerprint = connectionFingerprint(account)
+        if (action == BatchMailAction.TRASH && trashFolder(source))
+            throw ApiException(422,"邮件已在垃圾箱中，请从邮件视图打开垃圾箱执行永久删除")
+        destinations[key]?.takeIf { it.fingerprint == fingerprint && System.currentTimeMillis()-it.listed < FOLDER_LIST_TTL_MS }?.let {
+            val folder = store.getFolder(it.path)
+            if (folder.exists() && folder.type and Folder.HOLDS_MESSAGES != 0) {
+                if (folder.fullName == source.fullName) throw ApiException(409,"邮件已在目标文件夹中")
+                return folder to it.role
+            }
+            destinations.remove(key,it)
+        }
+        val folders = selectableFolders(store)
+        val destination = when (action) {
+            BatchMailAction.TRASH -> {
+                trashDestination(folders) ?: throw ApiException(422,"未能确定原邮箱的垃圾箱，请在原邮箱中操作")
+            }
+            BatchMailAction.ARCHIVE -> archiveDestination(folders) ?: run {
+                val candidate = store.defaultFolder.getFolder("Archive")
+                if (!candidate.exists() && !runCatching { candidate.create(Folder.HOLDS_MESSAGES) }.getOrDefault(false))
+                    throw ApiException(422,"未能确定或创建原邮箱的归档文件夹，请使用“移动到文件夹”手动选择")
                 candidate
-            } else null
-        } ?: throw ApiException(422,"未能确定或创建原邮箱的归档文件夹，请使用“移动到文件夹”手动选择")
-        if (target.fullName == source.fullName) throw ApiException(409,"邮件已在归档文件夹中")
-        val message=find(source,locator)
-        try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),"归档文件夹") }
-        catch (e: ApiException) { throw e }
-        catch (_: Exception) { throw ApiException(502,"归档结果待确认，请刷新并检查原邮箱后再操作") }
+            }
+            BatchMailAction.SPAM -> spamDestination(folders) ?: throw ApiException(422,"未能确定原邮箱的垃圾邮件文件夹")
+            BatchMailAction.MOVE -> folders.firstOrNull { it.fullName == target?.trim() }
+                ?: throw ApiException(404,"目标文件夹不存在，请刷新文件夹列表")
+            else -> error("Not a move")
+        }
+        val path = destination.fullName
+        if (path == source.fullName) throw ApiException(409,"邮件已在目标文件夹中")
+        val role = when {
+            action == BatchMailAction.TRASH || trashFolder(destination) -> "trash"
+            action == BatchMailAction.SPAM || spamFolder(destination) -> "junk"
+            action == BatchMailAction.ARCHIVE || archiveFolder(destination) -> "archive"
+            path.equals("INBOX",true) -> "inbox"
+            sentFolder(destination) -> "sent"
+            draftsFolder(destination) -> "drafts"
+            else -> "custom"
+        }
+        if (action != BatchMailAction.MOVE) destinations[key] = Destination(fingerprint,path,role,System.currentTimeMillis())
+        return destination to role
     }
-    override fun markSpam(account: StoredAccount, locator: MessageLocator) = withFolder(account,locator.folder,true) { source,_ ->
-        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
-        val target=spamDestination(selectableFolders(store))
-            ?: throw ApiException(422,"未能确定原邮箱的垃圾邮件文件夹，请在原邮箱中操作")
-        if (target.fullName == source.fullName) throw ApiException(409,"邮件已在垃圾邮件文件夹中")
-        val message=find(source,locator)
-        try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),"垃圾邮件文件夹") }
-        catch (e: ApiException) { throw e }
-        catch (_: Exception) { throw ApiException(502,"标记垃圾邮件的结果待确认，请刷新并检查原邮箱后再操作") }
+
+    override fun batch(account: StoredAccount, locators: List<MessageLocator>, action: BatchMailAction,
+                       target: String?): Map<MessageLocator,MailOutcome> {
+        val first = locators.first()
+        if (locators.any { it.remoteId != null || it.accountId != account.view.id || it.folder != first.folder ||
+                it.uidValidity != first.uidValidity || it.uid !in 1..4294967295L }) throw ApiException(409,"邮件位置无效")
+        return withFolder(account,first.folder,true) { source,_ ->
+            val folder = source as IMAPFolder
+            if (folder.uidValidity != first.uidValidity) throw ApiException(409,"文件夹已变化，请刷新后重试")
+            val store = folder.store as IMAPStore
+            val before = readCachedFlags(folder,locators.map { it.uid }.toSet())
+            val active = locators.filter { before[it.uid]?.contains(Flags.Flag.DELETED) == false }.sortedBy { it.uid }
+            val rejected = MailOutcome(error="邮件位置已变化，请刷新")
+            if (active.isEmpty()) return@withFolder locators.associateWith { rejected }
+            val uids = UIDSet.toString(UIDSet.createUIDSets(active.map { it.uid }.toLongArray()))
+            if (action == BatchMailAction.MARK_READ || action == BatchMailAction.MARK_UNREAD) {
+                val seen = action == BatchMailAction.MARK_READ
+                val sign = if (seen) "+" else "-"
+                folder.doCommand { it.simpleCommand("UID STORE $uids ${sign}FLAGS.SILENT (\\Seen)",null); null }
+                val flags = readCachedFlags(folder,active.map { it.uid }.toSet())
+                return@withFolder locators.associateWith {
+                    if (flags[it.uid]?.contains(Flags.Flag.SEEN) == seen) MailOutcome() else rejected
+                }
+            }
+            val (dest,role) = resolveDestination(account,source,store,action,target)
+            val path = dest.fullName
+            val move = store.hasCapability("MOVE")
+            if (!move && (!store.hasCapability("UIDPLUS") || !folder.permanentFlags.contains(Flags.Flag.DELETED)))
+                throw ApiException(422,"服务器未提供安全移动能力")
+            var mapped = emptyMap<Long,MessageLocator>()
+            folder.doCommand { protocol ->
+                val args = Argument().writeAtom(uids)
+                if (protocol.supportsUtf8()) args.writeString(path,Charsets.UTF_8)
+                else args.writeString(org.eclipse.angus.mail.imap.protocol.BASE64MailboxEncoder.encode(path))
+                val replies = protocol.command(if (move) "UID MOVE" else "UID COPY",args)
+                protocol.notifyResponseHandlers(replies)
+                protocol.handleResult(replies.last())
+                val receiptLines = replies.map { it.toString() }
+                mapped = copyReceipts(receiptLines,active,path)
+                if (move && mapped.isEmpty() && receiptLines.any { it.contains("[COPYUID ",true) })
+                    throw ApiException(502,"目标 UID 映射不完整，请刷新并核对邮箱")
+                if (!move) {
+                    if (mapped.size != active.size)
+                        throw ApiException(502,"目标副本未全部确认，原件未移除，请核对邮箱")
+                    protocol.simpleCommand("UID STORE $uids +FLAGS.SILENT (\\Deleted)",null)
+                    protocol.uidexpunge(UIDSet.createUIDSets(active.map { it.uid }.toLongArray()))
+                }
+                null
+            }
+            val left = readCachedFlags(folder,active.map { it.uid }.toSet())
+            locators.associateWith {
+                if (it !in active || it.uid in left || (mapped.isNotEmpty() && it.uid !in mapped)) rejected
+                else MailOutcome(MailMove(mapped[it.uid],path,mapOf(path to role)))
+            }
+        }
     }
-    override fun move(account: StoredAccount, locator: MessageLocator, targetFolder: String) = withFolder(account,locator.folder,true) { source,_ ->
-        val store=source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
-        val destination = targetFolder.trim()
-        val target = selectableFolders(store).firstOrNull { it.fullName == destination }
-            ?: throw ApiException(404,"目标文件夹不存在，请刷新文件夹列表")
-        if (target.fullName == source.fullName) throw ApiException(409,"邮件已在该文件夹中")
-        val message=find(source,locator)
-        try { moveMessageSafely(source as IMAPFolder,target,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),target.name) }
-        catch (e: ApiException) { throw e }
-        catch (_: Exception) { throw ApiException(502,"移动邮件的结果待确认，请刷新并检查原邮箱后再操作") }
+
+    override fun relocate(account: StoredAccount, locator: MessageLocator, action: BatchMailAction, target: String?): MailMove =
+        withFolder(account,locator.folder,true) { source,_ ->
+            val store = source.store as? IMAPStore ?: throw ApiException(422,"此服务器暂不支持安全移动邮件")
+            val (destination,role) = resolveDestination(account,source,store,action,target)
+            val path = destination.fullName
+            val message = find(source,locator)
+            val receipt = try {
+                moveMessageSafely(source as IMAPFolder,destination,message,store.hasCapability("MOVE"),store.hasCapability("UIDPLUS"),path)
+            } catch (e: ApiException) { throw e }
+            catch (_: Exception) { throw ApiException(502,"移动结果待确认，请刷新并检查原邮箱后再操作") }
+            val next = receipt?.takeIf { it.uidvalidity > 0 && it.uid > 0 }
+                ?.let { MessageLocator(locator.accountId,path,it.uidvalidity,it.uid) }
+            MailMove(next,path,mapOf(path to role))
+        }
+    override fun trashSnapshot(account: StoredAccount): TrashSnapshot = withStore(account) { store ->
+        val folder = trashDestination(selectableFolders(store)) as? IMAPFolder
+            ?: throw ApiException(422,"无法确定唯一的垃圾箱")
+        folder.open(Folder.READ_ONLY)
+        try {
+            val generation = folder.uidValidity
+            val count = folder.messageCount
+            if (generation <= 0) throw ApiException(422,"垃圾箱缺少持久标识")
+            val result = mutableListOf<MessageLocator>()
+            for (start in 1..count step 250) {
+                val messages = folder.getMessages(start,minOf(start+249,count))
+                folder.fetch(messages,FetchProfile().apply { add(UIDFolder.FetchProfileItem.UID) })
+                for (message in messages) {
+                    val uid = folder.getUID(message)
+                    if (uid <= 0) throw ApiException(409,"垃圾箱已变化，请刷新后重试")
+                    result.add(MessageLocator(account.view.id,folder.fullName,generation,uid))
+                }
+            }
+            if (folder.messageCount != count || result.distinct().size != count)
+                throw ApiException(409,"垃圾箱已变化，请重新确认")
+            TrashSnapshot(result)
+        } finally { if (folder.isOpen) folder.close(false) }
     }
+
+    override fun deleteTrash(account: StoredAccount, selected: List<MessageLocator>, verifyOnly: Boolean): Set<MessageLocator> =
+        withFolder(account,selected.first().folder,true) { source,_ ->
+            val folder = source as IMAPFolder
+            val store = folder.store as IMAPStore
+            if (trashDestination(selectableFolders(store))?.fullName != folder.fullName || selected.any {
+                    it.accountId != account.view.id || it.remoteId != null || it.folder != folder.fullName ||
+                        it.uidValidity != folder.uidValidity || it.uid !in 1..4294967295L
+                }) throw ApiException(409,"只能永久删除当前垃圾箱里的邮件")
+            if (!store.hasCapability("UIDPLUS") || !folder.permanentFlags.contains(Flags.Flag.DELETED))
+                throw ApiException(422,"原邮箱不支持安全批量永久删除")
+            val uids = selected.map { it.uid }.toSortedSet()
+            if (readCachedFlags(folder,uids).keys != uids) throw ApiException(409,"邮件位置已变化，请重新确认")
+            if (verifyOnly) return@withFolder emptySet()
+            val sets = UIDSet.createUIDSets(uids.toLongArray())
+            folder.doCommand { protocol ->
+                protocol.simpleCommand("UID STORE ${UIDSet.toString(sets)} +FLAGS.SILENT (\\Deleted)",null)
+                protocol.uidexpunge(sets)
+                null
+            }
+            val remaining = readCachedFlags(folder,uids)
+            selected.filterTo(mutableSetOf()) { it.uid !in remaining }
+        }
+
     override fun permanentlyDelete(account: StoredAccount, locator: MessageLocator) =
         withFolder(account,locator.folder,true) { source,_ ->
             val folder = source as IMAPFolder
@@ -1082,18 +1362,47 @@ private val nonSpamRoles = setOf("\\inbox","\\all","\\archive","\\drafts","\\sen
 internal fun moveMessageToTrash(source: IMAPFolder, target: Folder, message: Message, move: Boolean, uidPlus: Boolean) =
     moveMessageSafely(source, target, message, move, uidPlus, "垃圾箱")
 
-internal fun moveMessageSafely(source: IMAPFolder, target: Folder, message: Message, move: Boolean, uidPlus: Boolean, targetLabel: String) {
+internal fun moveMessageSafely(source: IMAPFolder, target: Folder, message: Message, move: Boolean, uidPlus: Boolean, targetLabel: String): org.eclipse.angus.mail.imap.AppendUID? {
     val selected=arrayOf(message)
     if (move) {
+        if (uidPlus) return source.moveUIDMessages(selected,target)?.singleOrNull()
         source.moveMessages(selected,target)
+        return null
     } else if (uidPlus) {
         // Verify the destination UID before touching the original, then expunge only this UID.
         val copied=source.copyUIDMessages(selected,target)
-        if (copied == null || copied.size != 1 || copied[0] == null || copied[0].uid <= 0)
+        if (copied == null || copied.size != 1 || copied[0] == null || copied[0].uid <= 0 || copied[0].uidvalidity <= 0)
             throw ApiException(502,"${targetLabel}副本未获确认，原邮件未移除，请检查原邮箱后重试")
         message.setFlag(Flags.Flag.DELETED,true)
         source.expunge(selected)
+        return copied[0]
     } else {
         throw ApiException(422,"服务器未提供安全移动能力，请在原邮箱中操作")
     }
+}
+
+/** Bound expansion by the request size. Accept repeated pairs only if the result is a complete bijection. */
+internal fun copyReceipts(replies: List<String>, selected: List<MessageLocator>, path: String): Map<Long,MessageLocator> {
+    val match = replies.firstNotNullOfOrNull {
+        Regex("""\[COPYUID (\d+) ([0-9,:]+) ([0-9,:]+)]""",RegexOption.IGNORE_CASE).find(it)
+    } ?: return emptyMap()
+    val validity = match.groupValues[1].toLongOrNull()?.takeIf { it in 1..4294967295L } ?: return emptyMap()
+    fun expand(encoded: String): List<Long>? {
+        val result = mutableListOf<Long>()
+        for (part in encoded.split(',')) {
+            val range = part.split(':')
+            val a = range.first().toLongOrNull() ?: return null
+            val b = range.last().toLongOrNull() ?: return null
+            if (a !in 1..4294967295L || b !in a..4294967295L || range.size > 2 ||
+                b-a+1 > selected.size*2-result.size) return null
+            result.addAll(a..b)
+        }
+        return result
+    }
+    val source = expand(match.groupValues[2]) ?: return emptyMap()
+    val dest = expand(match.groupValues[3]) ?: return emptyMap()
+    if (source.size != dest.size || source.toSet() != selected.map { it.uid }.toSet()) return emptyMap()
+    val pairs = source.zip(dest).distinct()
+    if (pairs.size != selected.size || dest.distinct().size != selected.size) return emptyMap()
+    return pairs.associate { (uid,to) -> uid to MessageLocator(selected.first().accountId,path,validity,to) }
 }

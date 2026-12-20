@@ -7,6 +7,7 @@ import {
   formatBytes,
   formatDayDivider,
   formatMailTime,
+  isArchivedMail,
   generateUuid,
   normalizeReplySubject
 } from '~/utils/format'
@@ -62,6 +63,14 @@ async function applySnooze(until: number | null) {
     await mail.snoozeConversation(props.conversation.id, until)
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+  }
+}
+
+async function toggleArchive() {
+  try {
+    await mail.archiveConversation(props.conversation.id, !props.conversation.archived)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '会话归档失败', 'error')
   }
 }
 
@@ -334,7 +343,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="flex items-center gap-1.5">
+      <div class="flex max-w-[55%] flex-wrap items-center justify-end gap-1.5 sm:max-w-none">
+        <button
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          title="仅整理会话列表，保留原邮件"
+          @click="toggleArchive"
+        >
+          {{ conversation.archived ? '恢复会话' : '归档会话' }}
+        </button>
         <div class="relative">
           <button
             type="button"
@@ -506,7 +523,9 @@ onBeforeUnmount(() => {
                   >
                     阅读原文
                   </button>
+                  <span v-if="isArchivedMail(row.entry.summary)">已归档</span>
                   <button
+                    v-else
                     type="button"
                     class="hover:text-[#142e2a]"
                     @click="mail.archiveConversationMessage(conversation.id, row.entry.id)"

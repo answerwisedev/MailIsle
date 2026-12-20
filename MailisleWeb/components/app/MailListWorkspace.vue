@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { inboxCounts } from '~/utils/changes'
+import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { BatchMailAction, MessageSummary } from '~/types/mailisle'
-import { formatAddress, formatMailTime } from '~/utils/format'
+import { formatAddress, formatMailTime, isArchivedMail } from '~/utils/format'
 
 const emit = defineEmits<{
   openMessage: [summary: MessageSummary]
 }>()
 
+const auth = useAuthStore()
 const mail = useMailStore()
 
 const filterUnread = ref(false)
@@ -21,6 +24,7 @@ const focusedId = ref<string | null>(null)
 const compactDensity = ref(false)
 const showShortcutsModal = ref(false)
 const contextMenu = ref<{ x: number; y: number; msg: MessageSummary } | null>(null)
+let searchVersion = 0
 const fullTextMode = ref(false)
 const fullTextSearching = ref(false)
 const fullTextResults = ref<MessageSummary[]>([])
@@ -47,7 +51,9 @@ async function onLabelFilterChange(id: string) {
     return
   }
   try {
-    labelResults.value = await mail.getMessagesForLabel(id)
+    const request = ++searchVersion
+    const results = await mail.getMessagesForLabel(id)
+    if (filterLabelId.value === id && request === searchVersion) labelResults.value = results
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '加载标签邮件失败', 'error')
   }
@@ -95,6 +101,33 @@ const activeFolderObj = computed(() =>
   currentFolders.value.find(f => f.path === mail.selectedFolder) || null
 )
 
+const trashAccount = computed(() => activeFolderObj.value?.inTrash
+  ? mail.accounts.find(account => account.id === mail.selectedMailAccountId) : undefined)
+
+async function emptyTrash() {
+  const account = trashAccount.value
+  if (!account || batchBusy.value) return
+  const folder = mail.selectedFolder
+  batchBusy.value = true
+  try {
+    const preview = await auth.api.trashPreview(account.id)
+    if (trashAccount.value?.id !== account.id || trashAccount.value.updatedAt !== account.updatedAt ||
+        mail.selectedFolder !== folder) return
+    const kept = preview.protectedCount ? `另有 ${preview.protectedCount} 封同时位于其他文件夹，将保留。` : ''
+    if (!preview.count) {
+      mail.showToast(kept || '垃圾箱为空', 'info')
+      return
+    }
+    if (!window.confirm(`清空 ${account.email} 的垃圾箱？将永久删除 ${preview.count} 封邮件，包括当前页面之外的邮件，无法撤销。${kept}`)) return
+    resetSearch()
+    await mail.emptyTrash(account.id, preview.confirmation)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : '清空结果未确认，请刷新核对', 'error')
+  } finally {
+    batchBusy.value = false
+  }
+}
+
 async function handleCreateFolder() {
   if (!mail.selectedMailAccountId) return
   const name = window.prompt('请输入新建文件夹名称：')
@@ -121,26 +154,41 @@ async function handleDeleteFolder() {
   }
 }
 
+function resetSearch() {
+  searchVersion++
+  selectedIds.value = []
+  fullTextMode.value = false
+  fullTextSearching.value = false
+  fullTextResults.value = []
+  quickSearch.value = ''
+  filterLabelId.value = ''
+  labelResults.value = []
+}
+
 async function runLocalFullTextSearch() {
+  const current = ++searchVersion
   const q = quickSearch.value.trim()
   if (!q) {
-    fullTextMode.value = false
-    fullTextResults.value = []
+    resetSearch()
     return
   }
-  fullTextMode.value = true
   fullTextSearching.value = true
   try {
-    fullTextResults.value = await mail.searchLocalMessages({
+    const results = await mail.searchLocalMessages({
       q,
       accountId: mail.selectedMailAccountId,
       hasAttachment: filterAttachments.value,
       unreadOnly: filterUnread.value
     })
+    if (current !== searchVersion || q !== quickSearch.value.trim()) return
+    filterLabelId.value = ''
+    fullTextMode.value = true
+    fullTextResults.value = results
+    selectedIds.value = []
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '全文搜索失败', 'error')
+    if (current === searchVersion) mail.showToast(err instanceof Error ? err.message : '全文搜索失败', 'error')
   } finally {
-    fullTextSearching.value = false
+    if (current === searchVersion) fullTextSearching.value = false
   }
 }
 
@@ -224,17 +272,26 @@ const allVisibleSelected = computed(
 )
 
 watch(
-  () => mail.mailMessages,
+  () => filteredMessages.value,
   (list) => {
     const valid = new Set(list.map(m => m.id))
     selectedIds.value = selectedIds.value.filter(id => valid.has(id))
   }
 )
 
+watch(() => mail.locationRevision, () => {
+  if (filterLabelId.value) void onLabelFilterChange(filterLabelId.value)
+  else if (fullTextMode.value || fullTextSearching.value) void runLocalFullTextSearch()
+})
+
 function toggleSelect(id: string) {
   if (selectedSet.value.has(id)) {
     selectedIds.value = selectedIds.value.filter(item => item !== id)
   } else {
+    if (selectedIds.value.length >= 50) {
+      mail.showToast('每次最多选择 50 封', 'info')
+      return
+    }
     selectedIds.value = [...selectedIds.value, id]
   }
 }
@@ -252,8 +309,21 @@ async function runBatch(action: BatchMailAction, folder?: string) {
   showBatchMoveMenu.value = false
   batchBusy.value = true
   try {
-    await mail.batchMail(selectedIds.value, action, folder)
-    selectedIds.value = []
+    const ids = [...selectedIds.value]
+    if (action === 'PERMANENT_DELETE') {
+      const account = trashAccount.value
+      if (!account || !ids.every(id => filteredMessages.value.some(m => m.id === id && m.inTrash && m.accountId === account.id))) {
+        throw new Error('只能选择当前垃圾箱内的邮件')
+      }
+      if (!window.confirm(`从 ${account.email} 永久删除选中的 ${ids.length} 封邮件？此操作无法撤销。`)) return
+    }
+    const result = await mail.batchMail(ids, action, folder)
+    const done = new Set(result.succeeded)
+    selectedIds.value = selectedIds.value.filter(id => !done.has(id))
+    if (action !== 'MARK_READ' && action !== 'MARK_UNREAD') {
+      fullTextResults.value = fullTextResults.value.filter(m => !done.has(m.id))
+      labelResults.value = labelResults.value.filter(m => !done.has(m.id))
+    }
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '批量操作失败', 'error')
   } finally {
@@ -262,7 +332,7 @@ async function runBatch(action: BatchMailAction, folder?: string) {
 }
 
 async function onAccountChange(accountId: string) {
-  selectedIds.value = []
+  resetSearch()
   const normalized = accountId || null
   if (normalized) {
     await mail.loadFolders(normalized).catch(() => {})
@@ -273,7 +343,7 @@ async function onAccountChange(accountId: string) {
 }
 
 async function onFolderChange(folderPath: string) {
-  selectedIds.value = []
+  resetSearch()
   await mail.loadMailList(mail.selectedMailAccountId, folderPath)
 }
 
@@ -324,6 +394,7 @@ async function quickSnooze(msg: MessageSummary) {
 }
 
 async function quickArchive(msg: MessageSummary) {
+  if (msg.inTrash || isArchivedMail(msg)) return
   try {
     await mail.archiveMail(msg.id)
   } catch (err) {
@@ -332,6 +403,7 @@ async function quickArchive(msg: MessageSummary) {
 }
 
 async function quickTrash(msg: MessageSummary) {
+  if (msg.inTrash) return
   try {
     await mail.trashMail(msg.id)
   } catch (err) {
@@ -460,25 +532,7 @@ function onWindowKeydown(e: KeyboardEvent) {
   }
 }
 
-const unreadByAccount = computed(() => {
-  const counts: Record<string, number> = {}
-  let total = 0
-  for (const c of mail.conversations) {
-    const n = c.unreadCount || 0
-    if (n <= 0) continue
-    total += n
-    counts[c.accountId] = (counts[c.accountId] || 0) + n
-  }
-  if (total === 0) {
-    for (const m of mail.mailMessages) {
-      if (m.unread && !m.inTrash) {
-        total += 1
-        counts[m.accountId] = (counts[m.accountId] || 0) + 1
-      }
-    }
-  }
-  return { total, byAccount: counts }
-})
+const unreadByAccount = computed(() => inboxCounts(mail.conversations, mail.mailMessages))
 
 function toggleCompactDensity() {
   compactDensity.value = !compactDensity.value
@@ -533,6 +587,9 @@ onBeforeUnmount(() => {
         </option>
       </select>
 
+      <button v-if="trashAccount" type="button" :disabled="batchBusy"
+        class="rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+        @click="emptyTrash">清空垃圾箱</button>
       <button
         v-if="mail.selectedMailAccountId"
         type="button"
@@ -612,7 +669,7 @@ onBeforeUnmount(() => {
         ref="searchInputRef"
         v-model="quickSearch"
         type="search"
-        placeholder="筛选或回车全文搜索（按 / 聚焦，支持 from: / has:attachment / is:unread）"
+        placeholder="回车搜索缓存全文，支持 from:、has:attachment、in:archive、in:trash、in:anywhere"
         class="min-w-[12rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
         @keyup.enter="runLocalFullTextSearch"
       >
@@ -630,7 +687,7 @@ onBeforeUnmount(() => {
         v-if="fullTextMode"
         type="button"
         class="rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 text-[#52635c]"
-        @click="fullTextMode = false; fullTextResults = []"
+        @click="resetSearch"
       >
         返回列表
       </button>
@@ -744,9 +801,9 @@ onBeforeUnmount(() => {
           type="button"
           class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
           :disabled="batchBusy"
-          @click="runBatch('TRASH')"
+          @click="runBatch(trashAccount ? 'PERMANENT_DELETE' : 'TRASH')"
         >
-          移入垃圾箱
+          {{ trashAccount ? '永久删除所选' : '移入垃圾箱' }}
         </button>
       </div>
       <button
@@ -957,7 +1014,7 @@ onBeforeUnmount(() => {
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('snooze')">
         <span>{{ isSnoozed(contextMenu.msg.id) ? '取消稍后提醒' : '稍后提醒…' }}</span><span class="text-[10px] text-[#52635c]">B</span>
       </button>
-      <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('archive')">
+      <button v-if="!contextMenu.msg.inTrash && !isArchivedMail(contextMenu.msg)" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('archive')">
         <span>归档</span><span class="text-[10px] text-[#52635c]">E</span>
       </button>
       <div class="my-1 border-t border-[#e6ede7]" />

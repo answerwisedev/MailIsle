@@ -79,6 +79,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "conversationView" to true,
         "conversationReadConfirmation" to true,
         "archive" to true,
+        "conversationArchive" to true,
         "spam" to true,
         "moveFolder" to true,
         "signatures" to true,
@@ -157,15 +158,24 @@ class ConversationController(private val service: ConversationService, mapper: O
      * Long poll: returns once the owner's cached mail or accounts change after [after], or after about 25 s.
      * Clients can sync less often when all mailboxes use IDLE (`live`) or a mix of IDLE and fast polling (`fastPolling`).
      */
-    @GetMapping("/changes") fun changes(@RequestParam(required=false) after: Long?, request: HttpServletRequest): ApiResponse<Map<String,Any>> {
+    @GetMapping("/changes") fun changes(@RequestParam(required=false) after: Long?, @RequestParam(defaultValue="false") delta: Boolean, request: HttpServletRequest): ApiResponse<Map<String,Any>> {
         val ownerId = owner(request).id
         val feed = changes ?: throw ApiException(501,"此服务未启用变更通知")
         push?.touch(ownerId)
         val revision = feed.await(ownerId,after,CHANGE_WAIT_MS)
         val monitoring = push?.monitoring(ownerId)
-        return ApiResponse(data=mapOf("revision" to revision,
+        val payload = mutableMapOf<String,Any>("revision" to revision,
             "live" to (monitoring == MailPushWatcher.Monitoring.IDLE),
-            "fastPolling" to (monitoring == MailPushWatcher.Monitoring.FAST_POLL)))
+            "fastPolling" to (monitoring == MailPushWatcher.Monitoring.FAST_POLL))
+        if (delta && after != null && after != revision) {
+            val contacts = feed.contacts(ownerId,after,revision)
+            if (contacts != null) {
+                val rows = service.list(ownerId,contacts)
+                payload["updated"] = rows
+                payload["removed"] = contacts - rows.map { it.id }.toSet()
+            } else payload["reset"] = true
+        }
+        return ApiResponse(data=payload)
     }
     @PostMapping("/sync") fun sync(@RequestParam(defaultValue="false") background: Boolean, request: HttpServletRequest) =
         ApiResponse(data=if (background) service.startSync(owner(request).id) else service.sync(owner(request).id))
@@ -208,21 +218,33 @@ class ConversationController(private val service: ConversationService, mapper: O
     }
     @PatchMapping("/{id}/messages/{messageId}/starred") fun starred(@PathVariable id: String, @PathVariable messageId: String,
         @Valid @RequestBody input: StarredInput, request: HttpServletRequest) = ApiResponse(data=service.starred(owner(request).id,id,messageId,input.starred!!))
-    @PostMapping("/{id}/messages/{messageId}/trash") fun trash(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.trash(owner(request).id,id,messageId); return ApiResponse(data=true)
+    @PostMapping("/{id}/messages/{messageId}/trash") fun trash(@PathVariable id: String, @PathVariable messageId: String,
+        @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.trash(owner(request).id,id,messageId)
+        return ApiResponse(data=if (receipt) result else true)
     }
-    @PostMapping("/{id}/messages/{messageId}/archive") fun archive(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.archive(owner(request).id,id,messageId); return ApiResponse(data=true)
+    @PostMapping("/{id}/messages/{messageId}/archive") fun archive(@PathVariable id: String, @PathVariable messageId: String,
+        @RequestParam(defaultValue="false") includeSummary: Boolean,
+        @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.archive(owner(request).id,id,messageId)
+        return ApiResponse(data=if (receipt) result else if (includeSummary) result.summary ?: true else true)
     }
-    @PostMapping("/{id}/messages/{messageId}/spam") fun spam(@PathVariable id: String, @PathVariable messageId: String, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.markSpam(owner(request).id,id,messageId); return ApiResponse(data=true)
+    @PostMapping("/{id}/messages/{messageId}/spam") fun spam(@PathVariable id: String, @PathVariable messageId: String, @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.markSpam(owner(request).id,id,messageId)
+        return ApiResponse(data=if (receipt) result else true)
     }
     @PostMapping("/{id}/messages/{messageId}/move") fun move(@PathVariable id: String, @PathVariable messageId: String,
-        @Valid @RequestBody input: MoveInput, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.move(owner(request).id,id,messageId,input.folder); return ApiResponse(data=true)
+        @Valid @RequestBody input: MoveInput, @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.move(owner(request).id,id,messageId,input.folder)
+        return ApiResponse(data=if (receipt) result else true)
     }
     @PatchMapping("/{id}/snooze") fun snooze(@PathVariable id: String, @RequestBody input: SnoozeInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.setSnooze(owner(request).id, id, input.until); return ApiResponse(data=true)
+    }
+    @PatchMapping("/{id}/archive") fun archiveConversation(@PathVariable id: String, @RequestBody input: ArchiveConversationInput,
+        request: HttpServletRequest): ApiResponse<Boolean> {
+        service.setArchived(owner(request).id,id,input.archived)
+        return ApiResponse(data=true)
     }
     @PatchMapping("/{id}/mute") fun mute(@PathVariable id: String, @RequestBody input: MuteInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.setMuted(owner(request).id, id, input.muted); return ApiResponse(data=true)
@@ -335,18 +357,29 @@ class MailController(private val service: MailService, private val send: SendSer
     @PatchMapping("/messages/{id}/starred") fun starred(@PathVariable id: String, @Valid @RequestBody input: StarredInput, request: HttpServletRequest): ApiResponse<Boolean> {
         service.starred(owner(request).id,id,input.starred!!); return ApiResponse(data = true)
     }
-    @PostMapping("/messages/{id}/trash") fun trash(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.trash(owner(request).id,id); return ApiResponse(data = true)
+    @PostMapping("/messages/{id}/trash") fun trash(@PathVariable id: String, @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.trash(owner(request).id,id)
+        return ApiResponse(data=if (receipt) result else true)
     }
-    @PostMapping("/messages/{id}/archive") fun archive(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.archive(owner(request).id,id); return ApiResponse(data = true)
+    @PostMapping("/messages/{id}/archive") fun archive(@PathVariable id: String, @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.archive(owner(request).id,id)
+        return ApiResponse(data=if (receipt) result else true)
     }
-    @PostMapping("/messages/{id}/spam") fun spam(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.markSpam(owner(request).id,id); return ApiResponse(data = true)
+    @PostMapping("/messages/{id}/spam") fun spam(@PathVariable id: String, @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.markSpam(owner(request).id,id)
+        return ApiResponse(data=if (receipt) result else true)
     }
-    @PostMapping("/messages/{id}/move") fun move(@PathVariable id: String, @Valid @RequestBody input: MoveInput, request: HttpServletRequest): ApiResponse<Boolean> {
-        service.move(owner(request).id,id,input.folder); return ApiResponse(data = true)
+    @PostMapping("/messages/{id}/move") fun move(@PathVariable id: String, @Valid @RequestBody input: MoveInput, @RequestParam(defaultValue="false") receipt: Boolean, request: HttpServletRequest): ApiResponse<Any> {
+        val result = service.move(owner(request).id,id,input.folder)
+        return ApiResponse(data=if (receipt) result else true)
     }
+    @PostMapping("/messages/undo/{token}") fun undo(@PathVariable token: String, request: HttpServletRequest) =
+        ApiResponse(data=service.undo(owner(request).id,token))
+    @GetMapping("/accounts/{id}/trash/preview") fun previewTrash(@PathVariable id: String, request: HttpServletRequest) =
+        ApiResponse(data=service.trashPreview(owner(request).id,id))
+    @PostMapping("/accounts/{id}/trash/empty") fun emptyTrash(@PathVariable id: String,
+        @Valid @RequestBody input: EmptyTrashInput, request: HttpServletRequest) =
+        ApiResponse(data=service.emptyTrash(owner(request).id,id,input))
     @PostMapping("/messages/batch") fun batch(@Valid @RequestBody input: BatchMailInput, request: HttpServletRequest): ApiResponse<BatchMailResult> =
         ApiResponse(data = service.batch(owner(request).id,input))
     @PostMapping("/messages/{id}/unsubscribe") fun unsubscribe(@PathVariable id: String, request: HttpServletRequest): ApiResponse<UnsubscribeResult> =

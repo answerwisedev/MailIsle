@@ -2402,6 +2402,53 @@ void main() {
     }
   });
 
+  testWidgets('a failed change snapshot retries even without another event', (
+    tester,
+  ) async {
+    final changed = Completer<http.Response>();
+    final held = Completer<http.Response>();
+    var failOnce = false;
+    var recovered = false;
+    final state = testState(
+      withAccount: true,
+      onConversationList: () async {
+        if (failOnce) {
+          failOnce = false;
+          return jsonResponse(null, 503);
+        }
+        return jsonResponse([
+          {...conversationJson, if (recovered) 'lastSubject': '重连后更新'},
+        ]);
+      },
+      onChanges: (request) => switch (request.url.queryParameters['after']) {
+        null => Future.value(jsonResponse({'revision': 7, 'live': true})),
+        '7' => changed.future,
+        _ => held.future,
+      },
+    );
+    addTearDown(state.dispose);
+    await state.start();
+    await state.authenticate('tester', 'fixture-password');
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    final previous = tester.binding.lifecycleState;
+    lifecycle(AppLifecycleState.resumed);
+    await tester.pumpWidget(MailIsleApp(state: state));
+    try {
+      await tester.pump();
+      failOnce = true;
+      changed.complete(jsonResponse({'revision': 8, 'live': true, 'reset': true}));
+      await tester.pump();
+      expect(failOnce, isFalse);
+      recovered = true;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(state.conversations.single.lastSubject, '重连后更新');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      lifecycle(previous ?? AppLifecycleState.resumed);
+    }
+  });
+
   testWidgets('a warm sync reads a preview only when the sync is slow', (
     tester,
   ) async {

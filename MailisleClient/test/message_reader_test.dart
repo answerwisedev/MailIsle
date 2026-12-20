@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:http/http.dart' as http;
@@ -171,6 +172,10 @@ void main() {
   testWidgets(
     'permanent deletion confirms one trash message and only removes it after success',
     (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final target = {
         ...messageJson,
         'folder': 'Trash',
@@ -214,6 +219,18 @@ void main() {
       );
       await tester.tap(find.text('待删除测试邮件'));
       await tester.pumpAndSettle();
+      for (final key in [
+        LogicalKeyboardKey.delete,
+        LogicalKeyboardKey.backspace,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+        expect(find.text('永久删除这封邮件？'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(deleted, isEmpty);
+        expect(state.messages, hasLength(2));
+      }
       Future<void> openConfirmation() async {
         await tester.tap(find.byTooltip('永久删除'));
         await tester.pumpAndSettle();

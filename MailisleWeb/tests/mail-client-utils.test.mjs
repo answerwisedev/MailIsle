@@ -10,6 +10,7 @@ import {
   extractTrailingRecipientQuery,
   extractVerificationCode,
   formatBytes,
+  isArchivedMail,
   isImageAttachment,
   isPdfAttachment,
   normalizeForwardSubject,
@@ -199,4 +200,162 @@ test('createMailisleApiClient sends Bearer token, handles 401, and enforces atta
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+test('archive status follows mailbox roles and respects an inbox membership', () => {
+  assert.equal(isArchivedMail({ folderRoles: { a: 'archive', b: 'custom' } }), true)
+  assert.equal(isArchivedMail({ folderRoles: { a: 'archive', b: 'inbox' } }), false)
+  assert.equal(isArchivedMail({}), false)
+})
+
+test('conversation archive and restore never call the mailbox move endpoint', async () => {
+  const requests = []
+  const server = createServer(async (req, res) => {
+    let payload = ''
+    for await (const chunk of req) payload += chunk
+    requests.push([req.method, req.url, JSON.parse(payload)])
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ code: 0, data: true }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const api = createMailisleApiClient({
+      getBaseUrl: () => 'http://127.0.0.1:' + server.address().port,
+      getToken: () => 'local-fixture',
+      onUnauthorized: () => assert.fail('unexpected logout')
+    })
+    for (const archived of [true, false]) {
+      assert.equal(await api.archiveConversation('contact/1', archived), true)
+    }
+    assert.deepEqual(requests, [
+      ['PATCH', '/api/v1/conversations/contact%2F1/archive', { archived: true }],
+      ['PATCH', '/api/v1/conversations/contact%2F1/archive', { archived: false }]
+    ])
+  } finally {
+    server.close()
+  }
+})
+
+test('archiving a chat message returns its replacement mailbox locator', async () => {
+  const summary = { id: 'new-location', folderRoles: { Archive: 'archive' } }
+  let request
+  const server = createServer((req, res) => {
+    request = [req.method, req.url]
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ code: 0, data: summary }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const api = createMailisleApiClient({
+      getBaseUrl: () => 'http://127.0.0.1:' + server.address().port,
+      getToken: () => 'local-fixture',
+      onUnauthorized: () => assert.fail('unexpected logout')
+    })
+    assert.deepEqual(await api.archiveConversationMessage('contact', 'stable'), summary)
+    assert.deepEqual(request, ['POST', '/api/v1/conversations/contact/messages/stable/archive?includeSummary=true&receipt=true'])
+  } finally {
+    server.close()
+  }
+})
+
+test('conversation deltas merge changed contacts and discard removed contacts or reset on gaps', async () => {
+  const { mergeConversationChanges } = await import('../utils/changes.ts')
+  const old = [{ id: 'a', lastAt: 1 }, { id: 'b', lastAt: 2 }, { id: 'c', lastAt: 3 }]
+  const event = { updated: [{ id: 'a', lastAt: 4, archived: true }], removed: ['b'] }
+  const merged = mergeConversationChanges(old, event)
+  assert.deepEqual(merged, [event.updated[0], old[2]])
+  assert.deepEqual(mergeConversationChanges(merged, event), merged)
+  assert.equal(mergeConversationChanges(old, { ...event, reset: true }), undefined)
+  assert.equal(mergeConversationChanges(old, { revision: 1 }), undefined)
+})
+
+test('move receipt, server undo and incremental long poll use independent requests', async () => {
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url])
+    const data = req.url.includes('undo/') ? { succeeded: ['id'], failed: [] }
+      : req.url.includes('/changes') ? { revision: 4, removed: ['one'], updated: [] }
+        : { ok: true, undoToken: 'receipt' }
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ code: 0, data }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const api = createMailisleApiClient({
+      getBaseUrl: () => 'http://127.0.0.1:' + server.address().port,
+      getToken: () => 'fixture', onUnauthorized: () => assert.fail('unexpected logout')
+    })
+    const move = await api.trashMessage('id')
+    assert.deepEqual((await api.undoMove(move.undoToken)).succeeded, ['id'])
+    assert.deepEqual((await api.pollChanges(3)).removed, ['one'])
+    assert.deepEqual(requests, [
+      ['POST', '/api/v1/messages/id/trash?receipt=true'],
+      ['POST', '/api/v1/messages/undo/receipt'],
+      ['GET', '/api/v1/conversations/changes?after=3&delta=true']
+    ])
+  } finally { server.close() }
+})
+
+test('trash confirmation is scoped to the preview and storage cleanup is separate from deletion', async () => {
+  const calls = []
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const part of req) raw += part
+    const body = raw ? JSON.parse(raw) : undefined
+    calls.push([req.method, req.url, body])
+    const data = req.url.endsWith('/preview') ? { confirmation: 'snapshot', count: 3, protectedCount: 1 }
+      : req.url.endsWith('/empty') ? { deleted: 3, failed: 0, protectedCount: 1 } : {}
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ code: 0, data }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const api = createMailisleApiClient({
+      getBaseUrl: () => 'http://127.0.0.1:' + server.address().port,
+      getToken: () => 'fixture', onUnauthorized: () => assert.fail('unexpected logout')
+    })
+    const preview = await api.trashPreview('a/b')
+    assert.equal(calls.length, 1)
+    assert.equal(preview.protectedCount, 1)
+    assert.equal((await api.emptyTrash('a/b', preview.confirmation)).deleted, 3)
+    const batch = { action: 'PERMANENT_DELETE', ids: ['one', 'two'] }
+    await api.batchMailAction(batch)
+    const policy = { retentionDays: 30, maxMiB: 512 }
+    await api.cacheUsage()
+    await api.saveCachePolicy(policy)
+    await api.clearServerBodies()
+    const rule = { name: 'filter', matchBody: 'offer', actionMarkRead: true, actionTrash: true }
+    await api.createRule(rule)
+    await api.searchLocalMessages({ q: 'in:archive project' })
+    assert.deepEqual(calls, [
+      ['GET', '/api/v1/accounts/a%2Fb/trash/preview', undefined],
+      ['POST', '/api/v1/accounts/a%2Fb/trash/empty', { confirmation: 'snapshot' }],
+      ['POST', '/api/v1/messages/batch', batch],
+      ['GET', '/api/v1/storage/cache', undefined],
+      ['PUT', '/api/v1/storage/cache', policy],
+      ['POST', '/api/v1/storage/cache/clear', { confirm: true }],
+      ['POST', '/api/v1/rules', rule],
+      ['GET', '/api/v1/messages/search?q=in%3Aarchive+project&limit=50', undefined]
+    ])
+  } finally { server.close() }
+})
+
+test('inbox badges use JMAP membership and polling falls back when monitoring stops', async () => {
+  const { isInboxMessage, syncInterval } = await import('../utils/changes.ts')
+  assert.equal(isInboxMessage({ folder: 'INBOX' }), true)
+  assert.equal(isInboxMessage({ folder: 'mb-work', folderRoles: { a: 'inbox', b: 'custom' } }), true)
+  assert.equal(isInboxMessage({ folder: 'INBOX', folderRoles: { b: 'archive' } }), false)
+  assert.equal(isInboxMessage({ folder: 'mb-a', folderRoles: { a: 'inbox', b: 'junk' } }), false)
+  assert.equal(isInboxMessage({ folder: 'INBOX', inTrash: true }), false)
+  assert.equal(syncInterval(true, false), 60000)
+  assert.equal(syncInterval(false, false), 15000)
+})
+
+test('per-account badges distribute a shared contact once and exclude archived conversations', async () => {
+  const { inboxCounts } = await import('../utils/changes.ts')
+  const split = { accountId: 'a', unreadCount: 3, unreadByAccount: { a: 1, b: 2 } }
+  const old = { accountId: 'a', unreadCount: 1 }
+  assert.deepEqual(inboxCounts([split, old, { ...split, archived: true }], []),
+    { total: 4, byAccount: { a: 2, b: 2 } })
+  assert.equal(inboxCounts([{ ...split, archived: true }], [{ unread: true, folder: 'INBOX' }]).total, 0)
 })

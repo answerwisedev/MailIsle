@@ -38,14 +38,13 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   bool _selecting = false;
   bool _batchBusy = false;
   bool _fullTextSearching = false;
+  int _searchVersion = 0;
   List<MailSummary>? _fullTextResults;
   String? _filterLabelId;
   List<MailSummary>? _labelResults;
   final _expandedThreads = <String>{};
   final _selectedIds = <String>{};
   final _pendingArchiveIds = <String>{};
-  final _pendingArchiveTimers = <String, Timer>{};
-  final _pendingArchiveItems = <String, MailSummary>{};
   final _seenDesktopIds = <String>{};
   bool _desktopSeeded = false;
   bool _desktopShowPreview = true;
@@ -57,6 +56,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   final _shellFocus = FocusNode();
   int _lastDesktopBadge = -1;
   Timer? _syncTimer;
+  bool _monitored = false;
   int _watchGeneration = 0;
   Completer<void>? _watchAbort;
   Timer? _watchDelay;
@@ -124,7 +124,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   void _scheduleAutoSync() {
     _syncTimer?.cancel();
     if (!widget.autoSync) return;
-    _syncTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+    _syncTimer = Timer.periodic(Duration(seconds: _monitored ? 60 : 15), (_) {
       if (!mounted) return;
       final state = context.read<AppState>();
       if (state.authenticated && state.accounts.isNotEmpty) {
@@ -192,17 +192,31 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           revision = null;
           continue;
         }
-        if (revision != null && change.revision != revision) {
-          unawaited(
-            state
-                .loadInbox(cached: true)
-                .then((_) {
-                  if (!mounted) return;
-                  _handleDesktopNotifications(state);
-                  unawaited(state.prefetchTopMessages());
-                })
-                .catchError((Object _) {}),
+        final monitored = change.live || change.fastPolling;
+        if (_monitored != monitored) {
+          _monitored = monitored;
+          _scheduleAutoSync();
+        }
+        if (change.revision != revision) {
+          // Never accept a request started before this revision as its fresh inbox.
+          await state.refreshChangedConversations(
+            revision == null ? null : change.delta,
           );
+          if (!current() || version != state.sessionVersion) continue;
+          await Future.wait([
+            state.refreshChangedInbox(),
+            state.loadMessageTriageState(),
+            if (change.delta == null || state.labels.isNotEmpty)
+              state.loadLabels().catchError((_) {}),
+          ]);
+          if (!current() || version != state.sessionVersion) continue;
+          _handleDesktopNotifications(state);
+          unawaited(state.prefetchTopMessages());
+          if (_fullTextResults != null && !_fullTextSearching) {
+            unawaited(_runFullTextSearch(state, refresh: true));
+          } else if (_filterLabelId != null) {
+            unawaited(_selectLabelFilter(state, _filterLabelId, refresh: true));
+          }
         } else if (revision != null &&
             DateTime.now().difference(asked) < const Duration(seconds: 2)) {
           await _pauseWatch(const Duration(seconds: 5));
@@ -210,6 +224,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         revision = change.revision;
       } catch (_) {
         if (!current()) break;
+        if (_monitored) {
+          _monitored = false;
+          _scheduleAutoSync();
+        }
         failures++;
         await _pauseWatch(Duration(seconds: (5 * failures).clamp(5, 60)));
       }
@@ -237,14 +255,6 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    for (final entry in _pendingArchiveTimers.entries.toList()) {
-      entry.value.cancel();
-      final mail = _pendingArchiveItems.remove(entry.key);
-      if (mail != null) {
-        unawaited(context.read<AppState>().archiveMessage(mail).catchError((_) {}));
-      }
-    }
-    _pendingArchiveTimers.clear();
     WidgetsBinding.instance.removeObserver(this);
     _syncTimer?.cancel();
     _watchGeneration++;
@@ -288,7 +298,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     if (!DesktopNotifications.supported || !widget.autoSync) return;
     if (state.selectedAccountId != null || state.folder != 'INBOX') return;
     final list = state.messages;
-    final unreadCount = list.where((m) => m.unread && !m.inTrash).length;
+    final unreadCount = list.where((m) => m.unread && m.inInbox).length;
     if (unreadCount != _lastDesktopBadge) {
       _lastDesktopBadge = unreadCount;
       unawaited(DesktopNotifications.setBadge(unreadCount));
@@ -307,7 +317,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     for (final m in list) {
       if (_seenDesktopIds.add(m.id) &&
           m.unread &&
-          !m.inTrash &&
+          m.inInbox &&
           !m.outgoing &&
           m.receivedAt >= cutoff &&
           notified < 3) {
@@ -332,56 +342,29 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
   }
 
-  void _scheduleSwipeArchive(AppState state, MailSummary m) {
+  Future<void> _scheduleSwipeArchive(AppState state, MailSummary m) async {
     HapticFeedback.mediumImpact();
-    _pendingArchiveTimers.remove(m.id)?.cancel();
-    _pendingArchiveItems[m.id] = m;
+    if (_pendingArchiveIds.contains(m.id)) return;
     setState(() => _pendingArchiveIds.add(m.id));
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? snackController;
-    Future<void> commit() async {
-      if (mounted) snackController?.close();
-      _pendingArchiveTimers.remove(m.id);
-      final target = _pendingArchiveItems.remove(m.id);
-      if (target == null) return;
-      try {
-        await state.archiveMessage(target);
-        if (mounted) setState(() => _pendingArchiveIds.remove(target.id));
-      } catch (e) {
-        if (mounted) {
-          setState(() => _pendingArchiveIds.remove(target.id));
-          showError(context, e);
-        }
+    try {
+      final token = await state.archiveMessage(m);
+      if (mounted) {
+        showMailAction(context, trCode(state.localeCode, '已归档', 'Archived'), token);
       }
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      // A fast response can arrive before Flutter removes the dismissed row.
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) setState(() => _pendingArchiveIds.remove(m.id));
     }
-
-    _pendingArchiveTimers[m.id] = Timer(
-      const Duration(milliseconds: 3200),
-      () => unawaited(commit()),
-    );
-    snackController = messenger?.showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        persist: false,
-        duration: const Duration(seconds: 3),
-        content: Text(trCode(state.localeCode, '已归档', 'Archived')),
-        action: SnackBarAction(
-          label: trCode(state.localeCode, '撤销', 'Undo'),
-          onPressed: () {
-            _pendingArchiveTimers.remove(m.id)?.cancel();
-            _pendingArchiveItems.remove(m.id);
-            if (mounted) setState(() => _pendingArchiveIds.remove(m.id));
-          },
-        ),
-      ),
-    );
   }
 
-  Future<void> _selectLabelFilter(AppState state, String? labelId) async {
+  Future<void> _selectLabelFilter(AppState state, String? labelId, {bool refresh = false}) async {
+    final version = state.sessionVersion;
     setState(() {
       _filterLabelId = labelId;
-      _selectedIds.clear();
+      if (!refresh) _selectedIds.clear();
     });
     if (labelId == null) {
       setState(() => _labelResults = null);
@@ -389,8 +372,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
     try {
       final results = await state.getMessagesForLabel(labelId);
-      if (mounted && _filterLabelId == labelId) {
-        setState(() => _labelResults = results);
+      if (mounted && version == state.sessionVersion && _filterLabelId == labelId) {
+        setState(() {
+          _labelResults = results;
+          _selectedIds.retainAll(results.map((m) => m.id));
+        });
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -424,7 +410,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final future = state.openMessage(summary);
     void cancel() => state.cancelMessageLoad(future);
     void showDeleted() {
-      if (mounted) showError(context, '邮件已永久删除');
+      if (!mounted) return;
+      setState(() {
+        _fullTextResults = _fullTextResults
+            ?.where((m) => m.id != summary.id)
+            .toList();
+        _selectedIds.remove(summary.id);
+      });
+      showError(context, '邮件已永久删除');
     }
 
     if (wide) {
@@ -560,7 +553,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               selected: state.selectedAccountId == null,
             ),
             onTap: () {
-              _search.clear();
+              _resetSearch();
               state.selectMailbox(null);
               if (drawer) Navigator.pop(context);
             },
@@ -613,7 +606,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                     selected: state.selectedAccountId == a.id,
                   ),
                   onTap: () {
-                    _search.clear();
+                    _resetSearch();
                     state.selectMailbox(a.id);
                     if (drawer) Navigator.pop(context);
                   },
@@ -642,7 +635,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                         ),
                         selected: state.folder == f['path'],
                         onTap: () {
-                          _search.clear();
+                          _resetSearch();
                           state.selectMailbox(
                             state.selectedAccountId,
                             f['path'],
@@ -947,10 +940,17 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _runFullTextSearch(AppState state) async {
+  Future<void> _runFullTextSearch(AppState state, {bool refresh = false}) async {
+    final request = ++_searchVersion,
+        key = state.inboxKey,
+        version = state.sessionVersion;
     final q = _search.text.trim();
     if (q.isEmpty) {
-      setState(() => _fullTextResults = null);
+      setState(() {
+        _fullTextResults = null;
+        _fullTextSearching = false;
+        _searchVersion++;
+      });
       return;
     }
     setState(() => _fullTextSearching = true);
@@ -961,21 +961,139 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         hasAttachment: _attachmentsOnly,
         unreadOnly: _unreadOnly,
       );
-      if (mounted) setState(() => _fullTextResults = results);
+      if (mounted &&
+          request == _searchVersion &&
+          key == state.inboxKey &&
+          version == state.sessionVersion &&
+          _search.text.trim() == q) {
+        setState(() {
+          _fullTextResults = results;
+          _filterLabelId = null;
+          if (refresh) {
+            _selectedIds.retainAll(results.map((m) => m.id));
+          } else {
+            _selectedIds.clear();
+          }
+        });
+      }
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => _fullTextSearching = false);
+      if (mounted && request == _searchVersion) {
+        setState(() => _fullTextSearching = false);
+      }
     }
   }
 
   void _toggleSelection(String id) {
+    if (_selectedIds.length >= 50 && !_selectedIds.contains(id)) {
+      showError(context, '每次最多选择 50 封');
+      return;
+    }
     setState(() {
       if (!_selectedIds.add(id)) {
         _selectedIds.remove(id);
       }
       if (_selectedIds.isEmpty) _selecting = false;
     });
+  }
+
+  Future<bool> _confirmTrash(
+    AppState state,
+    int count, {
+    int? protected,
+  }) async {
+    final email = state.account(state.selectedAccountId!)!.email;
+    String t(String zh, String en) => trCode(state.localeCode, zh, en);
+    final title = protected == null
+        ? t('永久删除所选邮件', 'Delete selection forever')
+        : t('清空垃圾箱', 'Empty Trash');
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            content: Text(
+              t(
+                    '将从 $email 永久删除 $count 封邮件。此操作无法撤销。',
+                    'Permanently delete $count messages from $email? This cannot be undone.',
+                  ) +
+                  ((protected ?? 0) > 0
+                      ? t(
+                          '\n另有 $protected 封同时位于其他文件夹，将保留。',
+                          '\n$protected messages in other folders will be kept.',
+                        )
+                      : ''),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(t('取消', 'Cancel')),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(ctx).colorScheme.error,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(t('永久删除', 'Delete forever')),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _emptyTrash(AppState state) async {
+    if (_batchBusy || !state.inTrashFolder) return;
+    final id = state.selectedAccountId!,
+        key = state.inboxKey,
+        version = state.sessionVersion;
+    final updated = state.account(id)?.updatedAt;
+    bool current() =>
+        mounted &&
+        version == state.sessionVersion &&
+        key == state.inboxKey &&
+        updated != null &&
+        updated == state.account(id)?.updatedAt &&
+        state.inTrashFolder;
+    setState(() => _batchBusy = true);
+    try {
+      final preview = await state.trashPreview(id);
+      if (!current()) return;
+      final count = preview['count'] as int,
+          kept = preview['protectedCount'] as int;
+      if (count == 0) {
+        if (mounted) {
+          showMailAction(
+            context,
+            kept == 0 ? '垃圾箱为空' : '已保留 $kept 封同时位于其他文件夹的邮件',
+            null,
+          );
+        }
+        return;
+      }
+      if (!await _confirmTrash(state, count, protected: kept) || !current()) {
+        return;
+      }
+      final result = await state.emptyTrash(
+        id,
+        preview['confirmation'] as String,
+      );
+      if (!mounted || !current()) return;
+      _clearFilters(state);
+      setState(() {
+        _detail = null;
+        _cancelDetail = null;
+      });
+      showMailAction(
+        context,
+        '已永久删除 ${result['deleted']} 封，未确认 ${result['failed']} 封，保留 $kept 封',
+        null,
+      );
+    } catch (e) {
+      if (mounted && current()) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
   }
 
   Future<void> _runBatch(
@@ -986,17 +1104,50 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   }) async {
     final targets = visible.where((m) => _selectedIds.contains(m.id)).toList();
     if (targets.isEmpty || _batchBusy) return;
+    final permanent = action == 'PERMANENT_DELETE';
+    final version = state.sessionVersion, key = state.inboxKey;
+    final updated = state.account(targets.first.accountId)?.updatedAt;
     setState(() => _batchBusy = true);
     try {
+      if (permanent) {
+        if (!targets.every(state.isTrashMessage) || updated == null) {
+          showError(context, '只能选择当前垃圾箱内的邮件');
+          return;
+        }
+        if (!await _confirmTrash(state, targets.length) ||
+            !mounted ||
+            version != state.sessionVersion ||
+            key != state.inboxKey ||
+            state.account(targets.first.accountId)?.updatedAt != updated ||
+            !targets.every(
+              (m) => _selectedIds.contains(m.id) && state.isTrashMessage(m),
+            )) {
+          return;
+        }
+      }
       final result = await state.batchMailAction(
         targets,
         action,
         folder: folder,
       );
-      if (!mounted) return;
+      if (!mounted || version != state.sessionVersion || key != state.inboxKey) {
+        return;
+      }
       setState(() {
-        _selectedIds.clear();
-        _selecting = false;
+        _selectedIds.removeAll(result.succeeded);
+        _selecting = _selectedIds.isNotEmpty;
+        if (action != 'MARK_READ' && action != 'MARK_UNREAD') {
+          _fullTextResults = _fullTextResults
+              ?.where((m) => !result.succeeded.contains(m.id))
+              .toList();
+          _labelResults = _labelResults
+              ?.where((m) => !result.succeeded.contains(m.id))
+              .toList();
+        }
+        if (permanent && state.selectedMessageId == null) {
+          _detail = null;
+          _cancelDetail = null;
+        }
       });
       final label = switch (action) {
         'MARK_READ' => '标为已读',
@@ -1004,13 +1155,21 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         'ARCHIVE' => '归档',
         'SPAM' => '标记垃圾邮件',
         'TRASH' => '移入垃圾箱',
+        'PERMANENT_DELETE' => '永久删除',
         'MOVE' => '移动到 ${folder ?? '目标文件夹'}',
         _ => '处理',
       };
       final text = result.failed.isEmpty
           ? '已将 ${result.succeeded.length} 封邮件$label'
           : '$label：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+      final partial =
+          result.undoToken != null &&
+          result.undoCount < result.succeeded.length;
+      showMailAction(
+        context,
+        partial ? '$text，可撤销 ${result.undoCount} 封' : text,
+        permanent ? null : result.undoToken,
+      );
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -1245,6 +1404,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
 
   bool _canArchive(AppState state, MailSummary m) =>
       !state.isTrashMessage(m) &&
+      !m.isArchived &&
       !state.folder.toLowerCase().contains('archive') &&
       state.folder != '归档';
 
@@ -1309,27 +1469,33 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     required bool wide,
     List<MailSummary>? visible,
   }) async {
+    final permanent = state.isTrashMessage(m);
+    if (permanent) {
+      final version = state.sessionVersion;
+      final confirmed = await confirmPermanentDelete(context, m);
+      if (!mounted ||
+          confirmed != true ||
+          version != state.sessionVersion ||
+          !state.isTrashMessage(m)) {
+        return;
+      }
+    }
     final list = visible ?? _filteredMessages(state);
     _advanceAfterRemoval(state, m, list, wide);
     try {
-      if (state.isTrashMessage(m)) {
+      String? token;
+      if (permanent) {
         await state.permanentlyDelete(m);
       } else {
-        await state.trashMessage(m);
+        token = await state.trashMessage(m);
       }
       if (!mounted) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(milliseconds: 1800),
-          content: Text(
-            state.isTrashMessage(m)
-                ? trCode(state.localeCode, '已永久删除', 'Permanently deleted')
-                : trCode(state.localeCode, '已移入垃圾箱', 'Moved to Trash'),
-          ),
-        ),
+      showMailAction(
+        context,
+        permanent
+            ? trCode(state.localeCode, '已永久删除', 'Permanently deleted')
+            : trCode(state.localeCode, '已移入垃圾箱', 'Moved to Trash'),
+        token,
       );
     } catch (e) {
       if (mounted) showError(context, e);
@@ -1344,16 +1510,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final list = _filteredMessages(state);
     _advanceAfterRemoval(state, m, list, wide);
     try {
-      await state.spamMessage(m);
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          content: Text(
-            trCode(state.localeCode, '已标记为垃圾邮件', 'Marked as spam'),
-          ),
-        ),
-      );
+      final token = await state.spamMessage(m);
+      if (mounted) {
+        showMailAction(context, trCode(state.localeCode, '已标记为垃圾邮件', 'Marked as spam'), token);
+      }
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -1392,16 +1552,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     if (picked == null || !mounted) return;
     _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
     try {
-      await state.moveMessage(m, picked);
+      final token = await state.moveMessage(m, picked);
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            content: Text(
-              trCode(state.localeCode, '已移动至 $picked', 'Moved to $picked'),
-            ),
-          ),
-        );
+        showMailAction(context, trCode(state.localeCode, '已移动至 $picked', 'Moved to $picked'), token);
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -2076,11 +2229,15 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   icon: const Icon(Icons.drive_file_move_outline, size: 18),
                 ),
                 IconButton(
-                  tooltip: '批量移入垃圾箱',
+                  tooltip: state.inTrashFolder ? '批量永久删除' : '批量移入垃圾箱',
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
-                      : () => _runBatch(state, messages, 'TRASH'),
+                      : () => _runBatch(
+                          state,
+                          messages,
+                          state.inTrashFolder ? 'PERMANENT_DELETE' : 'TRASH',
+                        ),
                   icon: const Icon(Icons.delete_outline, size: 18),
                 ),
                 IconButton(
@@ -2970,17 +3127,27 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     );
   }
 
+  void _resetSearch() {
+    setState(() {
+      _searchVersion++;
+      _fullTextSearching = false;
+      _fullTextResults = null;
+      _labelResults = null;
+      _filterLabelId = null;
+      _selecting = false;
+      _selectedIds.clear();
+      _search.clear();
+    });
+  }
+
   void _clearFilters(AppState state) {
+    _resetSearch();
     setState(() {
       _unreadOnly = false;
       _starredOnly = false;
       _attachmentsOnly = false;
       _snoozedOnly = false;
       _triageFilter = null;
-      _filterLabelId = null;
-      _labelResults = null;
-      _fullTextResults = null;
-      _search.clear();
     });
     state.setFilter('');
   }
@@ -2991,6 +3158,12 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     const chipPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 0);
     const chipLabelPadding = EdgeInsets.symmetric(horizontal: 4);
     final filterChips = <Widget>[
+      if (state.inTrashFolder)
+        ActionChip(
+          avatar: const Icon(Icons.delete_forever_outlined, size: 16),
+          label: Text(t('清空垃圾箱', 'Empty Trash')),
+          onPressed: _batchBusy ? null : () => _emptyTrash(state),
+        ),
       ChoiceChip(
         visualDensity: VisualDensity.compact,
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -3141,14 +3314,21 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             focusNode: _searchFocus,
             onChanged: (value) {
               if (_fullTextResults != null && value.trim().isEmpty) {
-                setState(() => _fullTextResults = null);
+                setState(() {
+                  _fullTextResults = null;
+                  _fullTextSearching = false;
+                  _searchVersion++;
+                });
               }
               state.setFilter(value);
             },
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _runFullTextSearch(state),
             decoration: InputDecoration(
-              hintText: t('筛选当前邮件，回车全文搜索', 'Filter mail, press Enter to search all'),
+              hintText: t(
+                '筛选当前邮件，回车全文搜索',
+                'Filter mail, press Enter to search all',
+              ),
               prefixIcon: const Icon(Icons.search, size: 20),
               suffixIcon: _search.text.isEmpty
                   ? null
@@ -3156,7 +3336,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
-                          tooltip: t('全文搜索已缓存邮件', 'Full-text search'),
+                          tooltip: t(
+                            '全文搜索已缓存邮件，可用 in:archive、in:trash、in:anywhere',
+                            'Search cached mail with in:archive, in:trash, in:anywhere',
+                          ),
                           onPressed: _fullTextSearching
                               ? null
                               : () => _runFullTextSearch(state),
@@ -3172,7 +3355,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                         IconButton(
                           tooltip: t('清空邮件筛选文字', 'Clear search'),
                           onPressed: () {
-                            setState(() => _fullTextResults = null);
+                            setState(() {
+                              _fullTextResults = null;
+                              _fullTextSearching = false;
+                              _searchVersion++;
+                            });
                             _search.clear();
                             state.setFilter('');
                           },

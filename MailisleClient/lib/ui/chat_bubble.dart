@@ -328,7 +328,7 @@ class ChatBubbleState extends State<ChatBubble> {
                                   color: muted,
                                 ),
                                 onSelected: _action,
-                                itemBuilder: (_) => s.id.startsWith('local:')
+                                itemBuilder: (_) => s.id.startsWith('local:') || s.id.startsWith('pending:')
                                     ? [
                                         const PopupMenuItem(
                                           enabled: false,
@@ -354,7 +354,8 @@ class ChatBubbleState extends State<ChatBubble> {
                                             ],
                                           ),
                                         ),
-                                        const PopupMenuItem(
+                                        PopupMenuItem(
+                                          enabled: !s.isArchived,
                                           value: ChatMailAction.archive,
                                           child: Row(
                                             children: [
@@ -364,7 +365,7 @@ class ChatBubbleState extends State<ChatBubble> {
                                                 color: muted,
                                               ),
                                               SizedBox(width: 10),
-                                              Text('归档邮件'),
+                                              Text(s.isArchived ? '已归档' : '归档邮件'),
                                             ],
                                           ),
                                         ),

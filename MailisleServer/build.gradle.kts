@@ -32,3 +32,14 @@ dependencies {
 
 tasks.withType<Test> { useJUnitPlatform() }
 tasks.jar { enabled = false }
+
+// Isolated, opt-in disk and cross-client workloads. Keep normal unit tests lightweight.
+if (providers.gradleProperty("mailStress").isPresent) {
+    kotlin.sourceSets.test { kotlin.srcDir("src/stress/kotlin") }
+    tasks.test {
+        maxHeapSize = "2g"
+        systemProperty("mailRows", providers.gradleProperty("mailRows").getOrElse("10000"))
+        outputs.upToDateWhen { false }
+        testLogging.showStandardStreams = true
+    }
+}

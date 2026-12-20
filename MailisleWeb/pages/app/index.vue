@@ -4,7 +4,7 @@ import { useUiPrefs } from '~/composables/useUiPrefs'
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { CachedMail, DraftSummary, MessageDetail, MessageSummary } from '~/types/mailisle'
-import { extractAvatarChar, formatMailTime } from '~/utils/format'
+import { extractAvatarChar, formatMailTime, isArchivedMail } from '~/utils/format'
 
 definePageMeta({
   layout: false
@@ -21,7 +21,7 @@ const ui = useUiPrefs()
 
 const workspaceMode = ref<'chat' | 'mail'>('mail')
 const accountFilter = ref<string>('')
-const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS' | 'SNOOZED' | 'MUTED'>('ALL')
+const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS' | 'SNOOZED' | 'MUTED' | 'ARCHIVED'>('ALL')
 const unreadOnly = ref(false)
 const searchText = ref('')
 const searchInputRef = ref<HTMLInputElement | null>(null)
@@ -64,6 +64,7 @@ const triageCounts = computed(() => {
   let peopleUnread = 0
   let notificationsUnread = 0
   for (const conv of mail.conversations) {
+    if (conv.archived) continue
     if (accountFilter.value && !(conv.accountIds || [conv.accountId]).includes(accountFilter.value)) {
       continue
     }
@@ -85,7 +86,11 @@ const filteredConversations = computed(() => {
     }
     const isSnoozed = Boolean(conv.snoozedUntil && conv.snoozedUntil > now)
     const isMuted = Boolean(conv.muted)
-    if (triageFilter.value === 'SNOOZED') {
+    if (triageFilter.value === 'ARCHIVED') {
+      if (!conv.archived) return false
+    } else if (conv.archived) {
+      return false
+    } else if (triageFilter.value === 'SNOOZED') {
       if (!isSnoozed) return false
     } else if (triageFilter.value === 'MUTED') {
       if (!isMuted) return false
@@ -150,7 +155,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     } else if (e.key === 'f') {
       e.preventDefault()
       openForwardCompose(readerDetail.value)
-    } else if (e.key === 'e' && !readerDetail.value.summary.inTrash) {
+    } else if (e.key === 'e' && !readerDetail.value.summary.inTrash && !isArchivedMail(readerDetail.value.summary)) {
       e.preventDefault()
       handleReaderArchive(readerDetail.value)
     }
@@ -176,8 +181,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown)
+  const alreadyAuthenticated = auth.isAuthenticated
   await auth.hydrate()
-  if (auth.isAuthenticated) {
+  if (alreadyAuthenticated && auth.isAuthenticated) {
     await mail.bootstrap()
   }
 })
@@ -188,6 +194,10 @@ watch(
     if (loggedIn) {
       await mail.bootstrap()
     } else {
+      readerRequest++
+      readerDetail.value = null
+      readerContext.value = null
+      readerOpen.value = false
       mail.resetAll()
     }
   }
@@ -277,22 +287,35 @@ function handleCalendarRsvp(detail: MessageDetail, status: 'ACCEPTED' | 'TENTATI
   showComposeModal.value = true
 }
 
+let readerRequest = 0
+const deleting = ref(false)
+const canDelete = computed(() => {
+  const detail = readerDetail.value
+  const id = mail.selectedMailAccountId
+  return !!(id && detail?.summary.inTrash && detail.summary.accountId === id &&
+    readerContext.value?.kind === 'mail' && readerContext.value.messageId === detail.summary.id &&
+    mail.foldersByAccount[id]?.some(f => f.path === mail.selectedFolder && f.inTrash))
+})
+
 async function openConversationEntry(entry: CachedMail) {
+  const request = ++readerRequest
   readerOpen.value = true
   readerLoading.value = true
   readerError.value = null
   readerDetail.value = mail.detailCache[entry.id] || entry.detail || null
   readerContext.value = { kind: 'conversation', conversationId: entry.conversationId, messageId: entry.id }
   try {
-    readerDetail.value = await mail.fetchConversationDetail(entry.conversationId, entry.id, true)
+    const detail = await mail.fetchConversationDetail(entry.conversationId, entry.id, true)
+    if (request === readerRequest) readerDetail.value = detail
   } catch (err) {
-    readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
+    if (request === readerRequest) readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
   } finally {
-    readerLoading.value = false
+    if (request === readerRequest) readerLoading.value = false
   }
 }
 
 async function openMailSummary(summary: MessageSummary) {
+  const request = ++readerRequest
   readerOpen.value = true
   readerLoading.value = true
   readerError.value = null
@@ -300,12 +323,13 @@ async function openMailSummary(summary: MessageSummary) {
   readerContext.value = { kind: 'mail', messageId: summary.id }
   try {
     const detail = await auth.api.getMessageDetail(summary.id)
+    if (request !== readerRequest || detail.summary.id !== summary.id) return
     mail.detailCache[summary.id] = detail
     readerDetail.value = detail
   } catch (err) {
-    readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
+    if (request === readerRequest) readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
   } finally {
-    readerLoading.value = false
+    if (request === readerRequest) readerLoading.value = false
   }
 }
 
@@ -400,11 +424,16 @@ async function handleReaderMove(detail: MessageDetail, targetFolder: string) {
 }
 
 async function handleReaderPermanentDelete(detail: MessageDetail) {
+  if (deleting.value || !canDelete.value || detail.summary.id !== readerDetail.value?.summary.id) return
+  deleting.value = true
+  const request = readerRequest
   try {
     await mail.permanentlyDeleteMail(detail.summary.id)
-    readerOpen.value = false
+    if (request === readerRequest) readerOpen.value = false
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '永久删除失败', 'error')
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -461,7 +490,7 @@ async function runRemoteHistorySearch(append = false) {
           :class="mail.liveMode ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#f0f3ee] text-[#52635c]'"
         >
           <span class="h-1.5 w-1.5 rounded-full" :class="mail.liveMode ? 'bg-[#145a46]' : 'bg-[#7d9187]'" />
-          {{ mail.syncing ? '同步中…' : mail.liveMode ? 'IDLE 实时' : mail.fastPolling ? '轻量轮询' : '在线' }}
+          {{ mail.syncing ? '同步中…' : mail.liveMode ? '实时收信' : mail.fastPolling ? '轻量轮询' : '在线' }}
         </span>
       </div>
 
@@ -610,7 +639,7 @@ async function runRemoteHistorySearch(append = false) {
               </button>
             </div>
 
-            <div class="grid grid-cols-5 gap-0.5 rounded-lg border border-[#d4ded5] bg-white p-0.5 text-[11px]">
+            <div class="grid grid-cols-3 gap-0.5 rounded-lg border border-[#d4ded5] bg-white p-0.5 text-[11px]">
               <button
                 type="button"
                 class="rounded-md px-1 py-1 font-semibold transition"
@@ -650,6 +679,14 @@ async function runRemoteHistorySearch(append = false) {
                 @click="triageFilter = 'MUTED'"
               >
                 {{ ui.t('静音', 'Muted') }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-1 py-1 font-semibold transition"
+                :class="triageFilter === 'ARCHIVED' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
+                @click="triageFilter = 'ARCHIVED'"
+              >
+                {{ ui.t('已归档', 'Archived') }}
               </button>
             </div>
 
@@ -851,6 +888,8 @@ async function runRemoteHistorySearch(append = false) {
       "
     >
       {{ mail.toast.text }}
+      <button v-if="mail.toast.undoToken" type="button" class="ml-3 font-bold underline underline-offset-2"
+        @click="mail.undoMove()">{{ ui.t('撤销', 'Undo') }}</button>
     </div>
 
     <!-- Modals -->
@@ -860,7 +899,7 @@ async function runRemoteHistorySearch(append = false) {
       :loading="readerLoading"
       :error="readerError"
       :allow-trash="true"
-      :allow-permanent-delete="readerContext?.kind === 'mail'"
+      :allow-permanent-delete="canDelete && !deleting"
       @close="readerOpen = false"
       @reply="openReplyCompose"
       @reply-all="openReplyAllCompose"

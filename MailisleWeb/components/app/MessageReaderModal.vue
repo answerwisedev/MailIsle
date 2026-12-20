@@ -7,6 +7,7 @@ import {
   formatAddress,
   formatBytes,
   formatMailTime,
+  isArchivedMail,
   isImageAttachment,
   isPdfAttachment
 } from '~/utils/format'
@@ -45,6 +46,7 @@ const cidBlobUrls = ref<Record<string, string>>({})
 const downloadingPart = ref<string | null>(null)
 const previewAttachment = ref<{ name: string; url: string; kind: 'image' | 'pdf' } | null>(null)
 const confirmDelete = ref(false)
+watch([() => props.detail?.summary.id, () => props.allowPermanentDelete], () => { confirmDelete.value = false })
 const showMoveMenu = ref(false)
 const showLabelMenu = ref(false)
 const accountFolders = ref<FolderView[]>([])
@@ -897,7 +899,7 @@ async function handlePreview(att: AttachmentView) {
         </button>
         <div class="ml-auto flex flex-wrap items-center gap-1.5">
           <button
-            v-if="!detail.summary.inTrash"
+            v-if="!detail.summary.inTrash && !isArchivedMail(detail.summary)"
             type="button"
             class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
             @click="emit('archive', detail)"
@@ -957,7 +959,9 @@ async function handlePreview(att: AttachmentView) {
               永久删除
             </button>
             <div v-else class="flex items-center gap-1.5">
-              <span class="text-[#8a3a26]">不可恢复，确认删除？</span>
+              <span class="max-w-xs break-words text-[#8a3a26]">
+                将从 {{ detail.summary.accountEmail }} 永久删除「{{ detail.summary.subject }}」，无法恢复。确认删除？
+              </span>
               <button
                 type="button"
                 class="rounded-lg bg-[#a83824] px-2.5 py-1 font-semibold text-white hover:bg-[#8c2c1b]"

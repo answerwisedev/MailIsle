@@ -49,7 +49,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
   );
   int _watchGeneration = 0;
   Completer<void>? _watchAbort;
-  Timer? _watchDelay;
+  Timer? _watchDelay, _snapshotRetry;
   Completer<void>? _watchPause;
   @override
   void initState() {
@@ -79,6 +79,27 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     final state = context.read<AppState>();
     int? revision;
     var failures = 0;
+    var snapshotRequest = 0;
+    var needsSnapshot = false;
+    // Keep polling while an older refresh is pending. Multiple changes can share
+    // its follow-up read, but a failed read still needs a fresh snapshot.
+    Future<void> readSnapshot(int version) async {
+      final request = ++snapshotRequest;
+      _snapshotRetry?.cancel();
+      needsSnapshot = true;
+      bool active() => current() && request == snapshotRequest &&
+          version == state.sessionVersion;
+      try {
+        await state.refreshChangedConversations(null);
+        if (active()) needsSnapshot = false;
+      } catch (_) {
+        if (!active()) return;
+        _snapshotRetry = Timer(const Duration(seconds: 5), () {
+          if (active()) unawaited(readSnapshot(version));
+        });
+      }
+    }
+
     while (current()) {
       final version = state.sessionVersion;
       final asked = DateTime.now();
@@ -96,8 +117,10 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
           continue;
         }
         if (revision != null && change.revision != revision) {
-          // The active refresh may have requested its list before this change.
-          unawaited(state.refresh(sync: false, force: true));
+          // An in-flight list read needs a fresh base before further deltas can apply.
+          if (needsSnapshot || !state.applyConversationChanges(change.delta)) {
+            unawaited(readSnapshot(version));
+          }
         } else if (revision != null &&
             DateTime.now().difference(asked) < const Duration(seconds: 2)) {
           // The server normally holds an unchanged poll; never spin on one.
@@ -141,6 +164,8 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
   }
 
   void _stopWatching() {
+    _snapshotRetry?.cancel();
+    _snapshotRetry = null;
     final abort = _watchAbort, pause = _watchPause;
     _watchAbort = null;
     _watchPause = null;
@@ -392,7 +417,8 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     if (accountId == null &&
         !_unreadOnly &&
         _categoryFilter == null &&
-        keyword.isEmpty) {
+        keyword.isEmpty &&
+        !conversations.any((c) => c.archived)) {
       return conversations;
     }
     final key = (accountId, _unreadOnly, _categoryFilter, keyword);
@@ -407,7 +433,8 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
       // A broader mailbox or read filter can still cover the current search.
       if ((account == null || account == accountId) &&
           (!unreadOnly || _unreadOnly) &&
-          (category == null || category == _categoryFilter) &&
+          (category == _categoryFilter ||
+              (category == null && _categoryFilter != 'ARCHIVED')) &&
           keyword.contains(term) &&
           entry.value.length <= candidates.length) {
         candidates = entry.value;
@@ -422,7 +449,11 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
       final isSnoozed =
           conversation.snoozedUntil != null && conversation.snoozedUntil! > now;
       final isMuted = conversation.muted;
-      if (_categoryFilter == 'SNOOZED') {
+      if (_categoryFilter == 'ARCHIVED') {
+        if (!conversation.archived) return false;
+      } else if (conversation.archived) {
+        return false;
+      } else if (_categoryFilter == 'SNOOZED') {
         if (!isSnoozed) return false;
       } else if (_categoryFilter == 'MUTED') {
         if (!isMuted) return false;
@@ -680,6 +711,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                     (label: '系统通知', value: 'NOTIFICATIONS'),
                     (label: '稍后处理', value: 'SNOOZED'),
                     (label: '已静音', value: 'MUTED'),
+                    (label: '已归档', value: 'ARCHIVED'),
                   ]) ...[
                     ChoiceChip(
                       label: Text(

@@ -8,6 +8,7 @@ import '../app_state.dart';
 import '../models.dart';
 import 'account_dialog.dart';
 import 'mail_check_dialog.dart';
+import 'mail_storage_dialog.dart';
 import 'productivity_dialog.dart';
 import 'push_settings_dialog.dart';
 import 'theme.dart';
@@ -500,7 +501,17 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   OutlinedButton.icon(
                     onPressed: () => showProductivityTools(context),
                     icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-                    label: Text(t('标签 / 规则 / 模板', 'Labels / Rules / Templates')),
+                    label: Text(
+                      t('标签 / 规则 / 模板', 'Labels / Rules / Templates'),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => const MailStorageDialog(),
+                    ),
+                    icon: const Icon(Icons.storage_outlined, size: 17),
+                    label: Text(t('服务器缓存', 'Server cache')),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => showPushSettings(context),

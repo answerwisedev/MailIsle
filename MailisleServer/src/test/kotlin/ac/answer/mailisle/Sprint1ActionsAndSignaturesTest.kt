@@ -125,9 +125,10 @@ class Sprint1ActionsAndSignaturesTest {
                                 )
                             }
                         }
-                        responses.add(listOf(method, mapOf("list" to list), callId))
+                        responses.add(listOf(method, mapOf("list" to list,"state" to "current"), callId))
                     }
                     "Email/set" -> {
+                        check(args.path("ifInState").asText() == "current")
                         val update = args.path("update")
                         for ((id, patch) in update.properties()) {
                             val newMbs = mutableMapOf<String, Boolean>()
@@ -207,11 +208,16 @@ class Sprint1ActionsAndSignaturesTest {
                 .andReturn().response.contentAsString
             val msgId = mapper.readTree(inboxRes).path("data").path("messages").get(0).path("id").asText()
 
+            // An independent project membership must survive removing the inbox label.
+            emailMailboxes.getValue("msg-1")["mb-work"] = true
             // Archive message
             mvc.perform(post("/api/v1/messages/$msgId/archive").header("Authorization", "Bearer $token"))
                 .andExpect(status().isOk)
                 .andExpect(jsonPath("$.data").value(true))
-            assertThat(emailMailboxes["msg-1"]).containsExactlyEntriesOf(mapOf("mb-archive" to true))
+            assertThat(emailMailboxes["msg-1"]).containsExactlyInAnyOrderEntriesOf(mapOf("mb-work" to true,"mb-archive" to true))
+            mvc.perform(get("/api/v1/messages/search?q=Sprint").header("Authorization", "Bearer $token"))
+                .andExpect(status().isOk).andExpect(jsonPath("$.data[0].id").value(msgId))
+                .andExpect(jsonPath("$.data[0].folder").value("mb-archive"))
 
             // Mark spam
             mvc.perform(post("/api/v1/messages/$msgId/spam").header("Authorization", "Bearer $token"))

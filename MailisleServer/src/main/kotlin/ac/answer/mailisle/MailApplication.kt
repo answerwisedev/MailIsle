@@ -15,6 +15,7 @@ fun main(args: Array<String>) { runApplication<MailApplication>(*args) }
 
 @ConfigurationProperties("mailisle")
 data class MailProperties(
+    val backgroundSyncSeconds: Long = 60,
     val dataDirectory: String = "./data",
     val sessionHours: Long = 0,
     val corsOrigins: List<String> = listOf("http://localhost:7357"),

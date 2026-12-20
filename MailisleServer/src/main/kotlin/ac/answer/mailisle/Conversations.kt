@@ -10,6 +10,8 @@ import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitializat
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.ResultSetExtractor
+import org.springframework.jdbc.support.JdbcTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Repository
 import org.springframework.stereotype.Service
@@ -37,7 +39,8 @@ data class ConversationView(val id: String, val accountId: String, val accountNa
     val accountIds: List<String> = listOf(accountId), val legacyConversationIds: Map<String,List<String>> = emptyMap(),
     val category: String = ContactClassifier.PEOPLE,
     val snoozedUntil: Long? = null,
-    val muted: Boolean = false)
+    val muted: Boolean = false, val archived: Boolean = false,
+    val unreadByAccount: Map<String,Int> = emptyMap())
 
 object ContactClassifier {
     const val PEOPLE = "PEOPLE"
@@ -175,6 +178,13 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
     private data class RecentDetail(val ownerId: String, val id: String, val parsed: ParsedDetail)
     private class HeaderSnapshot(val summaries: Map<String,MessageSummary>, val chars: Int)
 
+    private val messageIds = MessageIds(mapper)
+    internal val locations = MailLocations(jdbc,mapper)
+    internal val searchIndex = MailSearchIndex(jdbc,mapper)
+    internal val undo = MoveUndo(jdbc,mapper)
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000,initialDelay=60000)
+    fun expireUndo() = undo.cleanup()
     private val locatorReader = mapper.readerFor(StoredLocator::class.java)
     private val headerSnapshots = LinkedHashMap<Pair<String,String>,HeaderSnapshot>(16,0.75f,true)
     private var headerSnapshotChars = 0
@@ -198,7 +208,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
     private fun indexContacts(ownerId: String, id: String, summary: MessageSummary) {
         jdbc.batchUpdate("DELETE FROM mail_contact WHERE cache_id=?",listOf(arrayOf<Any>(id)))
         val contacts = ConversationKeys.candidateContacts(summary).map {
-            arrayOf<Any>(ConversationKeys.contact(it.email),summary.unread,summary.inTrash,it.accountAddress,
+            arrayOf<Any>(ConversationKeys.contact(it.email),summary.unread,summary.hiddenFromContacts,it.accountAddress,
                 it.email.take(254),it.name.take(200),id,ownerId)
         }
         if (contacts.isNotEmpty()) jdbc.batchUpdate("""INSERT INTO mail_contact(cache_id,contact_id,owner_id,account_id,
@@ -208,7 +218,9 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
     }
     private fun indexFlags(entries: List<Pair<String,MessageSummary>>) {
         if (entries.isNotEmpty()) jdbc.batchUpdate("UPDATE mail_contact SET unread=?,in_trash=? WHERE cache_id=?",
-            entries.map { (id,summary) -> arrayOf<Any>(summary.unread,summary.inTrash,id) })
+            entries.map { (id,summary) -> arrayOf<Any>(summary.unread,summary.hiddenFromContacts,id) })
+        if (entries.isNotEmpty()) jdbc.batchUpdate("UPDATE mail_membership SET unread=?,starred=? WHERE cache_id=?",
+            entries.map { (id,summary) -> arrayOf<Any>(summary.unread,summary.starred,id) })
     }
 
     /** One cached message's indexed candidates, in conversation-list order. */
@@ -216,9 +228,19 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val outgoing: Boolean, val unread: Boolean, val inTrash: Boolean, val candidates: List<ConversationKeys.Candidate>)
 
     /** Stream every indexed message for one owner, newest first, without decoding cached JSON. */
-    internal fun forEachContactGroup(ownerId: String, action: (ContactGroup) -> Unit) {
-        jdbc.query("""SELECT cache_id,account_id,conversation_id,received_at,outgoing,unread,in_trash,own_account,
-            contact_email,contact_name FROM mail_contact WHERE owner_id=? ORDER BY owner_id,received_at DESC,cache_id""",
+    internal fun forEachContactGroup(ownerId: String, only: Set<String>? = null, action: (ContactGroup) -> Unit) {
+        if (only?.isEmpty() == true) return
+        // Include the other participants of a matched message so reply and Bcc attribution stays identical.
+        val filter = if (only == null) "" else """AND cache_id IN (SELECT cache_id FROM mail_contact
+            WHERE owner_id=? AND contact_id IN (${only.joinToString(",") { "?" }}))"""
+        val parameters = if (only == null) arrayOf(ownerId) else arrayOf(ownerId,ownerId,*only.toTypedArray())
+        // The provider's unread flag survives archive. Only inbox mail contributes to actionable counts.
+        jdbc.query("""SELECT cache_id,account_id,conversation_id,received_at,outgoing,
+            CASE WHEN unread AND EXISTS (SELECT 1 FROM mail_membership m
+                WHERE m.cache_id=mail_contact.cache_id AND m.folder_role='inbox') THEN TRUE ELSE FALSE END,
+            in_trash,own_account,contact_email,contact_name FROM mail_contact WHERE owner_id=? $filter
+            AND NOT EXISTS (SELECT 1 FROM mail_rule_job j WHERE j.cache_id=mail_contact.cache_id)
+            ORDER BY owner_id,received_at DESC,cache_id""",
             ResultSetExtractor { rows ->
                 var current: ContactGroup? = null
                 var candidates = mutableListOf<ConversationKeys.Candidate>()
@@ -233,7 +255,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                     candidates.add(ConversationKeys.Candidate(rows.getString(9),rows.getString(10),rows.getBoolean(8)))
                 }
                 current?.let(action)
-            },ownerId)
+            },*parameters)
     }
 
     /**
@@ -268,23 +290,40 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
     /** Index rows cached before the contact index existed. Returns how many rows were indexed. */
     @Synchronized
     fun indexMissingContacts(): Int {
+        val tx = TransactionTemplate(JdbcTransactionManager(requireNotNull(jdbc.dataSource)))
         var indexed = 0
         var after = ""
         while (true) {
-            // Page by id so rows without any contact address are read once, not on every page.
-            val rows = jdbc.query("""SELECT c.id,c.owner_id,c.summary_json FROM mail_cache c
-                WHERE c.id>? AND NOT EXISTS (SELECT 1 FROM mail_contact x WHERE x.cache_id=c.id) ORDER BY c.id LIMIT 500""",
-                ResultSetExtractor { result ->
-                    buildList { while (result.next()) add(Triple(result.getString(1),result.getString(2),result.getString(3))) }
-                },after).orEmpty()
-            for ((id,ownerId,json) in rows) {
-                val summary = runCatching { mapper.readValue(json,MessageSummary::class.java) }.getOrNull() ?: continue
-                if (ConversationKeys.candidates(summary).isEmpty()) continue
-                indexContacts(ownerId,id,summary)
-                indexed++
+            // Lock one page until its contact rows commit. Avoid a DELETE and a separate
+            // autocommit for each old message, including rows with no contact address.
+            val count = tx.execute {
+                val contacts = mutableListOf<Array<Any>>()
+                val size = jdbc.query("""SELECT c.id,c.owner_id,c.account_id,c.conversation_id,c.received_at,
+                    c.outgoing,c.summary_json FROM mail_cache c WHERE c.id>? AND c.detached=FALSE
+                    AND NOT EXISTS (SELECT 1 FROM mail_contact x WHERE x.cache_id=c.id)
+                    ORDER BY c.id LIMIT 500 FOR UPDATE""",ResultSetExtractor { rs ->
+                    var rows = 0
+                    while (rs.next()) {
+                        rows++
+                        after = rs.getString(1)
+                        val json = rs.getString(7)
+                        val summary = runCatching { mapper.readValue(json,MessageSummary::class.java) }.getOrNull() ?: continue
+                        val candidates = ConversationKeys.candidateContacts(summary)
+                        if (candidates.isEmpty()) continue
+                        for (person in candidates) contacts.add(arrayOf(after,ConversationKeys.contact(person.email),
+                            rs.getString(2),rs.getString(3),rs.getString(4),rs.getLong(5),rs.getBoolean(6),
+                            summary.unread,summary.hiddenFromContacts,person.accountAddress,
+                            person.email.take(254),person.name.take(200)))
+                        indexed++
+                    }
+                    rows
+                },after)
+                for (batch in contacts.chunked(500)) jdbc.batchUpdate("""INSERT INTO mail_contact(cache_id,contact_id,
+                    owner_id,account_id,conversation_id,received_at,outgoing,unread,in_trash,own_account,contact_email,
+                    contact_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",batch)
+                size
             }
-            if (rows.size < 500) return indexed
-            after = rows.last().first
+            if (count != 500) return indexed
         }
     }
 
@@ -298,7 +337,9 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val page = limit + 20
         val filters = buildString {
             append(" AND in_trash=FALSE")
-            if (unreadOnly) append(" AND unread=TRUE AND outgoing=FALSE")
+            if (unreadOnly) append(""" AND unread=TRUE AND outgoing=FALSE
+                AND EXISTS (SELECT 1 FROM mail_membership m WHERE m.cache_id=mail_contact.cache_id AND m.folder_role='inbox')
+                AND NOT EXISTS (SELECT 1 FROM mail_rule_job j WHERE j.cache_id=mail_contact.cache_id)""")
             if (before != null) append(" AND (received_at<? OR (received_at=? AND cache_id>?))")
             if (accountId != null) append(" AND account_id=?")
         }
@@ -371,7 +412,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val next = if (rememberSummaries) HashMap<String,MessageSummary>() else null
         var remainingChars = SUMMARY_CACHE_CHAR_LIMIT
         val result = jdbc.query("""SELECT id,account_id,conversation_id,summary_json,outgoing$participantColumns
-            FROM mail_cache WHERE owner_id=? ORDER BY owner_id,received_at DESC,id LIMIT 5000""",
+            FROM mail_cache WHERE owner_id=? AND detached=FALSE ORDER BY owner_id,received_at DESC,id LIMIT 5000""",
             ResultSetExtractor { rows ->
                 buildList {
                     while (size < limit && rows.next()) {
@@ -409,7 +450,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val previous = rememberedSummaries(ownerId)
         val prefetched = if (includeDetail) prefetchedBodies?.takeIf { it.first == ownerId }?.second?.get(id) else null
         return jdbc.query("""SELECT id,account_id,conversation_id,summary_json,outgoing$participantColumns$detailColumn
-            FROM mail_cache WHERE owner_id=? AND id=?""",
+            FROM mail_cache WHERE owner_id=? AND detached=FALSE AND id=?""",
             { rs,_ ->
                 val detail = if (includeDetail) rs.getString("detail_json")?.let { json ->
                     readDetail(ownerId,id,json,prefetched)
@@ -435,7 +476,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val next = HashMap<String,MessageSummary>()
         var remainingChars = SUMMARY_CACHE_CHAR_LIMIT
         // Read the current rows on every request and reuse only exactly matching JSON.
-        val headers = jdbc.query("SELECT summary_json FROM mail_cache WHERE owner_id=? AND account_id=? ORDER BY owner_id,account_id,received_at DESC LIMIT 5000",
+        val headers = jdbc.query("SELECT summary_json FROM mail_cache WHERE owner_id=? AND detached=FALSE AND account_id=? ORDER BY owner_id,account_id,received_at DESC LIMIT 5000",
             ResultSetExtractor { rows ->
                 buildMap {
                     while (rows.next()) {
@@ -466,25 +507,32 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
         return headers
     }
+    /** A vanished IMAP UID establishes loss of that position only. Keep the body and
+     * identity out of live views until a subsequent provider read can locate it. */
+    @org.springframework.transaction.annotation.Transactional
     @Synchronized
-    fun removeMissing(ownerId: String, accountId: String, locators: Set<String>, exhaustive: Boolean = false) {
+    fun detach(owner: String, account: String, locators: Set<String>) {
+        val keys = locations.find(owner,account,locators).values.distinct()
+        for (batch in keys.chunked(500)) {
+            val params = batch.joinToString(",") { "?" }
+            jdbc.update("UPDATE mail_cache SET detached=TRUE WHERE owner_id=? AND account_id=? AND id IN ($params)",
+                owner,account,*batch.toTypedArray())
+            for (table in listOf("mail_contact","mail_membership"))
+                jdbc.update("DELETE FROM $table WHERE owner_id=? AND account_id=? AND cache_id IN ($params)",
+                    owner,account,*batch.toTypedArray())
+        }
+        if (keys.isNotEmpty()) changes?.bump(owner)
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    @Synchronized
+    fun removeMissing(ownerId: String, accountId: String, locators: Set<String>) {
         if (locators.isEmpty()) return
-        val headers = synchronized(headerSnapshots) { headerSnapshots[ownerId to accountId]?.summaries.orEmpty() }
-        val window = if (exhaustive) "" else " ORDER BY received_at DESC LIMIT 5000"
-        val missingIds = jdbc.query("SELECT id,summary_json FROM mail_cache WHERE owner_id=? AND account_id=?$window",
-            ResultSetExtractor { rows ->
-                buildList {
-                    while (rows.next()) {
-                        val json = rows.getString("summary_json")
-                        // The snapshot has already parsed these headers. Match the current JSON
-                        // so a row updated since that snapshot still uses its current locator.
-                        val locator = headers[json]?.id ?: locatorReader.readValue<StoredLocator>(json).id
-                        if (locator in locators && !locator.startsWith("local:")) add(rows.getString("id"))
-                    }
-                }
-            },ownerId,accountId).orEmpty()
+        val missingIds = locations.find(ownerId,accountId,locators.filterNot { it.startsWith("local:") }).values.distinct()
         for (batch in missingIds.chunked(500)) {
             val placeholders = batch.joinToString(",") { "?" }
+            for (table in listOf("mail_message_label","mail_message_triage"))
+                jdbc.update("DELETE FROM $table WHERE owner_id=? AND message_key IN ($placeholders)",ownerId,*batch.toTypedArray())
             jdbc.update("DELETE FROM mail_cache WHERE owner_id=? AND account_id=? AND id IN ($placeholders)",
                 ownerId,accountId,*batch.toTypedArray())
         }
@@ -502,12 +550,56 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
             ownerId,accountId,entry.id,
         ).firstOrNull() ?: return
         if (current == locator) {
+            for (table in listOf("mail_message_label","mail_message_triage"))
+                jdbc.update("DELETE FROM $table WHERE owner_id=? AND message_key IN (?,?)",ownerId,entry.id,locator)
             jdbc.update("DELETE FROM mail_cache WHERE owner_id=? AND account_id=? AND id=?",ownerId,accountId,entry.id)
             changes?.bump(ownerId)
         }
     }
+    @org.springframework.transaction.annotation.Transactional
+    @Synchronized
+    fun relocated(account: StoredAccount, requested: String, moved: MailMove, canonical: String = requested,
+                  token: String? = null): MoveReceipt {
+        val owner = account.ownerId
+        val known = locations.find(owner,account.view.id,listOf(requested,canonical))
+        val oldId = if (requested in known) requested else canonical
+        val id = known[oldId] ?: return MoveReceipt(null)
+        val old = get(owner,id,false,false).summary
+        if (old.id != oldId) return MoveReceipt(null)
+        // MOVE without COPYUID has no trustworthy new UID. Never reuse the source UID for a write.
+        val newId = moved.locator?.let(messageIds::encode) ?: "pending:$id"
+        val updated = old.copy(id=newId,folder=moved.folder,folderRoles=moved.roles,inTrash="trash" in moved.roles.values)
+        jdbc.update("UPDATE mail_cache SET summary_json=? WHERE owner_id=? AND id=?",mapper.writeValueAsString(updated),owner,id)
+        locations.replace(owner,id,updated)
+        indexFlags(listOf(id to updated))
+        if (newId != oldId) locations.bindMetadata(owner,id,oldId)
+        undo.invalidate(id)
+        val confirmed = token?.takeIf { moved.locator != null }
+        if (confirmed != null) undo.record(account,id,confirmed,newId,moved.previous ?: old.locations(),moved.roles)
+        changes?.mail(owner,old,updated)
+        return MoveReceipt(updated,confirmed)
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    fun purge(owner: String, account: String, locator: String, canonical: String = locator) {
+        for (table in listOf("mail_message_label","mail_message_triage")) {
+            jdbc.update("DELETE FROM $table WHERE owner_id=? AND message_key IN (?,?)",owner,locator,canonical)
+        }
+        removeMissing(owner,account,setOf(locator,canonical))
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    @Synchronized
+    fun purgeConfirmed(owner: String, account: String, locators: List<String>) {
+        if (locators.isEmpty()) return
+        for (table in listOf("mail_message_label","mail_message_triage"))
+            jdbc.update("DELETE FROM $table WHERE owner_id=? AND message_key IN (${locators.joinToString(",") { "?" }})",
+                owner,*locators.toTypedArray())
+        removeMissing(owner,account,locators.toSet())
+    }
+
     private data class CacheKeys(val id: String, val sourceId: String)
-    private data class PreviousMail(val row: CachedMail, val receivedAt: Long)
+    private data class PreviousMail(val row: CachedMail, val receivedAt: Long, val detached: Boolean = false)
 
     private fun recordedMessageIds(account: StoredAccount, inputs: List<MessageSummary>): Map<String, String?> {
         val requestIds = inputs.mapNotNull { it.clientRequestId }.distinct()
@@ -536,8 +628,8 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         return CacheKeys(id,sourceId)
     }
 
-    private fun previousRows(ownerId: String, keys: List<CacheKeys>): Map<String,PreviousMail> {
-        val ids = buildSet {
+    private fun previousRows(ownerId: String, keys: List<CacheKeys>, inputs: List<MessageSummary>): Map<String,PreviousMail> {
+        val ids = buildSet<String> {
             for (key in keys) {
                 add(key.id)
                 add(key.sourceId)
@@ -545,35 +637,109 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
         val headers = cachedHeaders(ownerId)
         val previous = rememberedSummaries(ownerId)
-        return jdbc.query("""SELECT id,account_id,conversation_id,received_at,summary_json,outgoing,participants_json,
-            blind_copy FROM mail_cache WHERE owner_id=?
-            AND id IN (${ids.joinToString(",") { "?" }})""",
-            { rs,_ -> PreviousMail(read(rs,headers,previous),rs.getLong("received_at")) },ownerId,*ids.toTypedArray())
+        // Union only indexed keys, then load each header once. An OR between these lookups
+        // makes H2 scan every cached message for each incoming batch.
+        val hashes = inputs.map { sha256(it.id) }.distinct()
+        return jdbc.query("""SELECT c.id,c.account_id,c.conversation_id,c.received_at,c.summary_json,c.outgoing,
+            c.participants_json,c.blind_copy,c.detached FROM (
+                SELECT id AS cache_id FROM mail_cache WHERE owner_id=? AND id IN (${ids.joinToString(",") { "?" }})
+                UNION
+                SELECT cache_id FROM mail_membership USE INDEX (membership_hash)
+                WHERE owner_id=? AND account_id=? AND locator_hash IN (${hashes.joinToString(",") { "?" }})
+            ) matched JOIN mail_cache c ON c.id=matched.cache_id WHERE c.owner_id=?""",
+            { rs,_ -> PreviousMail(read(rs,headers,previous),rs.getLong("received_at"),rs.getBoolean("detached")) },
+            ownerId,*ids.toTypedArray(),ownerId,inputs.first().accountId,*hashes.toTypedArray(),ownerId)
             .associateBy { it.row.id }
     }
 
+    // Resolve the provider location first. The old hash remains an initial key for compatibility,
+    // never proof that two distinct remote objects with the same Message-ID are identical.
+    private fun resolveKeys(input: MessageSummary, proposed: CacheKeys, known: Map<String,String>,
+        previous: Map<String,PreviousMail>): CacheKeys {
+        // Legacy opaque IDs and local sends retain the original sent-copy correlation.
+        if (proposed.id != proposed.sourceId || runCatching { messageIds.decode(input.id) }.isFailure) return proposed
+        known[input.id]?.let { id ->
+            val current = previous[id]?.row?.summary
+            if (current?.messageId == input.messageId || current?.messageId == null || input.messageId == null)
+                return CacheKeys(id,id)
+        }
+        val old = previous[proposed.id]?.row?.summary ?: return proposed
+        if ((previous[proposed.id]?.detached == true || (old.id.startsWith("pending:") && old.folder == input.folder)) &&
+            old.messageId != null && old.from.email == input.from.email && old.subject == input.subject &&
+            old.receivedAt == input.receivedAt && old.to == input.to) return proposed
+        if (old.id == input.id || old.id.startsWith("local:") || input.id.startsWith("local:") ||
+            (old.outgoing && input.outgoing && old.clientRequestId != null && old.clientRequestId == input.clientRequestId))
+            return proposed
+        val distinct = sha256(input.accountId + "|location|" + input.id)
+        return CacheKeys(distinct,distinct)
+    }
+
+    @org.springframework.transaction.annotation.Transactional
     @Synchronized
     fun upsert(account: StoredAccount, input: MessageSummary, detail: MessageDetail? = null): CachedMail {
-        val keys = cacheKeys(account.view.id,input,recordedMessageIds(account,listOf(input)))
-        val previous = previousRows(account.ownerId,listOf(keys))
+        val candidate = cacheKeys(account.view.id,input,recordedMessageIds(account,listOf(input)))
+        val previous = previousRows(account.ownerId,listOf(candidate),listOf(input))
+        val known = previous.values.associate { it.row.summary.id to it.row.id }
+        val keys = resolveKeys(input,candidate,known,previous)
         return writeSummary(account,input,keys,previous,detail)
     }
 
     @org.springframework.transaction.annotation.Transactional
-    fun upsertSummaries(account: StoredAccount, inputs: List<MessageSummary>, notifyNewMail: Boolean = false, onStored: ((CachedMail) -> Unit)? = null) {
+    fun upsertSummaries(account: StoredAccount, inputs: List<MessageSummary>, notifyNewMail: Boolean = false,
+                        processRules: Boolean = notifyNewMail, onStored: ((CachedMail) -> Unit)? = null) {
         // Older unread messages can extend a snapshot beyond the recent-message limit.
         for (batch in inputs.chunked(500)) {
             synchronized(this) {
                 val recorded = recordedMessageIds(account,batch)
                 val entries = batch.map { it to cacheKeys(account.view.id,it,recorded) }
-                val previous = previousRows(account.ownerId,entries.map { it.second }).toMutableMap()
-                for ((input,keys) in entries) {
-                    val row = writeSummary(account,input,keys,previous,notifyNewMail=notifyNewMail)
+                val previous = previousRows(account.ownerId,entries.map { it.second },batch).toMutableMap()
+                val known = previous.values.associate { it.row.summary.id to it.row.id }.toMutableMap()
+                for ((input,candidate) in entries) {
+                    val keys = resolveKeys(input,candidate,known,previous)
+                    known[input.id] = keys.id
+                    val row = writeSummary(account,input,keys,previous,notifyNewMail=notifyNewMail,processRules=processRules)
                     previous[keys.id] = PreviousMail(row,row.summary.receivedAt)
                     if (keys.sourceId != keys.id) previous.remove(keys.sourceId)
                     onStored?.invoke(row)
                 }
             }
+        }
+    }
+
+    private fun reopenForArrival(owner: String, summary: MessageSummary) {
+        if (summary.outgoing || summary.hiddenFromContacts || "inbox" !in summary.locations().values) return
+        val contacts = ConversationKeys.candidates(summary).map(ConversationKeys::contact)
+        if (contacts.isNotEmpty()) jdbc.batchUpdate("""UPDATE conversation_preference SET archived_at=NULL
+            WHERE owner_id=? AND conversation_id=? AND archived_at IS NOT NULL AND archived_at<?""",
+            contacts.map { arrayOf<Any>(owner,it,summary.receivedAt) })
+    }
+
+    // Releasing a job must itself change the revision, even if no rule matched.
+    @org.springframework.transaction.annotation.Transactional
+    fun finishRules(owner: String, key: String, deliver: Boolean, notify: Boolean) {
+        if (jdbc.update("DELETE FROM mail_rule_job WHERE cache_id=? AND owner_id=?",key,owner) == 0) return
+        val entry = try { get(owner,key,false,false) } catch (_: ApiException) { null }
+        if (entry == null) { changes?.bump(owner); return }
+        if (deliver) {
+            reopenForArrival(owner,entry.summary)
+            if (notify) notifyIncoming(owner,entry)
+        }
+        changes?.mail(owner,entry.summary)
+    }
+
+    fun settledInbox(owner: String, account: String, messages: List<MessageSummary>): List<MessageSummary> {
+        if (messages.isEmpty()) return messages
+        val pending = jdbc.queryForList("""SELECT m.locator_id FROM mail_rule_job j
+            JOIN mail_membership m ON m.cache_id=j.cache_id WHERE j.owner_id=? AND j.account_id=?""",
+            String::class.java,owner,account).toHashSet()
+        return messages.filterNot { it.hiddenFromContacts || it.id in pending }
+    }
+
+    private fun notifyIncoming(owner: String, entry: CachedMail) {
+        val summary = entry.summary
+        if (summary.unread && !summary.outgoing && !summary.hiddenFromContacts && "inbox" in summary.locations().values) {
+            mobilePush?.enqueue(owner,entry)
+            webhookPush?.enqueue(owner,entry)
         }
     }
 
@@ -594,13 +760,18 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
     }
 
     private fun writeSummary(account: StoredAccount, input: MessageSummary, keys: CacheKeys,
-        previous: Map<String,PreviousMail>, detail: MessageDetail? = null, notifyNewMail: Boolean = false): CachedMail {
+        previous: Map<String,PreviousMail>, detail: MessageDetail? = null, notifyNewMail: Boolean = false, processRules: Boolean = false): CachedMail {
         val (id,sourceId) = keys
         val existing = previous[id]
         val previousSummary = existing?.row?.summary
         // Providers may omit Bcc from their Sent copy. Never turn that private conversation into reply-all.
+        // A Sent message remains outgoing when its Archive folder is refreshed.
+        val sent = input.outgoing || (previousSummary?.outgoing == true &&
+            (previousSummary.id == input.id || previousSummary.id.startsWith("pending:")) &&
+            "inbox" !in input.locations().values)
         val summary = input.copy(
-            bcc=if (input.outgoing && previousSummary?.outgoing == true && input.bcc.isEmpty()) previousSummary.bcc else input.bcc,
+            outgoing=sent,
+            bcc=if (sent && previousSummary?.outgoing == true && input.bcc.isEmpty()) previousSummary.bcc else input.bcc,
             attachmentNames=input.attachmentNames ?: previousSummary?.attachmentNames,
             snippet=input.snippet ?: previousSummary?.snippet,
         )
@@ -608,21 +779,19 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val blind = summary.bcc.isNotEmpty()
         val conversation = ConversationKeys.conversation(account.view.id,people,blind)
         val row = CachedMail(id,conversation,summary,summary.outgoing,people,blind,detail)
-        if (existing == null || existing.row != row || existing.receivedAt != summary.receivedAt) {
+        if (existing == null || existing.detached || existing.row != row || existing.receivedAt != summary.receivedAt) {
             val args = arrayOf<Any?>(conversation,summary.receivedAt,mapper.writeValueAsString(summary),detail?.let(mapper::writeValueAsString),
                 summary.outgoing,mapper.writeValueAsString(people),blind)
-            fun update() = jdbc.update("UPDATE mail_cache SET conversation_id=?,received_at=?,summary_json=?,detail_json=COALESCE(?,detail_json),outgoing=?,participants_json=?,blind_copy=? WHERE owner_id=? AND id=?",
+            val bodyStamp = if (detail == null) "" else "body_cached_at=" + System.currentTimeMillis() + ","
+            fun update() = jdbc.update("UPDATE mail_cache SET detached=FALSE,search_ready=FALSE," + bodyStamp + "conversation_id=?,received_at=?,summary_json=?,detail_json=COALESCE(?,detail_json),outgoing=?,participants_json=?,blind_copy=? WHERE owner_id=? AND id=?",
                 *args,account.ownerId,id)
             fun insert() = jdbc.update("INSERT INTO mail_cache(conversation_id,received_at,summary_json,detail_json,outgoing,participants_json,blind_copy,owner_id,id,account_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 *args,account.ownerId,id,account.view.id)
+            var inserted = false
             if (existing == null) {
                 try {
                     insert()
-                    if (notifyNewMail && sourceId !in previous &&
-                        (account.view.protocol == MailProtocol.JMAP || summary.folder.equals("INBOX", true))) {
-                        mobilePush?.enqueue(account.ownerId,row)
-                        webhookPush?.enqueue(account.ownerId,row)
-                    }
+                    inserted = true
                 } catch (conflict: DuplicateKeyException) {
                     // Another server can insert this row after the batch lookup.
                     if (update() == 0) throw conflict
@@ -630,13 +799,29 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
             } else if (update() == 0) {
                 insert()
             }
+            if (inserted && detail != null)
+                jdbc.update("UPDATE mail_cache SET body_cached_at=? WHERE id=?",System.currentTimeMillis(),id)
+            if (previousSummary != null && previousSummary.id != summary.id)
+                locations.bindMetadata(account.ownerId,id,previousSummary.id)
+            locations.replace(account.ownerId,id,summary,inserted)
+            var queued = 0
+            if (inserted && sourceId !in previous && (notifyNewMail || processRules) &&
+                "inbox" in summary.locations().values && !summary.hiddenFromContacts && !summary.outgoing) {
+                // Enqueue atomically with the first insertion. Never apply new rules to history backfills.
+                queued = jdbc.update("""INSERT INTO mail_rule_job(cache_id,owner_id,account_id,account_version,queued_at,notify_new)
+                    SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM mail_rule WHERE owner_id=? AND enabled=TRUE AND created_at<=?)""",
+                    id,account.ownerId,account.view.id,account.view.updatedAt,System.currentTimeMillis(),notifyNewMail,
+                    account.ownerId,summary.receivedAt)
+                if (queued == 0 && notifyNewMail) notifyIncoming(account.ownerId,row)
+            }
+            if (inserted && queued == 0 && sourceId !in previous) reopenForArrival(account.ownerId,summary)
             // Flag-only changes keep the same index rows and update their flags.
-            if (existing == null || existing.receivedAt != summary.receivedAt || existing.row.conversationId != conversation ||
+            if (existing == null || existing.detached || existing.receivedAt != summary.receivedAt || existing.row.conversationId != conversation ||
                 existing.row.outgoing != summary.outgoing ||
                 ConversationKeys.candidateContacts(existing.row.summary) != ConversationKeys.candidateContacts(summary))
                 indexContacts(account.ownerId,id,summary)
             else indexFlags(listOf(id to summary))
-            changes?.bump(account.ownerId)
+            changes?.mail(account.ownerId,previousSummary ?: summary,summary)
         }
         if (sourceId != id && sourceId in previous) {
             jdbc.update("DELETE FROM mail_cache WHERE id=? AND owner_id=? AND account_id=?",sourceId,account.ownerId,account.view.id)
@@ -672,24 +857,40 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
             { rs,_ -> AttachmentDownload(rs.getString(1),rs.getBytes(2)) },ownerId,requestId,index).firstOrNull()
             ?: throw ApiException(404,"附件不存在")
     }
+    // A body read runs outside the mailbox lock. Never recreate a position that moved or
+    // disappeared during the remote fetch, or restore stale JMAP memberships and flags.
+    @org.springframework.transaction.annotation.Transactional
+    @Synchronized
+    fun storeFetchedDetail(account: StoredAccount, expectedKey: String?, detail: MessageDetail) {
+        if (expectedKey == null) {
+            upsert(account,detail.summary,detail)
+            return
+        }
+        val current = get(account.ownerId,expectedKey,false,false).summary
+        if (current.id != detail.summary.id || current.accountId != account.view.id) return
+        cacheDetail(account.ownerId,expectedKey,detail.copy(summary=current),updateSummary=false)
+    }
+
     @Synchronized
     fun cacheDetail(ownerId: String, id: String, detail: MessageDetail, updateSummary: Boolean = true) {
         if (!updateSummary) {
-            val updated = jdbc.update("UPDATE mail_cache SET detail_json=? WHERE owner_id=? AND id=?",
-                mapper.writeValueAsString(detail),ownerId,id)
+            val updated = jdbc.update("UPDATE mail_cache SET search_ready=FALSE,body_cached_at=?,detail_json=? WHERE owner_id=? AND id=?",
+                System.currentTimeMillis(),mapper.writeValueAsString(detail),ownerId,id)
             // A driver can report zero changed rows for an identical body.
             if (updated == 0) get(ownerId,id,includeDetail=false,includeParticipantMetadata=false)
             return
         }
         val current=get(ownerId,id,includeDetail=false,includeParticipantMetadata=false).summary
-        val merged=detail.copy(summary=detail.summary.copy(starred=current.starred,inTrash=current.inTrash))
-        jdbc.update("UPDATE mail_cache SET detail_json=?,summary_json=? WHERE owner_id=? AND id=?",
-            mapper.writeValueAsString(merged),mapper.writeValueAsString(merged.summary),ownerId,id)
+        if (current.id != detail.summary.id) return
+        val merged=detail.copy(summary=detail.summary.copy(starred=current.starred,inTrash=current.inTrash,
+            folder=current.folder,folderRoles=current.folderRoles))
+        jdbc.update("UPDATE mail_cache SET search_ready=FALSE,body_cached_at=?,detail_json=?,summary_json=? WHERE owner_id=? AND id=?",
+            System.currentTimeMillis(),mapper.writeValueAsString(merged),mapper.writeValueAsString(merged.summary),ownerId,id)
         // A fetched body can carry fuller recipient headers than the stored summary.
         if (ConversationKeys.candidateContacts(current) != ConversationKeys.candidateContacts(merged.summary))
             indexContacts(ownerId,id,merged.summary)
         else indexFlags(listOf(id to merged.summary))
-        changes?.bump(ownerId)
+        changes?.mail(ownerId,current,merged.summary)
     }
     @Synchronized
     fun flags(ownerId: String, id: String, starred: Boolean? = null, inTrash: Boolean? = null, unread: Boolean? = null): MessageSummary {
@@ -697,7 +898,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val summary=old.copy(starred=starred ?: old.starred,inTrash=inTrash ?: old.inTrash,unread=unread ?: old.unread)
         jdbc.update("UPDATE mail_cache SET summary_json=? WHERE owner_id=? AND id=?",mapper.writeValueAsString(summary),ownerId,id)
         indexFlags(listOf(id to summary))
-        changes?.bump(ownerId)
+        changes?.mail(ownerId,old,summary)
         return summary
     }
 
@@ -706,11 +907,11 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         if (summaries.isEmpty()) return summaries
         val missing = summaries.filter { it.snippet.isNullOrBlank() }
         if (missing.isEmpty()) return summaries
-        val byCacheId = missing.associateBy { s ->
-            sha256(s.accountId + "|" + (s.messageId?.takeIf { it.isNotBlank() } ?: s.id))
-        }
-        val byRawId = missing.associateBy { s -> sha256(s.accountId + "|" + s.id) }
-        val queryIds = (byCacheId.keys + byRawId.keys).distinct()
+        val byCacheId = missing.groupBy { it.accountId }.flatMap { (account,items) ->
+            val keys = locations.find(ownerId,account,items.map { it.id })
+            items.mapNotNull { item -> keys[item.id]?.let { it to item } }
+        }.toMap()
+        val queryIds = byCacheId.keys
         val found = mutableMapOf<String, String>()
         for (batch in queryIds.chunked(200)) {
             val placeholders = batch.joinToString(",") { "?" }
@@ -724,7 +925,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                         node?.path("bodyHtml")?.takeIf { it.isTextual }?.asText(),
                     )
                     if (!snippet.isNullOrBlank()) {
-                        val target = byCacheId[cid] ?: byRawId[cid]
+                        val target = byCacheId[cid]
                         if (target != null) found[target.id] = snippet
                     }
                 },
@@ -746,15 +947,18 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         folder: String,
         limit: Int,
     ): List<MessageSummary> {
-        if (activeAccountIds.isEmpty() || limit <= 0) return emptyList()
-        val rows = collectRecent(ownerId, limit, includeParticipantMetadata = false) { row ->
-            val summary = row.summary
-            val matches = summary.accountId in activeAccountIds &&
-                (accountId == null || summary.accountId == accountId) &&
-                !summary.inTrash &&
-                summary.folder.equals(folder, ignoreCase = true)
-            if (matches) row else null
-        }
+        if (!folder.equals("INBOX",true) || activeAccountIds.isEmpty() || limit <= 0) return emptyList()
+        val accounts = activeAccountIds.filter { accountId == null || it == accountId }
+        if (accounts.isEmpty()) return emptyList()
+        val rows = jdbc.query("""SELECT c.id,c.account_id,c.conversation_id,c.summary_json,c.outgoing
+            FROM mail_membership m JOIN mail_cache c ON m.cache_id=c.id
+            WHERE m.owner_id=? AND m.folder_role='inbox' AND c.detached=FALSE
+              AND NOT EXISTS (SELECT 1 FROM mail_rule_job j WHERE j.cache_id=c.id)
+              AND NOT EXISTS (SELECT 1 FROM mail_membership h WHERE h.cache_id=c.id AND h.folder_role IN ('trash','junk'))
+              AND m.account_id IN (${accounts.joinToString(",") { "?" }})
+            ORDER BY m.owner_id,m.folder_role,m.received_at DESC,m.cache_id LIMIT ?""",
+            { rs,_ -> read(rs,mapper.readValue(rs.getString("summary_json"),MessageSummary::class.java),false) },
+            ownerId,*accounts.toTypedArray(),limit).filterNot { it.summary.hiddenFromContacts }
         val missingIds = rows.filter { it.summary.snippet.isNullOrBlank() }.map { it.id }
         val hydrated = if (missingIds.isEmpty()) emptyMap() else {
             val placeholders = missingIds.joinToString(",") { "?" }
@@ -784,9 +988,16 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
     }
 
     /** O(1) lookup of a cached body by encoded message summary ID, preserving latest summary flags. */
+    fun pendingDetail(owner: String, id: String): MessageDetail {
+        val entry = get(owner,id.removePrefix("pending:"),true,false)
+        if (entry.summary.id != id || entry.summary.hiddenFromContacts || entry.detail == null)
+            throw ApiException(409,"请刷新目标文件夹，等待原邮箱确认邮件位置")
+        return entry.detail
+    }
+
     fun cachedDetailBySummaryId(ownerId: String, accountId: String, summaryId: String): MessageDetail? {
-        val summary = headers(ownerId, accountId)[summaryId] ?: return null
-        val cacheId = sha256(accountId + "|" + (summary.messageId?.takeIf { it.isNotBlank() } ?: summary.id))
+        val cacheId = locations.find(ownerId,accountId,listOf(summaryId))[summaryId] ?: return null
+        val summary = get(ownerId,cacheId,false,false).summary
         val json = jdbc.query(
             "SELECT detail_json FROM mail_cache WHERE owner_id=? AND id=? AND detail_json IS NOT NULL",
             { rs, _ -> rs.getString(1) }, ownerId, cacheId
@@ -804,8 +1015,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         unread: Boolean? = null,
         starred: Boolean? = null,
     ) {
-        val summary = headers(ownerId, accountId)[summaryId] ?: return
-        val cacheId = sha256(accountId + "|" + (summary.messageId?.takeIf { it.isNotBlank() } ?: summary.id))
+        val cacheId = locations.find(ownerId,accountId,listOf(summaryId))[summaryId] ?: return
         runCatching { flags(ownerId, cacheId, starred = starred, unread = unread) }
     }
 
@@ -815,7 +1025,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         jdbc.batchUpdate("UPDATE mail_cache SET summary_json=? WHERE owner_id=? AND account_id=? AND id=?",
             entries.map { arrayOf<Any>(mapper.writeValueAsString(it.summary.copy(unread=false)),ownerId,it.summary.accountId,it.id) })
         indexFlags(entries.map { it.id to it.summary.copy(unread=false) })
-        changes?.bump(ownerId)
+        changes?.mail(ownerId,*entries.map { it.summary }.toTypedArray())
     }
 
     fun readCandidates(ownerId: String, accountId: String, ids: List<String>): List<CachedMail> {
@@ -839,6 +1049,8 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         unreadOnly: Boolean = false,
         limit: Int = 50,
     ): List<MessageSummary> {
+        if (rawQuery.length > 500) throw ApiException(400,"搜索条件最多 500 字")
+        var folderRole: String? = null
         val capped = limit.coerceIn(1, 100)
         var fromFilter: String? = null
         var toFilter: String? = null
@@ -856,38 +1068,90 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                 lower == "has:attachment" || lower == "has:attachments" -> requireAttachment = true
                 lower == "is:unread" -> requireUnread = true
                 lower == "is:starred" -> requireStarred = true
+                lower in setOf("in:inbox","in:sent","in:archive","in:trash","in:junk","in:anywhere") ->
+                    folderRole = lower.removePrefix("in:")
                 else -> terms += lower
             }
         }
-        val sql = buildString {
-            append("SELECT summary_json, detail_json FROM mail_cache WHERE owner_id=?")
-            if (!accountId.isNullOrBlank()) append(" AND account_id=?")
-            append(" ORDER BY received_at DESC LIMIT 5000")
+        val grams = (terms + listOfNotNull(fromFilter,toFilter,subjectFilter)).flatMap(searchIndex::grams).distinct().take(12)
+        // A small folder can narrow a common term even while the search index is rebuilding.
+        val scope = folderRole?.takeUnless { it == "anywhere" }
+        val folderKeys = scope?.let {
+            jdbc.queryForList("""SELECT cache_id FROM mail_membership WHERE owner_id=? AND folder_role=? LIMIT 501""",
+                String::class.java,ownerId,it).takeIf { keys -> keys.size <= 500 }?.toSet()
         }
-        val args = if (!accountId.isNullOrBlank()) arrayOf<Any>(ownerId, accountId) else arrayOf<Any>(ownerId)
-        val matches = mutableListOf<MessageSummary>()
-        jdbc.query(sql, ResultSetExtractor { rs ->
-            while (rs.next() && matches.size < capped) {
-                val summaryJson = rs.getString(1)
-                val summary = mapper.readValue(summaryJson, MessageSummary::class.java)
-                if (summary.inTrash) continue
-                if (requireUnread && !summary.unread) continue
-                if (requireStarred && !summary.starred) continue
-                if (requireAttachment && summary.attachmentNames.isNullOrEmpty()) continue
-                if (fromFilter != null &&
-                    !summary.from.email.contains(fromFilter, true) &&
-                    !summary.from.name.contains(fromFilter, true)) continue
-                if (toFilter != null &&
-                    (summary.to + summary.cc).none { it.email.contains(toFilter, true) || it.name.contains(toFilter, true) }) continue
-                if (subjectFilter != null && !summary.subject.contains(subjectFilter, true)) continue
-                if (terms.isNotEmpty()) {
-                    val detailJson = rs.getString(2).orEmpty()
-                    val haystack = (summaryJson + "\n" + detailJson).lowercase(java.util.Locale.ROOT)
-                    if (terms.any { it !in haystack }) continue
-                }
-                matches += summary
+        val candidates = folderKeys ?: if (grams.isEmpty()) null else searchIndex.candidates(ownerId,grams)
+        if (candidates != null && candidates.isEmpty()) return emptyList()
+        val args = mutableListOf<Any>(ownerId)
+        val sql = buildString {
+            append("SELECT id,received_at,summary_json, ")
+            append(if (terms.isEmpty() && !requireAttachment) "NULL" else "detail_json")
+            append(" FROM mail_cache WHERE owner_id=? AND detached=FALSE")
+            if (!accountId.isNullOrBlank()) {
+                append(" AND account_id=?")
+                args.add(accountId)
             }
-        }, *args)
+            if (candidates != null) {
+                append(" AND id IN (${candidates.joinToString(",") { "?" }})")
+                args.addAll(candidates)
+            }
+            if (scope != null) {
+                append(" AND EXISTS (SELECT 1 FROM mail_membership m WHERE m.cache_id=mail_cache.id AND m.folder_role=?)")
+                args.add(scope)
+            }
+            if (requireUnread || requireStarred) {
+                append(" AND EXISTS (SELECT 1 FROM mail_membership m WHERE m.cache_id=mail_cache.id")
+                if (requireUnread) append(" AND m.unread=TRUE")
+                if (requireStarred) append(" AND m.starred=TRUE")
+                append(")")
+            }
+        }
+        // Seek past the previous page while old mail is still waiting for indexing. Include the
+        // owner prefix so the order exactly matches mail_cache_owner_recent on H2.
+        val order = " ORDER BY owner_id,received_at DESC,id LIMIT 100"
+        val next = " AND received_at<=? AND (received_at<? OR id>?)"
+        val matches = mutableListOf<MessageSummary>()
+        var lastAt = 0L
+        var lastId: String? = null
+        do {
+            var count = 0
+            val page = if (lastId == null) sql else sql + next
+            val params = if (lastId == null) args else args + listOf(lastAt,lastAt,lastId)
+            jdbc.query(page + order, ResultSetExtractor { rs ->
+                while (rs.next() && matches.size < capped) {
+                    count++
+                    lastId = rs.getString(1)
+                    lastAt = rs.getLong(2)
+                    val summaryJson = rs.getString(3)
+                    val summary = runCatching { mapper.readValue(summaryJson, MessageSummary::class.java) }.getOrNull() ?: continue
+                    if (summary.hiddenFromContacts && folderRole !in setOf("trash","junk","anywhere")) continue
+                    val result = if (requireAttachment && summary.attachmentNames == null) {
+                        val names = runCatching {
+                            rs.getString(4)?.let { json ->
+                                mapper.readTree(json).path("attachments").filterNot { it.path("inline").asBoolean() }
+                                    .map { it.path("name").asText("") }
+                            }
+                        }.getOrNull()
+                        summary.copy(attachmentNames=names)
+                    } else summary
+                    if (requireUnread && !summary.unread) continue
+                    if (requireStarred && !summary.starred) continue
+                    if (requireAttachment && result.attachmentNames.isNullOrEmpty()) continue
+                    if (fromFilter != null &&
+                        !summary.from.email.contains(fromFilter, true) &&
+                        !summary.from.name.contains(fromFilter, true)) continue
+                    if (toFilter != null &&
+                        (summary.to + summary.cc).none { it.email.contains(toFilter, true) || it.name.contains(toFilter, true) }) continue
+                    if (subjectFilter != null && !summary.subject.contains(subjectFilter, true)) continue
+                    if (terms.isNotEmpty()) {
+                        val haystack = runCatching { searchIndex.content(summary,rs.getString(4)) }
+                            .getOrElse { searchIndex.content(summary,null) }
+                        if (terms.any { it !in haystack }) continue
+                    }
+                    matches += result
+                }
+            }, *params.toTypedArray())
+        } while (count == 100 && matches.size < capped)
         return matches
     }
 }
@@ -907,7 +1171,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
     private val cache: MailCache, private val mail: MailService, private val mailboxLocks: MailboxLocks = MailboxLocks(),
     private val mailboxReads: MailboxReads = MailboxReads(),
     private val preferences: ConversationPreferenceRepository? = null) {
-    private val syncLock = ReentrantLock()
+    private val syncLocks = ConcurrentHashMap<String,ReentrantLock>()
     private val syncWorkers = Executors.newFixedThreadPool(2)
     private val syncReports = ConcurrentHashMap<String,ConversationSync>()
     private val syncRevision = AtomicLong()
@@ -927,6 +1191,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
         syncReports[ownerId] = started
         syncWorkers.execute {
             // A background job joins legacy syncs without launching duplicate provider work.
+            val syncLock = syncLocks.computeIfAbsent(ownerId) { ReentrantLock() }
             syncLock.lock()
             try {
                 val result = sync(ownerId) {
@@ -942,6 +1207,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
     }
 
     fun sync(ownerId: String, onProgress: () -> Unit = {}): ConversationSync {
+        val syncLock = syncLocks.computeIfAbsent(ownerId) { ReentrantLock() }
         if (!syncLock.tryLock()) return ConversationSync(emptyList(),emptyList(),syncing=true)
         try {
             val reports = mailboxReads.read(accounts.list(ownerId)) { syncAccount(ownerId,it,onProgress) }
@@ -960,12 +1226,17 @@ class ConversationService(private val accounts: AccountRepository, private val g
         val account = accounts.get(ownerId,accountId)
         if (account.view.updatedAt != updatedAt) return@tryWithAccount InboxSync(null)
         val gateway = gateways.forAccount(account)
-        val next = gateway.inboxChanges(account,position) { messages ->
+        if (account.view.protocol == MailProtocol.JMAP) {
+            syncSnapshot(account) { publishSyncProgress(ownerId) }
+            return@tryWithAccount InboxSync(null)
+        }
+        val next = gateway.inboxChanges(account,position ?: cache.locations.position(account)) { messages ->
             if (messages.isNotEmpty()) {
                 cache.upsertSummaries(account,messages,notifyNewMail=true)
                 publishSyncProgress(ownerId)
             }
         }
+        if (next != null) cache.locations.save(account,FolderCheckpoint("INBOX",next))
         // A flag change or expunge needs the normal reconciliation for this mailbox.
         if (reconcileFlags) syncSnapshot(account) { publishSyncProgress(ownerId) }
         InboxSync(next)
@@ -980,19 +1251,27 @@ class ConversationService(private val accounts: AccountRepository, private val g
     }
 
     private fun syncSnapshot(account: StoredAccount, onProgress: () -> Unit): ConversationSync {
-        val snapshot = gateways.forAccount(account).snapshot(account,100) { messages ->
-            cache.upsertSummaries(account,messages,notifyNewMail=true)
-            onProgress()
+        val gateway = gateways.forAccount(account)
+        val warnings = mutableListOf<MailboxFailure>()
+        repeat(20) {
+            val snapshot = gateway.syncPage(account,100) { messages ->
+                cache.upsertSummaries(account,messages,notifyNewMail=true)
+                onProgress()
+            }
+            if (snapshot.positionsOnly) cache.detach(account.ownerId,account.view.id,snapshot.missingLocators)
+            else cache.removeMissing(account.ownerId,account.view.id,snapshot.missingLocators)
+            snapshot.checkpoints.forEach { cache.locations.save(account,it) }
+            warnings.addAll(snapshot.warnings.map { MailboxFailure(account.view.id,account.view.name,it) })
+            if (!snapshot.more) return ConversationSync(emptyList(),warnings)
         }
-        cache.removeMissing(account.ownerId,account.view.id,snapshot.missingLocators)
-        return ConversationSync(emptyList(),snapshot.warnings.map { MailboxFailure(account.view.id,account.view.name,it) })
+        return ConversationSync(emptyList(),warnings + MailboxFailure(account.view.id,account.view.name,"变更较多，将在下轮继续同步"))
     }
 
     private fun ownAddresses(ownerId: String): Set<String> =
         accounts.addresses(ownerId).map(ConversationKeys::normalize).toSet()
     private fun project(entry: CachedMail, own: Set<String>, contactId: String?,
         contactIds: MutableMap<String,String>? = null, keyword: String? = null): CachedMail? {
-        if (entry.summary.inTrash) return null
+        if (entry.summary.hiddenFromContacts) return null
         val contacts = ConversationKeys.contacts(own,entry.summary)
         fun keyFor(person: MailAddress) = contactIds?.getOrPut(person.email) { ConversationKeys.contact(person.email) }
             ?: ConversationKeys.contact(person.email)
@@ -1006,13 +1285,14 @@ class ConversationService(private val accounts: AccountRepository, private val g
         return entry.copy(conversationId=contactId ?: keyFor(person),participants=listOf(person),
             blindCopy=entry.outgoing && entry.summary.bcc.any { ConversationKeys.normalize(it.email) == person.email })
     }
-    fun list(ownerId: String): List<ConversationView> {
+    fun list(ownerId: String, only: Set<String>? = null): List<ConversationView> {
         val own by lazy(LazyThreadSafetyMode.NONE) { ownAddresses(ownerId) }
         val contacts = linkedMapOf<String,ContactPreview>()
         // Read narrow index rows for all cached mail, so contacts older than the recent window still appear.
-        cache.forEachContactGroup(ownerId) { entry ->
+        cache.forEachContactGroup(ownerId,only) { entry ->
             if (entry.inTrash) return@forEachContactGroup
             for (person in ConversationKeys.contacts(if (entry.outgoing) own else emptySet(),entry.outgoing,entry.candidates)) {
+                if (only != null && ConversationKeys.contact(person.email) !in only) continue
                 contacts.getOrPut(person.email) { ContactPreview() }.add(entry,MailAddress(person.name,person.email))
             }
         }
@@ -1021,8 +1301,14 @@ class ConversationService(private val accounts: AccountRepository, private val g
         return contacts.values.mapNotNull { preview ->
             val base = preview.view(summaries) ?: return@mapNotNull null
             val pref = prefs[base.id]
-            if (pref == null) base else base.copy(snoozedUntil = pref.snoozedUntil, muted = pref.muted)
+            if (pref == null) base else base.copy(snoozedUntil = pref.snoozedUntil, muted = pref.muted, archived = pref.archived)
         }.sortedByDescending { it.lastAt }
+    }
+
+    fun setArchived(ownerId: String, conversationId: String, archived: Boolean) {
+        val repo = preferences ?: throw ApiException(501,"会话归档尚未启用")
+        if (cache.collectContact(ownerId,conversationId,1) { it }.isEmpty()) throw ApiException(404,"会话不存在")
+        repo.setArchived(ownerId,conversationId,archived)
     }
 
     fun setSnooze(ownerId: String, conversationId: String, until: Long?) {
@@ -1104,6 +1390,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
         private var namedPerson: MailAddress? = null
         private var latestIncoming: MailCache.ContactGroup? = null
         private var unreadCount = 0
+        private val unreadByAccount = mutableMapOf<String,Int>()
         private var messageCount = 0
         private var hasOutgoing = false
         private var legacyIds: MutableMap<String,MutableSet<String>>? = null
@@ -1120,7 +1407,10 @@ class ConversationService(private val accounts: AccountRepository, private val g
             } else {
                 val incoming = latestIncoming
                 if (incoming == null || entry.receivedAt > incoming.receivedAt) latestIncoming = entry
-                if (entry.unread) unreadCount++
+                if (entry.unread) {
+                    unreadCount++
+                    unreadByAccount.merge(entry.accountId,1,Int::plus)
+                }
             }
             messageCount++
             // One account and legacy ID can be read directly from the latest entry.
@@ -1154,7 +1444,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
                 ids?.keys?.toList() ?: listOf(newest.accountId),
                 ids?.mapValues { (_,values) -> values.toList() }
                     ?: mapOf(newest.accountId to listOf(newest.conversationId)),
-                category)
+                category,unreadByAccount=unreadByAccount)
         }
     }
 
@@ -1168,7 +1458,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
         val contactIds = HashMap<String,String>()
         // The contact index reaches this contact's mail beyond the recent-cache window.
         fun match(entry: CachedMail): CachedMail? {
-            val addresses = if (entry.summary.outgoing && !entry.summary.inTrash) own else emptySet()
+            val addresses = if (entry.summary.outgoing && !entry.summary.hiddenFromContacts) own else emptySet()
             return project(entry,addresses,conversationId,contactIds)
         }
         val fetched = cache.collectContact(ownerId,conversationId,if (paginated) limit + 1 else limit,unreadOnly,before,match=::match)
@@ -1229,36 +1519,32 @@ class ConversationService(private val accounts: AccountRepository, private val g
             cache.flags(ownerId,id,starred=value)
         }
     }
-    fun trash(ownerId: String, conversationId: String, id: String) {
+    fun trash(ownerId: String, conversationId: String, id: String): MoveReceipt {
         val initial=member(ownerId,conversationId,id)
-        mailboxLocks.withAccount(initial.summary.accountId) {
+        return mailboxLocks.withAccount(initial.summary.accountId) {
             val entry=member(ownerId,conversationId,id)
-            mail.trash(ownerId,entry.summary.id,evictCache=false)
-            cache.flags(ownerId,id,inTrash=true)
+            mail.trash(ownerId,entry.summary.id)
         }
     }
-    fun archive(ownerId: String, conversationId: String, id: String) {
+    fun archive(ownerId: String, conversationId: String, id: String): MoveReceipt {
         val initial=member(ownerId,conversationId,id)
-        mailboxLocks.withAccount(initial.summary.accountId) {
+        return mailboxLocks.withAccount(initial.summary.accountId) {
             val entry=member(ownerId,conversationId,id)
-            mail.archive(ownerId,entry.summary.id,evictCache=false)
-            cache.removeMissing(ownerId,entry)
+            mail.archive(ownerId,entry.summary.id)
         }
     }
-    fun markSpam(ownerId: String, conversationId: String, id: String) {
+    fun markSpam(ownerId: String, conversationId: String, id: String): MoveReceipt {
         val initial=member(ownerId,conversationId,id)
-        mailboxLocks.withAccount(initial.summary.accountId) {
+        return mailboxLocks.withAccount(initial.summary.accountId) {
             val entry=member(ownerId,conversationId,id)
-            mail.markSpam(ownerId,entry.summary.id,evictCache=false)
-            cache.removeMissing(ownerId,entry)
+            mail.markSpam(ownerId,entry.summary.id)
         }
     }
-    fun move(ownerId: String, conversationId: String, id: String, targetFolder: String) {
+    fun move(ownerId: String, conversationId: String, id: String, targetFolder: String): MoveReceipt {
         val initial=member(ownerId,conversationId,id)
-        mailboxLocks.withAccount(initial.summary.accountId) {
+        return mailboxLocks.withAccount(initial.summary.accountId) {
             val entry=member(ownerId,conversationId,id)
-            mail.move(ownerId,entry.summary.id,targetFolder,evictCache=false)
-            cache.removeMissing(ownerId,entry)
+            mail.move(ownerId,entry.summary.id,targetFolder)
         }
     }
     private fun availableDetail(entry: CachedMail) =
@@ -1287,8 +1573,8 @@ class ConversationService(private val accounts: AccountRepository, private val g
     fun markAllRead(ownerId: String, accountId: String?, conversationId: String? = null): MarkReadResult {
         val selected = accounts.list(ownerId).filter { accountId == null || it.id == accountId }
         if (accountId != null && selected.isEmpty()) throw ApiException(404,"邮箱不存在")
-        fun unread(entry: CachedMail) = entry.summary.unread && !entry.outgoing && !entry.summary.inTrash &&
-            entry.summary.from.email.isNotBlank() &&
+        fun unread(entry: CachedMail) = entry.summary.unread && !entry.outgoing && !entry.summary.hiddenFromContacts &&
+            "inbox" in entry.summary.locations().values && !entry.summary.id.startsWith("pending:") && entry.summary.from.email.isNotBlank() &&
             (conversationId == null || project(entry,emptySet(),conversationId) != null)
         val candidates = (if (conversationId == null)
             cache.collectRecent(ownerId,5000,includeParticipantMetadata=false) { it.takeIf(::unread) }
@@ -1331,6 +1617,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
 
     fun detail(ownerId: String, conversationId: String, id: String, markSeen: Boolean = true): MessageDetail {
         val initial=member(ownerId,conversationId,id,includeDetail=!markSeen)
+        if (initial.summary.id.startsWith("pending:")) return cache.pendingDetail(ownerId,initial.summary.id)
         // A cached read needs no mailbox lock unless it must confirm Seen.
         if (!markSeen) {
             availableDetail(initial)?.let { return it }

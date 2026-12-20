@@ -24,9 +24,14 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         fun read(id: String, name: String): InboxView = try {
             mailboxLocks.withAccount(id) {
                 val current = accounts.get(ownerId,id)
-                val messages = gateways.forAccount(current).messages(current,folder,limit)
-                cache.upsertSummaries(current,messages)
-                InboxView(cache.hydrateSnippets(ownerId,messages),emptyList())
+                val page = gateways.forAccount(current).folderPage(current,folder,limit)
+                val messages = page.messages
+                // A manual inbox refresh can win the race with IDLE. Use the same first-insert
+                // path or a later background sync would see a duplicate and never deliver the alert.
+                cache.upsertSummaries(current,messages,notifyNewMail=folder.equals("INBOX",true),processRules=true)
+                if (page.positionsOnly) cache.detach(ownerId,id,page.missingLocators)
+                val visible = if (folder.equals("INBOX",true)) cache.settledInbox(ownerId,id,messages) else messages
+                InboxView(cache.hydrateSnippets(ownerId,visible),emptyList())
             }
         } catch (e: ApiException) {
             InboxView(emptyList(),listOf(MailboxFailure(id,name,e.message)))
@@ -57,19 +62,23 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         return inbox(ownerId,accountId,folder,limit)
     }
     fun detail(ownerId: String, id: String): MessageDetail {
+        if (id.startsWith("pending:")) return cache.pendingDetail(ownerId,id)
         val locator = ids.decode(id)
         val account = accounts.get(ownerId,locator.accountId)
-        val detail = gateways.forAccount(account).detail(account,locator)
-        runCatching { cache.upsert(account,detail.summary,detail) }
-        return detail
+        return fetchDetail(account,locator,id)
     }
     /** Cache-first body read: serves stored v2 detail immediately and writes through on IMAP miss. */
     fun cachedDetail(ownerId: String, id: String): MessageDetail {
+        if (id.startsWith("pending:")) return cache.pendingDetail(ownerId,id)
         val locator = ids.decode(id)
         val account = accounts.get(ownerId,locator.accountId)
         cache.cachedDetailBySummaryId(ownerId,locator.accountId,id)?.let { return it }
+        return fetchDetail(account,locator,id)
+    }
+    private fun fetchDetail(account: StoredAccount, locator: MessageLocator, id: String): MessageDetail {
+        val key = cache.locations.find(account.ownerId,account.view.id,listOf(id))[id]
         val detail = gateways.forAccount(account).detail(account,locator)
-        runCatching { cache.upsert(account,detail.summary,detail) }
+        runCatching { cache.storeFetchedDetail(account,key,detail) }
         return detail
     }
     fun rawMessage(ownerId: String, id: String): AttachmentDownload {
@@ -101,40 +110,18 @@ class MailService(private val accounts: AccountRepository, private val gateways:
             cache.updateFlagsBySummaryId(ownerId,locator.accountId,id,starred=value)
         }
     }
-    fun trash(ownerId: String, id: String, evictCache: Boolean = true) {
+    fun trash(ownerId: String, id: String) = relocate(ownerId,id,BatchMailAction.TRASH)
+    fun archive(ownerId: String, id: String) = relocate(ownerId,id,BatchMailAction.ARCHIVE)
+    fun markSpam(ownerId: String, id: String) = relocate(ownerId,id,BatchMailAction.SPAM)
+    fun move(ownerId: String, id: String, targetFolder: String) = relocate(ownerId,id,BatchMailAction.MOVE,targetFolder)
+
+    private fun relocate(ownerId: String, id: String, action: BatchMailAction, target: String? = null): MoveReceipt {
         if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
-        val locator=ids.decode(id)
-        val account=accounts.get(ownerId,locator.accountId)
-        mailboxLocks.withAccount(account.view.id) {
-            gateways.forAccount(account).trash(account,locator)
-            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
-        }
-    }
-    fun archive(ownerId: String, id: String, evictCache: Boolean = true) {
-        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
-        val locator=ids.decode(id)
-        val account=accounts.get(ownerId,locator.accountId)
-        mailboxLocks.withAccount(account.view.id) {
-            gateways.forAccount(account).archive(account,locator)
-            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
-        }
-    }
-    fun markSpam(ownerId: String, id: String, evictCache: Boolean = true) {
-        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
-        val locator=ids.decode(id)
-        val account=accounts.get(ownerId,locator.accountId)
-        mailboxLocks.withAccount(account.view.id) {
-            gateways.forAccount(account).markSpam(account,locator)
-            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
-        }
-    }
-    fun move(ownerId: String, id: String, targetFolder: String, evictCache: Boolean = true) {
-        if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
-        val locator=ids.decode(id)
-        val account=accounts.get(ownerId,locator.accountId)
-        mailboxLocks.withAccount(account.view.id) {
-            gateways.forAccount(account).move(account,locator,targetFolder)
-            if (evictCache) cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
+        val locator = ids.decode(id)
+        return mailboxLocks.withAccount(locator.accountId) {
+            val account = accounts.get(ownerId,locator.accountId)
+            val moved = gateways.forAccount(account).relocate(account,locator,action,target)
+            cache.relocated(account,id,moved,ids.encode(locator),UUID.randomUUID().toString())
         }
     }
     fun search(
@@ -153,30 +140,144 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         mailboxLocks.withAccount(locator.accountId) {
             val account = accounts.get(ownerId,locator.accountId)
             gateways.forAccount(account).permanentlyDelete(account,locator)
-            cache.removeMissing(ownerId,locator.accountId,setOf(id,ids.encode(locator)),exhaustive=true)
+            cache.purge(ownerId,locator.accountId,id,ids.encode(locator))
         }
     }
+    private fun preview(account: StoredAccount, snapshot: TrashSnapshot): TrashPreview {
+        val fingerprint = sha256(listOf(account.ownerId, account.view.id, account.view.updatedAt.toString(),
+            snapshot.protectedCount.toString(),snapshot.messages.map(ids::encode).sorted().joinToString(",")).joinToString("|"))
+        return TrashPreview(snapshot.messages.size,snapshot.protectedCount,fingerprint)
+    }
+
+    fun trashPreview(owner: String, accountId: String) = mailboxLocks.withAccount(accountId) {
+        val account = accounts.get(owner,accountId)
+        preview(account,gateways.forAccount(account).trashSnapshot(account))
+    }
+
+    fun emptyTrash(owner: String, accountId: String, input: EmptyTrashInput) = mailboxLocks.withAccount(accountId) {
+        val account = accounts.get(owner,accountId)
+        val gateway = gateways.forAccount(account)
+        val snapshot = gateway.trashSnapshot(account)
+        if (preview(account,snapshot).confirmation != input.confirmation)
+            throw ApiException(409,"垃圾箱内容已变化，请重新确认")
+        var count = 0
+        for (batch in snapshot.messages.chunked(50)) {
+            val done = try { gateway.deleteTrash(account,batch,false) }
+                catch (error: ApiException) { if (count == 0) throw error else break }
+            cache.purgeConfirmed(owner,accountId,done.map(ids::encode))
+            count += done.size
+            if (done.size != batch.size) break
+        }
+        EmptyTrashResult(count,snapshot.messages.size-count,snapshot.protectedCount)
+    }
+
+    private fun permanentBatch(owner: String, entries: List<Pair<String,MessageLocator>>): BatchMailResult {
+        val groups = entries.groupBy { it.second.accountId }
+        // No writes if any selected mailbox fails ownership or trash membership checks.
+        val verified = groups.mapValues { (id,group) ->
+            mailboxLocks.withAccount(id) {
+                val account = accounts.get(owner,id)
+                gateways.forAccount(account).deleteTrash(account,group.map { it.second },true)
+                account.view.updatedAt
+            }
+        }
+        val success = mutableSetOf<String>()
+        val failed = mutableListOf<BatchMailFailure>()
+        for ((id,group) in groups) {
+            try {
+                mailboxLocks.withAccount(id) {
+                    val account = accounts.get(owner,id)
+                    if (account.view.updatedAt != verified[id]) throw ApiException(409,"账户已变化，请重新确认")
+                    val done = gateways.forAccount(account).deleteTrash(account,group.map { it.second },false)
+                    cache.purgeConfirmed(owner,id,done.map(ids::encode) + group.filter { it.second in done }.map { it.first })
+                    for ((key,locator) in group) {
+                        if (locator in done) success.add(key)
+                        else failed.add(BatchMailFailure(key,"删除未确认，请刷新核对"))
+                    }
+                }
+            } catch (e: ApiException) { group.forEach { failed.add(BatchMailFailure(it.first,e.message)) } }
+        }
+        return BatchMailResult(entries.map { it.first }.filter { it in success },failed)
+    }
+
     fun batch(ownerId: String, input: BatchMailInput): BatchMailResult {
         val action = input.action ?: throw ApiException(400,"缺少批量操作类型")
         val targetFolder = input.folder?.trim().orEmpty()
         if (action == BatchMailAction.MOVE && targetFolder.isEmpty()) {
             throw ApiException(400,"移动操作需要指定目标文件夹")
         }
+        val requested = input.ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (requested.size !in 1..50) throw ApiException(400,"每次请选择 1 到 50 封邮件")
+        val failed = mutableMapOf<String,String>()
+        val decoded = requested.mapNotNull { id ->
+            try { id to ids.decode(id) } catch (e: ApiException) { failed[id] = e.message; null }
+        }
+        val seenLocators = mutableSetOf<MessageLocator>()
+        val unique = decoded.filter { (id,locator) ->
+            val first = seenLocators.add(locator)
+            if (!first) failed[id] = "重复的邮件位置"
+            first
+        }
+        if (action == BatchMailAction.PERMANENT_DELETE) {
+            if (failed.isNotEmpty() || input.ids.size != unique.size)
+                throw ApiException(409,"选中邮件包含重复或无效位置，未执行删除")
+            return permanentBatch(ownerId,unique)
+        }
+        val token = UUID.randomUUID().toString()
+        var count = 0
+        for ((accountId,entries) in unique.groupBy { it.second.accountId }) {
+            try {
+                mailboxLocks.withAccount(accountId) {
+                    val account = accounts.get(ownerId,accountId)
+                    val gateway = gateways.forAccount(account)
+                    val groups = entries.groupBy { (_,locator) ->
+                        if (account.view.protocol == MailProtocol.JMAP) "JMAP" to 1L else locator.folder to locator.uidValidity
+                    }
+                    for (group in groups.values) {
+                        val byLocator = group.associate { it.second to it.first }
+                        val results = try { gateway.batch(account,byLocator.keys.toList(),action,targetFolder) }
+                        catch (e: ApiException) { group.forEach { failed[it.first] = e.message }; continue }
+                        for ((locator,id) in byLocator) {
+                            val outcome = results[locator]
+                            if (outcome == null || outcome.error != null) {
+                                failed[id] = outcome?.error ?: "邮件状态未知，请刷新核对"
+                                continue
+                            }
+                            try {
+                                if (outcome.move != null) {
+                                    val receipt = cache.relocated(account,id,outcome.move,ids.encode(locator),token)
+                                    if (receipt.undoToken != null) count++
+                                } else cache.updateFlagsBySummaryId(ownerId,accountId,id,unread=action == BatchMailAction.MARK_UNREAD)
+                            } catch (_: Exception) { failed[id] = "远端已操作，本地更新未确认，请同步核对" }
+                        }
+                    }
+                }
+            } catch (e: ApiException) { entries.forEach { failed[it.first] = e.message } }
+        }
+        if (count > 0) count = cache.undo.finish(ownerId,token)
+        return BatchMailResult(requested.filterNot(failed::containsKey),
+            requested.mapNotNull { id -> failed[id]?.let { BatchMailFailure(id,it) } },token.takeIf { count > 0 },count)
+    }
+
+    fun undo(owner: String, token: String): BatchMailResult {
+        val entries = cache.undo.claim(owner,token)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<BatchMailFailure>()
-        for (id in input.ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+        for (entry in entries) {
             try {
-                when (action) {
-                    BatchMailAction.MARK_READ -> seen(ownerId,id,true)
-                    BatchMailAction.MARK_UNREAD -> seen(ownerId,id,false)
-                    BatchMailAction.ARCHIVE -> archive(ownerId,id)
-                    BatchMailAction.SPAM -> markSpam(ownerId,id)
-                    BatchMailAction.TRASH -> trash(ownerId,id)
-                    BatchMailAction.MOVE -> move(ownerId,id,targetFolder)
+                mailboxLocks.withAccount(entry.account) {
+                    val account = accounts.get(owner,entry.account)
+                    val current = cache.get(owner,entry.key,false,false).summary
+                    val locator = ids.decode(entry.locator)
+                    if (account.view.updatedAt != entry.version || current.id != entry.locator ||
+                        locator.accountId != entry.account || current.locations() != entry.expected)
+                        throw ApiException(409,"邮件位置已变化，无法撤销")
+                    val restored = gateways.forAccount(account).restore(account,locator,entry.expected,entry.previous)
+                    cache.relocated(account,entry.locator,restored)
+                    succeeded += entry.locator
                 }
-                succeeded += id
-            } catch (e: ApiException) {
-                failed += BatchMailFailure(id,e.message)
+            } catch (e: Exception) {
+                failed += BatchMailFailure(entry.locator,(e as? ApiException)?.message ?: "撤销结果未知，请刷新核对")
             }
         }
         return BatchMailResult(succeeded,failed)

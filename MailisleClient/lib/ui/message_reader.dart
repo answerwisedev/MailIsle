@@ -16,6 +16,60 @@ import 'theme.dart';
 import 'chat_text.dart';
 import 'mail_html_body.dart';
 
+void showMailAction(BuildContext context, String text, String? token) {
+  final state = context.read<AppState>();
+  final version = state.sessionVersion;
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(SnackBar(
+    behavior: SnackBarBehavior.floating,
+    persist: false,
+    duration: Duration(seconds: token == null ? 2 : 5),
+    content: Text(text),
+    action: token == null ? null : SnackBarAction(
+      label: state.localeCode == 'en' ? 'Undo' : '撤销',
+      onPressed: () async {
+        if (version != state.sessionVersion) return;
+        var notice = '已撤销，邮件已移回原位置';
+        try {
+          await state.undoMove(token);
+        } catch (error) {
+          notice = error is ApiFailure ? error.message : '撤销结果未知，请刷新核对';
+        }
+        if (messenger.mounted && version == state.sessionVersion) {
+          messenger.showSnackBar(SnackBar(content: Text(notice)));
+        }
+      },
+    ),
+  ));
+}
+
+Future<bool?> confirmPermanentDelete(
+  BuildContext context,
+  MailSummary summary,
+) => showDialog<bool>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: const Text('永久删除这封邮件？'),
+    content: Text(
+      '「${summary.subject}」将从 ${summary.accountEmail} 的垃圾箱永久删除，无法恢复。',
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context, false),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+        onPressed: () => Navigator.pop(context, true),
+        child: const Text('永久删除'),
+      ),
+    ],
+  ),
+);
+
 class MessageReader extends StatefulWidget {
   const MessageReader({
     super.key,
@@ -963,18 +1017,14 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
   }
 
   Future<void> _runMutation(
-    Future<void> Function() action,
+    Future<String?> Function() action,
     String successMessage,
   ) async {
     setState(() => _deleting = true);
     try {
       final onDeleted = widget.onDeleted;
-      await action();
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(successMessage)));
-      }
+      final token = await action();
+      if (mounted) showMailAction(context, successMessage, token);
       onDeleted?.call();
     } catch (e) {
       if (mounted && ModalRoute.of(context)?.isCurrent != false) {
@@ -1035,28 +1085,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
   Future<void> _permanentlyDelete(MailSummary summary) async {
     setState(() => _deleting = true);
     try {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('永久删除这封邮件？'),
-          content: Text(
-            '「${summary.subject}」将从 ${summary.accountEmail} 的垃圾箱永久删除，无法恢复。',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.error,
-              ),
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('永久删除'),
-            ),
-          ],
-        ),
-      );
+      final confirmed = await confirmPermanentDelete(context, summary);
       if (confirmed != true || !mounted) return;
       final onDeleted = widget.onDeleted;
       await context.read<AppState>().permanentlyDelete(summary);
@@ -1581,7 +1610,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                           ],
                           PopupMenuItem(
                             value: 'archive',
-                            enabled: ready,
+                            enabled: ready && !m.isArchived && !m.inTrash,
                             child: const Row(
                               children: [
                                 Icon(

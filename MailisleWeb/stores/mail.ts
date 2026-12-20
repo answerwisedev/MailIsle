@@ -33,6 +33,7 @@ import type {
   TimelineCursor,
   UnsubscribeResult
 } from '~/types/mailisle'
+import { isInboxMessage, mergeConversationChanges, syncInterval } from '~/utils/changes'
 import { generateUuid } from '~/utils/format'
 
 const PENDING_SENDS_KEY = 'mailisle_web_pending_sends_v1'
@@ -110,17 +111,61 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   const historyCursors = ref<Record<string, Record<string, string>>>({})
 
   // Toast feedback
-  const toast = ref<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null)
+  const toast = ref<{ kind: 'info' | 'success' | 'error'; text: string; undoToken?: string | null } | null>(null)
   let toastTimer: ReturnType<typeof setTimeout> | null = null
   let changeAbort: AbortController | null = null
   let changeRunning = false
+  let changeLoopId = 0
+  let accountRequest = 0
+  let listRequest = 0
+  let conversationRequest = 0
+  let backgroundTimer: ReturnType<typeof setTimeout> | null = null
+  const locationRevision = ref(0)
 
-  function showToast(text: string, kind: 'info' | 'success' | 'error' = 'info') {
-    toast.value = { kind, text }
+  function invalidateLocations() {
+    listRequest++
+    loadingMail.value = false
+    locationRevision.value++
+  }
+
+  function scheduleSync() {
+    if (backgroundTimer) clearTimeout(backgroundTimer)
+    if (!changeRunning) return
+    backgroundTimer = setTimeout(() => {
+      if (!changeRunning || !auth.isAuthenticated) return
+      if (accounts.value.length && !document.hidden) void triggerBackgroundSync()
+      scheduleSync()
+    }, syncInterval(liveMode.value, fastPolling.value))
+  }
+
+  function showToast(text: string, kind: 'info' | 'success' | 'error' = 'info', undoToken?: string | null) {
+    toast.value = { kind, text, undoToken }
     if (toastTimer) clearTimeout(toastTimer)
     toastTimer = setTimeout(() => {
       toast.value = null
-    }, 4500)
+    }, undoToken ? 5000 : 4500)
+  }
+
+  function moveToken(result: true | MessageSummary | { undoToken?: string | null }) {
+    return result !== true && 'undoToken' in result ? result.undoToken : null
+  }
+
+  async function undoMove() {
+    const token = toast.value?.undoToken
+    if (!token) return
+    toast.value = null
+    if (toastTimer) clearTimeout(toastTimer)
+    try {
+      const result = await auth.api.undoMove(token)
+      detailCache.value = {}
+      showToast(result.failed.length
+        ? `已撤销 ${result.succeeded.length} 封，${result.failed.length} 封未恢复，请刷新核对`
+        : '已撤销，邮件已移回原位置', result.failed.length ? 'error' : 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '撤销结果未知，请刷新核对', 'error')
+    } finally {
+      await Promise.allSettled([refreshConversations(), loadMailList(), refreshLabels(), refreshMessageTriageState()])
+    }
   }
 
   function loadPendingSends() {
@@ -150,11 +195,12 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   )
 
   const totalUnreadCount = computed(() =>
-    conversations.value.reduce((sum, c) => sum + (c.unreadCount || 0), 0)
+    conversations.value.reduce((sum, c) => sum + (c.archived ? 0 : c.unreadCount || 0), 0)
   )
 
   async function bootstrap(): Promise<void> {
     if (!auth.isAuthenticated) return
+    const session = auth.token
     loadPendingSends()
     const [accList, convList, provList, oauthList, draftList, schedList, labelList, assignMap, ruleList, tplList] = await Promise.all([
       auth.api.listAccounts().catch(() => [] as AccountView[]),
@@ -168,6 +214,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
       auth.api.listRules().catch(() => [] as MailRuleView[]),
       auth.api.listTemplates().catch(() => [] as MailTemplateView[])
     ])
+    if (!auth.isAuthenticated || session !== auth.token) return
     accounts.value = accList
     conversations.value = convList
     providers.value = provList
@@ -188,6 +235,13 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   function resetAll() {
     stopChangeLoop()
+    invalidateLocations()
+    accountRequest++
+    conversationRequest++
+    selectedMailAccountId.value = null
+    selectedFolder.value = 'INBOX'
+    pinnedMessageIds.value = []
+    snoozedMessages.value = {}
     accounts.value = []
     conversations.value = []
     selectedConversationId.value = null
@@ -210,21 +264,35 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     historyWarnings.value = []
     liveMode.value = false
     fastPolling.value = false
+    toast.value = null
     changeRevision.value = undefined
   }
 
   async function refreshAccounts() {
-    accounts.value = await auth.api.listAccounts()
+    const request = ++accountRequest
+    const next = await auth.api.listAccounts()
+    if (request !== accountRequest) return
+    const changed = accounts.value.filter(old => !next.some(a => a.id === old.id && a.updatedAt === old.updatedAt))
+    accounts.value = next
+    if (changed.length) {
+      detailCache.value = {}
+      for (const old of changed) delete foldersByAccount.value[old.id]
+      if (changed.some(old => old.id === selectedMailAccountId.value)) {
+        await loadMailList(null, 'INBOX')
+      }
+    }
   }
 
-  async function refreshConversations() {
+  async function refreshConversations(patch?: ConversationView[]) {
+    const request = ++conversationRequest
     const prevUnread = new Map(conversations.value.map(c => [c.id, c.unreadCount]))
-    const nextList = await auth.api.listConversations()
+    const nextList = patch ?? await auth.api.listConversations()
+    if (request !== conversationRequest) return
     conversations.value = nextList
     if (import.meta.client) {
       const ui = useUiPrefs()
       for (const conv of nextList) {
-        if (conv.muted || (conv.snoozedUntil && conv.snoozedUntil > Date.now())) continue
+        if (conv.archived || conv.muted || (conv.snoozedUntil && conv.snoozedUntil > Date.now())) continue
         const before = prevUnread.get(conv.id) ?? 0
         if (conv.unreadCount > before) {
           ui.notifyNewMail(conv.title || '信屿新邮件', conv.lastSubject || '收到新邮件')
@@ -277,24 +345,43 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   function startChangeLoop() {
     if (changeRunning || !auth.isAuthenticated || !import.meta.client) return
     changeRunning = true
+    const loop = ++changeLoopId
+    scheduleSync()
     ;(async () => {
-      while (changeRunning && auth.isAuthenticated) {
+      while (changeRunning && loop === changeLoopId && auth.isAuthenticated) {
         changeAbort = new AbortController()
         try {
-          const res = await auth.api.pollChanges(changeRevision.value, changeAbort.signal)
+          const signal = changeAbort.signal
+          const res = await auth.api.pollChanges(changeRevision.value, signal)
+          if (signal.aborted || !auth.isAuthenticated) break
           const prev = changeRevision.value
-          changeRevision.value = res.revision
+          const oldInterval = syncInterval(liveMode.value, fastPolling.value)
           liveMode.value = Boolean(res.live)
           fastPolling.value = Boolean(res.fastPolling)
-          if (prev !== undefined && res.revision !== prev) {
+          if (oldInterval !== syncInterval(liveMode.value, fastPolling.value)) scheduleSync()
+          // The first revision may include writes made after bootstrap started.
+          if (res.revision !== prev) {
+            const patched = prev === undefined ? undefined : mergeConversationChanges(conversations.value, res)
+            if (!patched) await refreshAccounts()
+            if (signal.aborted) break
+            detailCache.value = {}
+            invalidateLocations()
             await Promise.all([
-              refreshConversations().catch(() => {}),
-              refreshDrafts().catch(() => {}),
-              refreshScheduledSends().catch(() => {})
+              refreshConversations(patched),
+              loadMailList(selectedMailAccountId.value, selectedFolder.value, true),
+              refreshMessageTriageState(),
+              refreshLabels().catch(() => {}),
+              ...(patched ? [] : [refreshDrafts().catch(() => {}), refreshScheduledSends().catch(() => {}), refreshRules().catch(() => {})])
             ])
           }
+          if (signal.aborted) break
+          changeRevision.value = res.revision
         } catch (err) {
-          if (!changeRunning) break
+          if (!changeRunning || loop !== changeLoopId) break
+          if (liveMode.value || fastPolling.value) {
+            liveMode.value = fastPolling.value = false
+            scheduleSync()
+          }
           if (err instanceof MailisleApiError && err.status === 401) {
             changeRunning = false
             break
@@ -307,6 +394,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   function stopChangeLoop() {
     changeRunning = false
+    changeLoopId++
+    if (backgroundTimer) clearTimeout(backgroundTimer)
+    backgroundTimer = null
     changeAbort?.abort()
     changeAbort = null
   }
@@ -315,19 +405,11 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     selectedConversationId.value = id
     loadingTimeline.value = true
     try {
-      const page = await auth.api.getConversationTimeline(id, { view: 'unread' })
-      let entries = page.entries || []
-      let nextCursor = page.next || null
-      // If there are no unread messages, load the latest page of earlier messages so the chat isn't blank
-      if (entries.length === 0 && nextCursor) {
-        const earlier = await auth.api.getConversationTimeline(id, {
-          view: 'earlier',
-          beforeAt: nextCursor.at,
-          beforeId: nextCursor.id
-        })
-        entries = earlier.entries || []
-        nextCursor = earlier.next || null
-      }
+      // A contact may have only read or archived messages. Start with its actual history.
+      const page = await auth.api.getConversationTimeline(id, { view: 'earlier' })
+      if (selectedConversationId.value !== id) return
+      const entries = page.entries || []
+      const nextCursor = page.next || null
       timelineByConversation.value = { ...timelineByConversation.value, [id]: entries }
       timelineCursorByConversation.value = { ...timelineCursorByConversation.value, [id]: nextCursor }
       timelineReplyToByConversation.value = { ...timelineReplyToByConversation.value, [id]: page.replyTo || null }
@@ -346,17 +428,28 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   async function refreshOpenConversation(id: string) {
     try {
       const current = timelineByConversation.value[id] || []
-      const page = await auth.api.getConversationTimeline(id, { view: 'unread' })
-      const incoming = page.entries || []
-      if (incoming.length === 0 && current.length > 0) return
-      const byId = new Map<string, CachedMail>()
-      for (const item of current) byId.set(item.id, item)
-      for (const item of incoming) {
-        byId.set(item.id, item)
-        if (item.detail) detailCache.value[item.id] = item.detail
+      // Refresh the complete recent window. An unread-only merge would leave
+      // removed messages and old IMAP locators in the open conversation.
+      const page = await auth.api.getConversationTimeline(id, { view: 'earlier' })
+      if (selectedConversationId.value !== id) return
+      const recent = page.entries || []
+      const boundary = page.next
+      const older = boundary ? current.filter(item =>
+        item.summary.receivedAt < boundary.at ||
+        (item.summary.receivedAt === boundary.at && item.id > boundary.id)
+      ) : []
+      if (older.length === 0) timelineCursorByConversation.value[id] = boundary || null
+      const keep = new Map([...older, ...recent].map(item => [item.id, item]))
+      for (const item of current) {
+        const updated = keep.get(item.id)
+        if (!updated || updated.summary.id !== item.summary.id || updated.summary.folder !== item.summary.folder) {
+          delete detailCache.value[item.id]
+        } else if (detailCache.value[item.id]) {
+          detailCache.value[item.id] = { ...detailCache.value[item.id], summary: updated.summary }
+        }
       }
-      const merged = Array.from(byId.values()).sort((a, b) => a.summary.receivedAt - b.summary.receivedAt)
-      timelineByConversation.value = { ...timelineByConversation.value, [id]: merged }
+      for (const item of recent) if (item.detail) detailCache.value[item.id] = item.detail
+      timelineByConversation.value = { ...timelineByConversation.value, [id]: Array.from(keep.values()) }
     } catch {
       // keep existing view on background refresh error
     }
@@ -390,7 +483,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   }
 
   async function fetchConversationDetail(conversationId: string, messageId: string, markSeen = true): Promise<MessageDetail> {
+    const session = auth.token
     const detail = await auth.api.getConversationDetail(conversationId, messageId, markSeen)
+    if (session !== auth.token) throw new Error('登录状态已变化')
     detailCache.value[messageId] = detail
     // Update unread status locally
     if (markSeen) {
@@ -400,7 +495,11 @@ export const useMailStore = defineStore('mailisle-mail', () => {
         if (item && item.summary.unread) {
           item.summary.unread = false
           const conv = conversations.value.find(c => c.id === conversationId)
-          if (conv && conv.unreadCount > 0) conv.unreadCount -= 1
+          if (conv && conv.unreadCount > 0 && isInboxMessage(item.summary)) {
+            conv.unreadCount -= 1
+            const id = item.summary.accountId
+            if (conv.unreadByAccount?.[id]) conv.unreadByAccount[id] -= 1
+          }
         }
       }
     }
@@ -411,10 +510,14 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     try {
       const res = await auth.api.markConversationRead(conversationId)
       const conv = conversations.value.find(c => c.id === conversationId)
-      if (conv) conv.unreadCount = res.remaining
+      if (conv) {
+        conv.unreadCount = res.remaining
+        if (!res.remaining) conv.unreadByAccount = {}
+        else await refreshConversations()
+      }
       const list = timelineByConversation.value[conversationId]
       if (list && res.remaining === 0) {
-        for (const item of list) item.summary.unread = false
+        for (const item of list) if (isInboxMessage(item.summary)) item.summary.unread = false
       }
       showToast(res.failures.length ? '已标记部分已读' : '已全部标为已读', 'success')
     } catch (err) {
@@ -454,7 +557,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   async function trashConversationMessage(conversationId: string, messageId: string) {
     try {
-      await auth.api.trashConversationMessage(conversationId, messageId)
+      const result = await auth.api.trashConversationMessage(conversationId, messageId)
       const list = timelineByConversation.value[conversationId]
       if (list) {
         timelineByConversation.value = {
@@ -462,8 +565,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
           [conversationId]: list.filter(e => e.id !== messageId)
         }
       }
-      await refreshConversations()
-      showToast('已移入原邮箱垃圾箱', 'success')
+      showToast('已移入原邮箱垃圾箱', 'success', moveToken(result))
+      await refreshConversations().catch(() => {})
     } catch (err) {
       showToast(err instanceof Error ? err.message : '移入垃圾箱失败', 'error')
     }
@@ -471,16 +574,20 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   async function archiveConversationMessage(conversationId: string, messageId: string) {
     try {
-      await auth.api.archiveConversationMessage(conversationId, messageId)
-      const list = timelineByConversation.value[conversationId]
-      if (list) {
-        timelineByConversation.value = {
-          ...timelineByConversation.value,
-          [conversationId]: list.filter(e => e.id !== messageId)
+      const result = await auth.api.archiveConversationMessage(conversationId, messageId)
+      // An older loaded page may fall outside the next timeline refresh.
+      const summary = result === true ? null : 'ok' in result ? result.summary : result
+      if (summary) {
+        const entry = timelineByConversation.value[conversationId]?.find(item => item.id === messageId)
+        if (entry) {
+          refreshMovedPreferences(entry.summary.id)
+          entry.summary = summary
+          if (entry.detail) entry.detail = { ...entry.detail, summary }
         }
       }
-      await refreshConversations()
-      showToast('已归档邮件', 'success')
+      delete detailCache.value[messageId]
+      showToast('已归档邮件', 'success', moveToken(result))
+      await refreshConversations().catch(() => {})
     } catch (err) {
       showToast(err instanceof Error ? err.message : '归档失败', 'error')
     }
@@ -488,7 +595,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   async function spamConversationMessage(conversationId: string, messageId: string) {
     try {
-      await auth.api.spamConversationMessage(conversationId, messageId)
+      const result = await auth.api.spamConversationMessage(conversationId, messageId)
       const list = timelineByConversation.value[conversationId]
       if (list) {
         timelineByConversation.value = {
@@ -496,8 +603,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
           [conversationId]: list.filter(e => e.id !== messageId)
         }
       }
-      await refreshConversations()
-      showToast('已标记为垃圾邮件', 'success')
+      showToast('已标记为垃圾邮件', 'success', moveToken(result))
+      await refreshConversations().catch(() => {})
     } catch (err) {
       showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
     }
@@ -505,16 +612,10 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   async function moveConversationMessage(conversationId: string, messageId: string, targetFolder: string) {
     try {
-      await auth.api.moveConversationMessage(conversationId, messageId, targetFolder)
-      const list = timelineByConversation.value[conversationId]
-      if (list) {
-        timelineByConversation.value = {
-          ...timelineByConversation.value,
-          [conversationId]: list.filter(e => e.id !== messageId)
-        }
-      }
-      await refreshConversations()
-      showToast('已移动到指定文件夹', 'success')
+      const result = await auth.api.moveConversationMessage(conversationId, messageId, targetFolder)
+      delete detailCache.value[messageId]
+      showToast('已移动到指定文件夹', 'success', moveToken(result))
+      await refreshConversations().catch(() => {})
     } catch (err) {
       showToast(err instanceof Error ? err.message : '移动文件夹失败', 'error')
     }
@@ -528,7 +629,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     return list
   }
 
-  async function loadMailList(accountId = selectedMailAccountId.value, folder = selectedFolder.value) {
+  async function loadMailList(accountId = selectedMailAccountId.value, folder = selectedFolder.value, requireFresh = false) {
+    const request = ++listRequest
+    if (selectedMailAccountId.value !== accountId || selectedFolder.value !== folder) mailMessages.value = []
     selectedMailAccountId.value = accountId
     selectedFolder.value = accountId ? folder : 'INBOX'
     loadingMail.value = true
@@ -538,12 +641,16 @@ export const useMailStore = defineStore('mailisle-mail', () => {
         folder: selectedFolder.value,
         limit: 50
       })
-      mailMessages.value = view.messages || []
+      if (request !== listRequest || accountId !== selectedMailAccountId.value || folder !== selectedFolder.value) return
       mailFailures.value = view.failures || []
+      if (requireFresh && mailFailures.value.length) throw new Error('邮箱列表尚未同步')
+      mailMessages.value = view.messages || []
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '加载邮件列表失败', 'error')
+      // Keep the old revision so the change loop can replay the update after reconnect.
+      if (requireFresh && request === listRequest) throw err
+      if (request === listRequest) showToast(err instanceof Error ? err.message : '加载邮件列表失败', 'error')
     } finally {
-      loadingMail.value = false
+      if (request === listRequest) loadingMail.value = false
     }
   }
 
@@ -569,7 +676,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   async function refreshMessageTriageState() {
     if (!auth.isAuthenticated) return
     try {
+      const session = auth.token
       const state = await auth.api.getMessageTriageState()
+      if (session !== auth.token) return
       pinnedMessageIds.value = state.pinnedIds || []
       snoozedMessages.value = state.snoozed || {}
     } catch {
@@ -606,32 +715,47 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  function refreshMovedPreferences(messageId: string) {
+    if (labelAssignments.value[messageId]) refreshLabels().catch(() => {})
+    if (pinnedMessageIds.value.includes(messageId) || snoozedMessages.value[messageId]) {
+      refreshMessageTriageState()
+    }
+  }
+
   async function trashMail(messageId: string) {
-    await auth.api.trashMessage(messageId)
+    const result = await auth.api.trashMessage(messageId)
+    invalidateLocations()
     mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
     delete detailCache.value[messageId]
-    showToast('已移入原邮箱垃圾箱', 'success')
+    refreshMovedPreferences(messageId)
+    showToast('已移入原邮箱垃圾箱', 'success', moveToken(result))
   }
 
   async function archiveMail(messageId: string) {
-    await auth.api.archiveMessage(messageId)
+    const result = await auth.api.archiveMessage(messageId)
+    invalidateLocations()
     mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
     delete detailCache.value[messageId]
-    showToast('已归档邮件', 'success')
+    refreshMovedPreferences(messageId)
+    showToast('已归档邮件', 'success', moveToken(result))
   }
 
   async function spamMail(messageId: string) {
-    await auth.api.spamMessage(messageId)
+    const result = await auth.api.spamMessage(messageId)
+    invalidateLocations()
     mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
     delete detailCache.value[messageId]
-    showToast('已标记为垃圾邮件', 'success')
+    refreshMovedPreferences(messageId)
+    showToast('已标记为垃圾邮件', 'success', moveToken(result))
   }
 
   async function moveMail(messageId: string, targetFolder: string) {
-    await auth.api.moveMessage(messageId, targetFolder)
+    const result = await auth.api.moveMessage(messageId, targetFolder)
+    invalidateLocations()
     mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
     delete detailCache.value[messageId]
-    showToast('已移动到指定文件夹', 'success')
+    refreshMovedPreferences(messageId)
+    showToast('已移动到指定文件夹', 'success', moveToken(result))
   }
 
   function getSignatureForSender(accountId: string, fromEmail?: string | null): string {
@@ -657,8 +781,10 @@ export const useMailStore = defineStore('mailisle-mail', () => {
 
   async function permanentlyDeleteMail(messageId: string) {
     await auth.api.permanentlyDeleteMessage(messageId)
+    invalidateLocations()
     mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
     delete detailCache.value[messageId]
+    refreshMovedPreferences(messageId)
     showToast('已从垃圾箱永久删除', 'success')
   }
 
@@ -952,6 +1078,23 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  async function emptyTrash(id: string, confirmation: string) {
+    const folder = selectedFolder.value
+    if (!confirmation || id !== selectedMailAccountId.value ||
+        !foldersByAccount.value[id]?.some(f => f.path === folder && f.inTrash)) {
+      throw new Error('请重新确认当前垃圾箱')
+    }
+    try {
+      const result = await auth.api.emptyTrash(id, confirmation)
+      showToast(`已永久删除 ${result.deleted} 封，未确认 ${result.failed} 封，保留 ${result.protectedCount} 封`,
+        result.failed ? 'error' : 'success')
+    } finally {
+      detailCache.value = {}
+      if (id === selectedMailAccountId.value && folder === selectedFolder.value) mailMessages.value = []
+      await Promise.allSettled([refreshConversations(), loadMailList(), refreshLabels(), refreshMessageTriageState()])
+    }
+  }
+
   async function batchMail(ids: string[], action: BatchMailAction, folder?: string | null): Promise<BatchMailResult> {
     const result = await auth.api.batchMailAction({ ids, action, folder: folder ?? null })
     const okSet = new Set(result.succeeded || [])
@@ -960,8 +1103,13 @@ export const useMailStore = defineStore('mailisle-mail', () => {
         const unread = action === 'MARK_UNREAD'
         mailMessages.value = mailMessages.value.map(m => (okSet.has(m.id) ? { ...m, unread } : m))
       } else {
+        invalidateLocations()
         mailMessages.value = mailMessages.value.filter(m => !okSet.has(m.id))
         for (const id of okSet) delete detailCache.value[id]
+        if (Array.from(okSet).some(id => labelAssignments.value[id])) refreshLabels().catch(() => {})
+        if (Array.from(okSet).some(id => pinnedMessageIds.value.includes(id) || snoozedMessages.value[id])) {
+          refreshMessageTriageState()
+        }
       }
     }
     const actionLabel: Record<BatchMailAction, string> = {
@@ -970,15 +1118,19 @@ export const useMailStore = defineStore('mailisle-mail', () => {
       ARCHIVE: '归档',
       SPAM: '标记垃圾邮件',
       TRASH: '移入垃圾箱',
+      PERMANENT_DELETE: '永久删除',
       MOVE: `移动到 ${folder || '目标文件夹'}`
     }
+    const undo = action === 'PERMANENT_DELETE' ? null : result.undoToken
+    const partial = undo && result.undoCount && result.undoCount < result.succeeded.length
+      ? `，可撤销 ${result.undoCount} 封` : ''
     if (result.failed.length > 0) {
       showToast(
-        `${actionLabel[action]}：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封（${result.failed[0].message}）`,
-        result.succeeded.length > 0 ? 'info' : 'error'
+        `${actionLabel[action]}：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封（${result.failed[0].message}）${partial}`,
+        result.succeeded.length > 0 ? 'info' : 'error', undo
       )
     } else if (result.succeeded.length > 0) {
-      showToast(`已将 ${result.succeeded.length} 封邮件${actionLabel[action]}`, 'success')
+      showToast(`已将 ${result.succeeded.length} 封邮件${actionLabel[action]}${partial}`, 'success', undo)
     }
     return result
   }
@@ -1006,6 +1158,12 @@ export const useMailStore = defineStore('mailisle-mail', () => {
       c.id === conversationId ? { ...c, snoozedUntil: until } : c
     )
     showToast(until ? '已设为稍后处理' : '已取消稍后处理', 'success')
+  }
+
+  async function archiveConversation(conversationId: string, archived: boolean) {
+    await auth.api.archiveConversation(conversationId, archived)
+    await refreshConversations()
+    showToast(archived ? '会话已归档，收到新邮件后将自动恢复' : '已恢复会话', 'success')
   }
 
   async function muteConversation(conversationId: string, muted: boolean) {
@@ -1061,10 +1219,12 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   }
 
   async function refreshLabels() {
+    const session = auth.token
     const [list, map] = await Promise.all([
       auth.api.listLabels(),
       auth.api.getLabelAssignments()
     ])
+    if (session !== auth.token) return
     labels.value = list
     labelAssignments.value = map
   }
@@ -1141,7 +1301,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   async function runRulesNow(): Promise<RuleRunResult> {
     const res = await auth.api.runRules(false)
     await Promise.all([refreshLabels().catch(() => {}), refreshConversations().catch(() => {})])
-    showToast(`规则执行完成：匹配 ${res.matched} 封，执行 ${res.applied} 项动作`, 'success')
+    await loadMailList().catch(() => {})
+    showToast(`匹配 ${res.matched} 封，执行 ${res.applied} 条规则${res.errors?.length ? '，' + res.errors[0] : ''}`,
+      res.errors?.length ? 'error' : 'success')
     return res
   }
 
@@ -1236,6 +1398,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     mailMessages,
     mailFailures,
     loadingMail,
+    locationRevision,
     drafts,
     loadingDrafts,
     scheduledSends,
@@ -1254,6 +1417,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     historyMore,
     toast,
     showToast,
+    undoMove,
     bootstrap,
     resetAll,
     refreshAccounts,
@@ -1291,10 +1455,12 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     flushQueuedSendNow,
     searchContacts,
     batchMail,
+    emptyTrash,
     refreshScheduledSends,
     scheduleSendMail,
     cancelScheduledSend,
     snoozeConversation,
+    archiveConversation,
     muteConversation,
     createAccountFolder,
     deleteAccountFolder,

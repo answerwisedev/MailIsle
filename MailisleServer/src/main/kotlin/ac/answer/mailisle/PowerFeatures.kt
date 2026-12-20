@@ -111,6 +111,18 @@ class CalendarRsvpService(
 
 // --- Cross-Mailbox Colored Labels ---
 
+private fun stableMessageKey(jdbc: JdbcTemplate, owner: String, raw: String): String {
+    val key = raw.trim()
+    if (key.isEmpty() || key.length > 2048) throw ApiException(400,"邮件标识无效")
+    return jdbc.query("""SELECT cache_id FROM mail_membership WHERE owner_id=? AND locator_hash=? LIMIT 1""",
+        { rs,_ -> rs.getString(1) },owner,sha256(key)).firstOrNull()
+        ?: key.takeIf { it.length <= 255 } ?: throw ApiException(404,"邮件位置已变化，请刷新列表")
+}
+
+// Clients still address individual messages by locator. A JMAP email may have several memberships.
+private const val currentMessageKey = """COALESCE((SELECT MIN(m.locator_id) FROM mail_membership m
+    WHERE m.owner_id=p.owner_id AND m.cache_id=p.message_key),p.message_key)"""
+
 data class MailLabelView(val id: String, val name: String, val color: String, val createdAt: Long)
 
 data class MailLabelInput(
@@ -184,7 +196,7 @@ class LabelService(
     }
 
     fun setMessageLabels(ownerId: String, messageKey: String, labelIds: List<String>) {
-        val key = normalizeMessageKey(messageKey)
+        val key = stableMessageKey(jdbc,ownerId,messageKey)
         val validIds = list(ownerId).map { it.id }.toSet()
         val selected = labelIds.map { it.trim() }.filter { it in validIds }.distinct()
         jdbc.update("DELETE FROM mail_message_label WHERE owner_id=? AND message_key=?", ownerId, key)
@@ -199,7 +211,7 @@ class LabelService(
     }
 
     fun addMessageLabel(ownerId: String, messageKey: String, labelId: String) {
-        val key = normalizeMessageKey(messageKey)
+        val key = stableMessageKey(jdbc,ownerId,messageKey)
         val exists = jdbc.queryForObject(
             "SELECT COUNT(*) FROM mail_label WHERE id=? AND owner_id=?",
             Int::class.java, labelId, ownerId,
@@ -221,7 +233,7 @@ class LabelService(
     fun assignments(ownerId: String): Map<String, List<String>> {
         val map = LinkedHashMap<String, MutableList<String>>()
         jdbc.query(
-            "SELECT message_key,label_id FROM mail_message_label WHERE owner_id=? ORDER BY created_at ASC",
+            "SELECT $currentMessageKey,label_id FROM mail_message_label p WHERE owner_id=? ORDER BY created_at ASC",
             { rs, _ -> map.getOrPut(rs.getString(1)) { mutableListOf() }.add(rs.getString(2)) },
             ownerId,
         )
@@ -229,29 +241,32 @@ class LabelService(
     }
 
     fun messagesForLabel(ownerId: String, labelId: String): List<MessageSummary> {
-        val keys = jdbc.queryForList(
-            "SELECT message_key FROM mail_message_label WHERE owner_id=? AND label_id=?",
-            String::class.java, ownerId, labelId,
-        ).toSet()
-        if (keys.isEmpty()) return emptyList()
+        // Stable labels have a direct indexed join, including archives outside the recent window.
+        val keys = jdbc.queryForList("""SELECT message_key FROM mail_message_label p WHERE owner_id=? AND label_id=?
+            AND NOT EXISTS (SELECT 1 FROM mail_cache c WHERE c.owner_id=p.owner_id AND c.id=p.message_key)""",
+            String::class.java,ownerId,labelId).toSet()
         val matched = mutableListOf<MessageSummary>()
-        jdbc.query(
-            "SELECT summary_json FROM mail_cache WHERE owner_id=? ORDER BY received_at DESC LIMIT 3000",
-            { rs, _ ->
-                val summary = mapper.readValue(rs.getString(1), MessageSummary::class.java)
-                if (!summary.inTrash && (summary.id in keys || (summary.messageId != null && summary.messageId in keys))) {
+        var offset = 0
+        val restriction = if (keys.isEmpty()) """AND EXISTS (SELECT 1 FROM mail_message_label p
+            WHERE p.owner_id=c.owner_id AND p.label_id=? AND p.message_key=c.id)""" else ""
+        do {
+            val args = mutableListOf<Any>(ownerId)
+            if (keys.isEmpty()) args.add(labelId)
+            args.add(offset)
+            val page = jdbc.query("""SELECT c.summary_json,CASE WHEN EXISTS (SELECT 1 FROM mail_message_label l
+                WHERE l.owner_id=c.owner_id AND l.label_id=? AND l.message_key=c.id) THEN TRUE ELSE FALSE END
+                FROM mail_cache c WHERE c.owner_id=? AND c.detached=FALSE $restriction
+                ORDER BY c.received_at DESC,c.id LIMIT 200 OFFSET ?""",
+                { rs,_ -> rs.getString(1) to rs.getBoolean(2) },labelId,*args.toTypedArray())
+            for ((json,direct) in page) {
+                val summary = runCatching { mapper.readValue(json,MessageSummary::class.java) }.getOrNull() ?: continue
+                if (!summary.hiddenFromContacts && (direct || summary.id in keys || summary.messageId in keys))
                     matched += summary
-                }
-            },
-            ownerId,
-        )
-        return matched.take(100)
-    }
-
-    fun normalizeMessageKey(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed.length > 255) throw ApiException(400, "邮件标识无效")
-        return trimmed
+                if (matched.size == 100) return matched
+            }
+            offset += page.size
+        } while (page.size == 200)
+        return matched
     }
 }
 
@@ -270,6 +285,8 @@ data class MailRuleView(
     val actionMoveFolder: String?,
     val actionLabelId: String?,
     val createdAt: Long,
+    val matchBody: String = "",
+    val actionTrash: Boolean = false,
 )
 
 data class MailRuleInput(
@@ -283,9 +300,24 @@ data class MailRuleInput(
     val actionSpam: Boolean = false,
     @field:Size(max = 256) val actionMoveFolder: String? = null,
     @field:Size(max = 36) val actionLabelId: String? = null,
-)
+    @field:Size(max = 200) val matchBody: String = "",
+    val actionTrash: Boolean = false,
+    val actionType: String? = null,
+    @field:Size(max = 256) val actionValue: String? = null,
+) {
+    fun normalized() = when (actionType) {
+        null -> this
+        "MARK_READ" -> copy(actionMarkRead=true)
+        "ARCHIVE" -> copy(actionArchive=true)
+        "SPAM" -> copy(actionSpam=true)
+        "TRASH" -> copy(actionTrash=true)
+        "MOVE" -> copy(actionMoveFolder=actionValue)
+        "ADD_LABEL" -> copy(actionLabelId=actionValue)
+        else -> throw ApiException(400,"不支持的规则动作")
+    }
+}
 
-data class RuleRunResult(val matched: Int, val applied: Int, val errors: List<String>)
+data class RuleRunResult(val matched: Int, val applied: Int, val errors: List<String>, val evaluated: Int = 0)
 
 @Service
 @DependsOnDatabaseInitialization
@@ -294,34 +326,49 @@ class MailRuleService(
     private val mapper: ObjectMapper,
     private val mailService: MailService,
     private val labelService: LabelService,
+    private val cache: MailCache,
+    private val accounts: AccountRepository,
+    private val locks: MailboxLocks,
     private val changes: ChangeFeed? = null,
 ) {
+    init {
+        ensureColumn(jdbc,"mail_rule","match_body","VARCHAR(200) NOT NULL DEFAULT ''")
+        ensureColumn(jdbc,"mail_rule","action_trash","BOOLEAN NOT NULL DEFAULT FALSE")
+        ensureIndexes(jdbc,"mail_rule_job",mapOf("rule_pending" to "queued_at,cache_id"))
+        ensureIndexes(jdbc,"mail_rule",mapOf("rules_for_owner" to "owner_id,enabled,created_at"))
+        jdbc.execute("SELECT match_body,action_trash FROM mail_rule WHERE 1=0")
+    }
+
     fun list(ownerId: String): List<MailRuleView> = jdbc.query(
         """SELECT id,name,enabled,match_from,match_subject,match_has_attachment,
-                  action_mark_read,action_archive,action_spam,action_move_folder,action_label_id,created_at
-           FROM mail_rule WHERE owner_id=? ORDER BY created_at ASC""",
+                  action_mark_read,action_archive,action_spam,action_move_folder,action_label_id,created_at,match_body,action_trash
+           FROM mail_rule WHERE owner_id=? ORDER BY created_at,id""",
         { rs, _ ->
             MailRuleView(
                 rs.getString(1), rs.getString(2), rs.getBoolean(3),
                 rs.getString(4), rs.getString(5), rs.getBoolean(6),
                 rs.getBoolean(7), rs.getBoolean(8), rs.getBoolean(9),
-                rs.getString(10), rs.getString(11), rs.getLong(12),
+                rs.getString(10), rs.getString(11), rs.getLong(12), rs.getString(13), rs.getBoolean(14),
             )
         },
         ownerId,
     )
 
     private fun validate(input: MailRuleInput) {
-        if (input.matchFrom.isBlank() && input.matchSubject.isBlank() && !input.matchHasAttachment) {
-            throw ApiException(400, "请至少设置一个匹配条件（发件人、主题或含附件）")
+        if (input.matchFrom.isBlank() && input.matchSubject.isBlank() && input.matchBody.isBlank() && !input.matchHasAttachment) {
+            throw ApiException(400, "请至少设置一个匹配条件（发件人、主题、正文或含附件）")
         }
-        if (!input.actionMarkRead && !input.actionArchive && !input.actionSpam &&
+        if (listOf(input.actionArchive,input.actionSpam,input.actionTrash,!input.actionMoveFolder.isNullOrBlank()).count { it } > 1)
+            throw ApiException(400,"每条规则只能选择一个移动目标")
+        if ((input.actionLabelId?.length ?: 0) > 36) throw ApiException(400,"标签无效")
+        if (!input.actionMarkRead && !input.actionArchive && !input.actionSpam && !input.actionTrash &&
             input.actionMoveFolder.isNullOrBlank() && input.actionLabelId.isNullOrBlank()) {
             throw ApiException(400, "请至少设置一个执行动作")
         }
     }
 
-    fun create(ownerId: String, input: MailRuleInput): MailRuleView {
+    fun create(ownerId: String, raw: MailRuleInput): MailRuleView {
+        val input = raw.normalized()
         validate(input)
         val count = jdbc.queryForObject("SELECT COUNT(*) FROM mail_rule WHERE owner_id=?", Int::class.java, ownerId) ?: 0
         if (count >= 100) throw ApiException(400, "最多创建 100 条自动分拣规则")
@@ -329,31 +376,32 @@ class MailRuleService(
         val now = System.currentTimeMillis()
         jdbc.update(
             """INSERT INTO mail_rule(id,owner_id,name,enabled,match_from,match_subject,match_has_attachment,
-               action_mark_read,action_archive,action_spam,action_move_folder,action_label_id,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               action_mark_read,action_archive,action_spam,action_move_folder,action_label_id,created_at,match_body,action_trash)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             id, ownerId, input.name.trim(), input.enabled,
             input.matchFrom.trim(), input.matchSubject.trim(), input.matchHasAttachment,
             input.actionMarkRead, input.actionArchive, input.actionSpam,
             input.actionMoveFolder?.trim()?.takeIf { it.isNotEmpty() },
             input.actionLabelId?.trim()?.takeIf { it.isNotEmpty() },
-            now,
+            now,input.matchBody.trim(),input.actionTrash,
         )
         changes?.bump(ownerId)
         return list(ownerId).first { it.id == id }
     }
 
-    fun update(ownerId: String, id: String, input: MailRuleInput): MailRuleView {
+    fun update(ownerId: String, id: String, raw: MailRuleInput): MailRuleView {
+        val input = raw.normalized()
         validate(input)
         val updated = jdbc.update(
             """UPDATE mail_rule SET name=?,enabled=?,match_from=?,match_subject=?,match_has_attachment=?,
-               action_mark_read=?,action_archive=?,action_spam=?,action_move_folder=?,action_label_id=?
+               action_mark_read=?,action_archive=?,action_spam=?,action_move_folder=?,action_label_id=?,match_body=?,action_trash=?
                WHERE id=? AND owner_id=?""",
             input.name.trim(), input.enabled,
             input.matchFrom.trim(), input.matchSubject.trim(), input.matchHasAttachment,
             input.actionMarkRead, input.actionArchive, input.actionSpam,
             input.actionMoveFolder?.trim()?.takeIf { it.isNotEmpty() },
             input.actionLabelId?.trim()?.takeIf { it.isNotEmpty() },
-            id, ownerId,
+            input.matchBody.trim(),input.actionTrash,id, ownerId,
         )
         if (updated == 0) throw ApiException(404, "规则不存在")
         changes?.bump(ownerId)
@@ -366,60 +414,118 @@ class MailRuleService(
         changes?.bump(ownerId)
     }
 
-    fun matches(rule: MailRuleView, summary: MessageSummary): Boolean {
-        if (!rule.enabled || summary.outgoing || summary.inTrash) return false
-        if (rule.matchFrom.isNotBlank() &&
-            !summary.from.email.contains(rule.matchFrom, true) &&
-            !summary.from.name.contains(rule.matchFrom, true)) {
-            return false
+    private fun headersMatch(rule: MailRuleView, m: MessageSummary) = rule.enabled &&
+        (rule.matchHasAttachment || rule.matchBody.isNotBlank() || rule.matchFrom.isNotBlank() || rule.matchSubject.isNotBlank()) &&
+        !m.outgoing && !m.hiddenFromContacts && "inbox" in m.locations().values &&
+        (rule.matchFrom.isBlank() || m.from.email.contains(rule.matchFrom,true) || m.from.name.contains(rule.matchFrom,true)) &&
+        m.subject.contains(rule.matchSubject,true)
+
+    private fun apply(owner: String, entry: CachedMail, rules: List<MailRuleView>, dryRun: Boolean): RuleRunResult {
+        val summary = entry.summary
+        val detail by lazy { entry.detail ?: mailService.cachedDetail(owner,summary.id) }
+        val errors = mutableListOf<String>()
+        var matched = 0
+        var applied = 0
+        var marked = !summary.unread
+        for (rule in rules) {
+            if (!headersMatch(rule,summary)) continue
+            try {
+                if (rule.matchHasAttachment && (summary.attachmentNames?.isEmpty()
+                        ?: detail.attachments.none { !it.inline })) continue
+                if (rule.matchBody.isNotBlank() && !detail.bodyText.contains(rule.matchBody,true) &&
+                    !org.jsoup.Jsoup.parse(detail.bodyHtml.orEmpty()).text().contains(rule.matchBody,true)) continue
+                matched = 1
+                if (dryRun) continue
+                // Claim before any provider side effect. An interrupted/ambiguous write is never replayed.
+                try {
+                    jdbc.update("INSERT INTO mail_rule_run(cache_id,rule_id,status,started_at) VALUES(?,?,'STARTED',?)",
+                        entry.id,rule.id,System.currentTimeMillis())
+                } catch (_: DuplicateKeyException) {
+                    if (jdbc.queryForObject("SELECT status FROM mail_rule_run WHERE cache_id=? AND rule_id=?",
+                            String::class.java,entry.id,rule.id) != "DONE") {
+                        errors.add("${rule.name} 上次执行未确认，请核对原邮箱")
+                        break
+                    }
+                    continue
+                }
+                val moves = rule.actionSpam || rule.actionTrash || rule.actionArchive || !rule.actionMoveFolder.isNullOrBlank()
+                try {
+                    rule.actionLabelId?.let { labelService.addMessageLabel(owner,summary.id,it) }
+                    if (rule.actionMarkRead && !marked) {
+                        mailService.seen(owner,summary.id,true)
+                        marked = true
+                    }
+                    when {
+                        rule.actionSpam -> mailService.markSpam(owner,summary.id)
+                        rule.actionTrash -> mailService.trash(owner,summary.id)
+                        rule.actionArchive -> mailService.archive(owner,summary.id)
+                        !rule.actionMoveFolder.isNullOrBlank() -> mailService.move(owner,summary.id,rule.actionMoveFolder)
+                    }
+                    jdbc.update("UPDATE mail_rule_run SET status='DONE' WHERE cache_id=? AND rule_id=?",entry.id,rule.id)
+                    applied++
+                } catch (_: Exception) {
+                    jdbc.update("UPDATE mail_rule_run SET status='CHECK' WHERE cache_id=? AND rule_id=?",entry.id,rule.id)
+                    errors.add("${rule.name} 执行未确认，请核对原邮箱")
+                    break
+                }
+                if (moves) break
+            } catch (_: ApiException) { errors.add("${rule.name} 未能读取匹配条件") }
         }
-        if (rule.matchSubject.isNotBlank() && !summary.subject.contains(rule.matchSubject, true)) {
-            return false
-        }
-        if (rule.matchHasAttachment && summary.attachmentNames.isNullOrEmpty()) {
-            return false
-        }
-        return true
+        return RuleRunResult(matched,applied,errors.take(10))
     }
 
     fun runAgainstRecent(ownerId: String, dryRun: Boolean = false): RuleRunResult {
         val rules = list(ownerId).filter { it.enabled }
-        if (rules.isEmpty()) return RuleRunResult(0, 0, emptyList())
-        val recent = jdbc.query(
-            "SELECT summary_json FROM mail_cache WHERE owner_id=? AND outgoing=FALSE ORDER BY received_at DESC LIMIT 200",
-            { rs, _ -> mapper.readValue(rs.getString(1), MessageSummary::class.java) },
-            ownerId,
-        ).filter { !it.inTrash && !it.outgoing }
-
-        var matched = 0
-        var applied = 0
-        val errors = mutableListOf<String>()
-        for (summary in recent) {
-            val matching = rules.filter { matches(it, summary) }
-            if (matching.isEmpty()) continue
-            matched++
-            if (dryRun) continue
-            for (rule in matching) {
-                try {
-                    if (!rule.actionLabelId.isNullOrBlank()) {
-                        labelService.addMessageLabel(ownerId, summary.id, rule.actionLabelId)
-                    }
-                    if (rule.actionMarkRead && summary.unread) {
-                        mailService.seen(ownerId, summary.id, true)
-                    }
-                    when {
-                        rule.actionSpam -> mailService.markSpam(ownerId, summary.id)
-                        rule.actionArchive -> mailService.archive(ownerId, summary.id)
-                        !rule.actionMoveFolder.isNullOrBlank() -> mailService.move(ownerId, summary.id, rule.actionMoveFolder)
-                    }
-                    applied++
-                } catch (e: ApiException) {
-                    if (errors.size < 10) errors += "${rule.name}: ${e.message}"
-                }
+        if (rules.isEmpty()) return RuleRunResult(0,0,emptyList())
+        val rows = jdbc.query("""SELECT id,account_id FROM mail_cache c WHERE owner_id=? AND detached=FALSE
+            AND outgoing=FALSE AND EXISTS(SELECT 1 FROM mail_membership m WHERE m.cache_id=c.id AND m.folder_role='inbox')
+            ORDER BY received_at DESC,id LIMIT 200""",{ rs,_ -> rs.getString(1) to rs.getString(2) },ownerId)
+        val results = rows.map { (key,account) ->
+            locks.withAccount(account) {
+                try { apply(ownerId,cache.get(ownerId,key,false,false),rules,dryRun) }
+                catch (_: ApiException) { RuleRunResult(0,0,listOf("邮件已变化，请刷新核对")) }
             }
         }
-        return RuleRunResult(matched, applied, errors)
+        return RuleRunResult(results.sumOf { it.matched },results.sumOf { it.applied },results.flatMap { it.errors }.take(10),rows.size)
     }
+
+    private data class Job(val key: String, val owner: String, val account: String, val version: Long, val notify: Boolean)
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it,"mail-rules").apply { isDaemon=true } }
+    private val running = java.util.concurrent.atomic.AtomicBoolean()
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=1500)
+    fun schedule() {
+        if (running.compareAndSet(false,true)) worker.execute {
+            try { drain() }
+            catch (error: Exception) {
+                org.slf4j.LoggerFactory.getLogger(javaClass).warn("Rule processing interrupted: {}",error.javaClass.simpleName)
+            } finally { running.set(false) }
+        }
+    }
+
+    @jakarta.annotation.PreDestroy
+    fun stop() { worker.shutdownNow() }
+
+    internal fun drain() {
+        val jobs = jdbc.query("""SELECT cache_id,owner_id,account_id,account_version,notify_new FROM mail_rule_job
+            ORDER BY queued_at,cache_id LIMIT 100""",{ rs,_ ->
+            Job(rs.getString(1),rs.getString(2),rs.getString(3),rs.getLong(4),rs.getBoolean(5)) })
+        for (job in jobs) locks.withAccount(job.account) {
+            var deliver = false
+            try {
+                if (accounts.get(job.owner,job.account).view.updatedAt != job.version) return@withAccount
+                val entry = cache.get(job.owner,job.key,false,false)
+                val rules = list(job.owner).filter { it.enabled && it.createdAt <= entry.summary.receivedAt }
+                apply(job.owner,entry,rules,false)
+                deliver = true
+            } catch (_: ApiException) {
+                // Account or message disappeared while the job was pending.
+            } finally {
+                cache.finishRules(job.owner,job.key,deliver,job.notify)
+            }
+        }
+    }
+
 }
 
 // --- Reusable Reply Templates / Snippets ---
@@ -553,18 +659,14 @@ class MessageTriageService(
     private val jdbc: JdbcTemplate,
     private val changes: ChangeFeed? = null,
 ) {
-    private fun normalizeKey(raw: String): String {
-        val key = raw.trim()
-        if (key.isEmpty() || key.length > 255) throw ApiException(400, "邮件标识无效")
-        return key
-    }
+
 
     fun state(ownerId: String): MessageTriageStateView {
         val now = System.currentTimeMillis()
         val pinnedIds = mutableListOf<String>()
         val snoozed = linkedMapOf<String, Long>()
         jdbc.query(
-            "SELECT message_key, pinned, snoozed_until FROM mail_message_triage WHERE owner_id=? ORDER BY updated_at DESC",
+            "SELECT $currentMessageKey, pinned, snoozed_until FROM mail_message_triage p WHERE owner_id=? ORDER BY updated_at DESC",
             { rs ->
                 val key = rs.getString(1)
                 if (rs.getBoolean(2)) pinnedIds += key
@@ -577,7 +679,7 @@ class MessageTriageService(
     }
 
     fun setPinned(ownerId: String, messageKey: String, pinned: Boolean) {
-        val key = normalizeKey(messageKey)
+        val key = stableMessageKey(jdbc,ownerId,messageKey)
         val now = System.currentTimeMillis()
         val existing = jdbc.query(
             "SELECT snoozed_until FROM mail_message_triage WHERE owner_id=? AND message_key=?",
@@ -603,7 +705,7 @@ class MessageTriageService(
     }
 
     fun setSnoozed(ownerId: String, messageKey: String, until: Long?) {
-        val key = normalizeKey(messageKey)
+        val key = stableMessageKey(jdbc,ownerId,messageKey)
         val now = System.currentTimeMillis()
         val target = until?.takeIf { it > now }
         val existing = jdbc.query(

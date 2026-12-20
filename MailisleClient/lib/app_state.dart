@@ -140,6 +140,7 @@ class AppState extends ChangeNotifier {
           ChatConversation.fromJson({
             ...conversation.toJson(),
             'unreadCount': 0,
+            'unreadByAccount': <String,int>{},
           })
         else
           conversation,
@@ -200,6 +201,7 @@ class AppState extends ChangeNotifier {
         MailAttachmentRequest
       >{};
   int _generation = 0;
+  int _confirmedInbox = 0, _confirmedConversations = 0;
   ({
     String key,
     bool showCached,
@@ -229,6 +231,9 @@ class AppState extends ChangeNotifier {
   bool isTrashMessage(MailSummary summary) =>
       summary.inTrash &&
       selectedAccountId == summary.accountId &&
+      inTrashFolder;
+  bool get inTrashFolder =>
+      selectedAccountId != null &&
       folders.any((item) => item['path'] == folder && item['inTrash'] == true);
   String get title => selectedAccountId == null
       ? (localeCode == 'en' ? 'Unified Inbox' : '统一收件箱')
@@ -1081,7 +1086,7 @@ class AppState extends ChangeNotifier {
   /// change after [after] (or after the server's wait ends) with the current
   /// revision and whether every mailbox has server-side monitoring.
   /// Returns null when signed out or the server has no change feed.
-  Future<({int revision, bool live, bool fastPolling})?> waitForChanges(
+  Future<({int revision, bool live, bool fastPolling, Json? delta})?> waitForChanges(
     int? after, {
     Future<void>? abortTrigger,
   }) async {
@@ -1092,7 +1097,7 @@ class AppState extends ChangeNotifier {
         (abort) => client.request(
           'GET',
           '/conversations/changes',
-          query: {if (after != null) 'after': '$after'},
+          query: {if (after != null) 'after': '$after', 'delta': 'true'},
           timeout: const Duration(seconds: 40),
           abortTrigger: abort,
         ),
@@ -1102,12 +1107,71 @@ class AppState extends ChangeNotifier {
         revision: (data['revision'] as num).toInt(),
         live: data['live'] == true,
         fastPolling: data['fastPolling'] == true,
+        delta: data['updated'] is List && data['removed'] is List && data['reset'] != true
+            ? data
+            : null,
       );
     } on ApiFailure catch (error) {
       // An older server without the feed keeps periodic sync only.
       if (error.status == 404 || error.status == 501) return null;
       rethrow;
     }
+  }
+
+  // Ordinary refreshes keep the last good cache on network failure. A long poll
+  // must not acknowledge its revision until the associated reads succeeded.
+  Future<void> refreshChangedConversations(Json? delta) async {
+    if (applyConversationChanges(delta)) return;
+    final previous = _conversationListRequest, version = _sessionVersion;
+    await refresh(sync: false, force: true);
+    if (authenticated && version == _sessionVersion &&
+        _confirmedConversations <= previous) {
+      throw const ApiFailure('会话变更尚未同步');
+    }
+  }
+
+  Future<void> refreshChangedInbox() async {
+    final previous = _generation, version = _sessionVersion, key = inboxKey;
+    await loadInbox(cached: true, force: true);
+    if (authenticated && version == _sessionVersion && key == inboxKey &&
+        _confirmedInbox <= previous) {
+      throw const ApiFailure('邮件变更尚未同步');
+    }
+  }
+
+  bool applyConversationChanges(Json? delta) {
+    if (delta == null || !authenticated || _conversationListAbort != null ||
+        _conversationSnapshots[conversations]?.version != _sessionVersion) {
+      return false;
+    }
+    final rows = {for (final item in conversations) item.id: item};
+    for (final id in (delta['removed'] as List).cast<String>()) {
+      rows.remove(id);
+    }
+    for (final data in (delta['updated'] as List).cast<Json>()) {
+      final item = ChatConversation.fromJson(data);
+      rows[item.id] = item;
+    }
+    final next = rows.values.toList()..sort((a, b) => b.lastAt.compareTo(a.lastAt));
+    conversations = List.unmodifiable(next);
+    final version = _sessionVersion, published = conversations, currentScope = scope;
+    _conversationSnapshots[published] = (
+      version: version,
+      rows: () => {
+        for (final item in published)
+          item.id: (data: item.toJson(), conversation: item),
+      },
+      etag: null,
+    );
+    final revision = ++_conversationCacheRevision;
+    _enqueueConversationCacheWrite(() async {
+      if (version == _sessionVersion && revision == _conversationCacheRevision) {
+        await storage.cacheConversations(currentScope, published);
+      }
+    }).ignore();
+    syncRevision++;
+    notifyListeners();
+    return true;
   }
 
   void _cancelAttachmentRequests({String? accountId}) {
@@ -1127,13 +1191,13 @@ class AppState extends ChangeNotifier {
     pending?.abort.complete();
   }
 
-  Future<void> loadInbox({bool showCached = false, bool cached = false}) {
+  Future<void> loadInbox({bool showCached = false, bool cached = false, bool force = false}) {
     final key = inboxKey;
     final known = _inboxSnapshots[messages];
     final needsPreview =
         showCached && (known?.version != _sessionVersion || known?.key != key);
     final pending = _inboxLoad;
-    if (refreshing &&
+    if (!force && refreshing &&
         pending != null &&
         pending.key == key &&
         (!needsPreview || pending.showCached)) {
@@ -1228,6 +1292,7 @@ class AppState extends ChangeNotifier {
       );
       if (!current()) return;
       if (identical(result, ApiClient.notModified)) {
+        _confirmedInbox = generation;
         offline = false;
         return;
       }
@@ -1297,6 +1362,7 @@ class AppState extends ChangeNotifier {
           next = merge(cached);
         }
       }
+      if (failures.isEmpty) _confirmedInbox = generation;
       final published = applyReadUpdates(next);
       if (hasSavedList &&
           previousRows != null &&
@@ -1644,18 +1710,18 @@ class AppState extends ChangeNotifier {
 
   int unreadCountForAccount(String? accountId) {
     final convUnread = visibleConversations
-        .where((c) => accountId == null || c.includesAccount(accountId))
-        .fold<int>(0, (sum, c) => sum + c.unreadCount);
+        .where((c) => !c.archived && (accountId == null || c.includesAccount(accountId)))
+        .fold<int>(0, (sum, c) => sum + (accountId == null || c.unreadByAccount.isEmpty
+            ? c.unreadCount : c.unreadByAccount[accountId] ?? 0));
     final listUnread = messages
         .where(
           (m) =>
               m.unread &&
-              !m.inTrash &&
-              m.folder.toUpperCase() == 'INBOX' &&
+              m.inInbox &&
               (accountId == null || m.accountId == accountId),
         )
         .length;
-    if (convUnread > 0) return convUnread;
+    if (visibleConversations.isNotEmpty) return convUnread;
     return listUnread;
   }
 
@@ -1837,6 +1903,16 @@ class AppState extends ChangeNotifier {
     await loadConversations();
   }
 
+  Future<void> archiveConversation(String id, bool archived) async {
+    final version = sessionVersion;
+    await api.request(
+      'PATCH',
+      '/conversations/${Uri.encodeComponent(id)}/archive',
+      body: {'archived': archived},
+    );
+    if (version == sessionVersion) await loadConversations();
+  }
+
   Future<void> muteConversation(String conversationId, bool muted) async {
     await api.request(
       'PATCH',
@@ -1952,7 +2028,7 @@ class AppState extends ChangeNotifier {
         .where((s) => s.isNotEmpty)
         .toList();
     final freeTerms = <String>[];
-    String? fromTerm, subjectTerm;
+    String? fromTerm, subjectTerm, toTerm, folderRole;
     var reqUnread = unreadOnly;
     var reqStarred = false;
     var reqAttach = hasAttachment;
@@ -1960,6 +2036,17 @@ class AppState extends ChangeNotifier {
       final lower = tok.toLowerCase();
       if (lower.startsWith('from:')) {
         fromTerm = lower.substring(5);
+      } else if (lower.startsWith('to:')) {
+        toTerm = lower.substring(3);
+      } else if (const {
+        'in:archive',
+        'in:trash',
+        'in:junk',
+        'in:inbox',
+        'in:sent',
+        'in:anywhere',
+      }.contains(lower)) {
+        folderRole = lower.substring(3);
       } else if (lower.startsWith('subject:')) {
         subjectTerm = lower.substring(8);
       } else if (lower == 'is:unread') {
@@ -1973,7 +2060,36 @@ class AppState extends ChangeNotifier {
       }
     }
     final candidates = messages.where((m) {
-      if (accountId != null && accountId.isNotEmpty && m.accountId != accountId) {
+      if (accountId != null &&
+          accountId.isNotEmpty &&
+          m.accountId != accountId) {
+        return false;
+      }
+      final roles = m.folderRoles.values.toSet();
+      if (m.inTrash) roles.add('trash');
+      if (roles.isEmpty) {
+        final name = m.folder.toLowerCase();
+        if (name == 'inbox') roles.add('inbox');
+        if (const {'archive', 'archives', '归档', '全部邮件'}.contains(name)) {
+          roles.add('archive');
+        }
+        if (const {'junk', 'spam', '垃圾邮件'}.contains(name)) roles.add('junk');
+        if (m.outgoing) roles.add('sent');
+      }
+      if (folderRole != null &&
+          folderRole != 'anywhere' &&
+          !roles.contains(folderRole)) {
+        return false;
+      }
+      if (!const {'trash', 'junk', 'anywhere'}.contains(folderRole) &&
+          (roles.contains('trash') || roles.contains('junk'))) {
+        return false;
+      }
+      if (toTerm != null &&
+          ![
+            ...m.to,
+            ...m.cc,
+          ].any((a) => '${a.name} ${a.email}'.toLowerCase().contains(toTerm!))) {
         return false;
       }
       if (reqUnread && !m.unread) return false;
@@ -1983,7 +2099,8 @@ class AppState extends ChangeNotifier {
           !'${m.from.name} ${m.from.email}'.toLowerCase().contains(fromTerm)) {
         return false;
       }
-      if (subjectTerm != null && !m.subject.toLowerCase().contains(subjectTerm)) {
+      if (subjectTerm != null &&
+          !m.subject.toLowerCase().contains(subjectTerm)) {
         return false;
       }
       return true;
@@ -2001,6 +2118,8 @@ class AppState extends ChangeNotifier {
         m.subject,
         m.from.name,
         m.from.email,
+        for (final address in [...m.to, ...m.cc, ...m.replyTo])
+          '${address.name} ${address.email}',
         m.snippet ?? '',
         m.attachmentNames.join(' '),
         bodyText,
@@ -2049,10 +2168,12 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadLabels() async {
     if (!authenticated) return;
+    final version = _sessionVersion;
     final results = await Future.wait([
       api.request('GET', '/labels'),
       api.request('GET', '/labels/assignments'),
     ]);
+    if (version != _sessionVersion) return;
     labels = (results[0] as List)
         .map((item) => MailLabelView.fromJson(item as Json))
         .toList();
@@ -2150,6 +2271,10 @@ class AppState extends ChangeNotifier {
   Future<RuleRunResult> runRulesNow() async {
     final data = await api.request('POST', '/rules/run');
     final result = RuleRunResult.fromJson(data as Json);
+    if (result.applied > 0 || result.errors.isNotEmpty) {
+      unawaited(loadInbox().catchError((_) {}));
+      unawaited(loadConversations().catchError((_) {}));
+    }
     unawaited(loadLabels().catchError((_) {}));
     return result;
   }
@@ -2233,6 +2358,9 @@ class AppState extends ChangeNotifier {
     String? folder,
   }) async {
     if (!authenticated) throw const ApiFailure('请先登录');
+    if (action == 'PERMANENT_DELETE' && !targets.every(isTrashMessage)) {
+      throw const ApiFailure('只能永久删除当前垃圾箱的邮件');
+    }
     final ids = targets.map((m) => m.id).toSet().toList();
     if (ids.isEmpty) return const BatchMailResult([], []);
     final key = inboxKey, version = _sessionVersion, currentScope = scope;
@@ -2256,7 +2384,10 @@ class AppState extends ChangeNotifier {
     List<MailSummary> transform(List<MailSummary> items) {
       if (isReadToggle) {
         return items
-            .map((item) => ok.contains(item.id) ? item.withUnread(nextUnread) : item)
+            .map(
+              (item) =>
+                  ok.contains(item.id) ? item.withUnread(nextUnread) : item,
+            )
             .toList();
       }
       return items.where((item) => !ok.contains(item.id)).toList();
@@ -2266,6 +2397,7 @@ class AppState extends ChangeNotifier {
       for (final m in targets) {
         if (ok.contains(m.id)) {
           _messagePreviews.remove((m.accountId, m.id));
+          _prefetchedPreviews.remove((m.accountId, m.id));
         }
       }
       if (selectedMessageId != null && ok.contains(selectedMessageId)) {
@@ -2298,11 +2430,18 @@ class AppState extends ChangeNotifier {
       refreshing = false;
     }
     notifyListeners();
+    if (action == 'PERMANENT_DELETE') {
+      if (labels.isNotEmpty) unawaited(loadLabels().catchError((_) {}));
+      unawaited(loadMessageTriageState());
+      unawaited(loadConversations().catchError((_) {}));
+    }
     if (!isReadToggle && displayedKey == key) {
       unawaited(loadInbox());
     }
     try {
       await Future.wait([
+        if (action == 'PERMANENT_DELETE')
+          for (final id in ok) storage.cache(currentScope, 'body:$id', null),
         for (final entry in cached.entries)
           storage.cache(
             currentScope,
@@ -2357,28 +2496,28 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> trashMessage(MailSummary summary) => _mutateMessageRemoval(
+  Future<String?> trashMessage(MailSummary summary) => _mutateMessageRemoval(
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/trash',
     unconfirmedMessage: '移入垃圾箱的结果待确认，请刷新并检查原邮箱',
   );
 
-  Future<void> archiveMessage(MailSummary summary) => _mutateMessageRemoval(
+  Future<String?> archiveMessage(MailSummary summary) => _mutateMessageRemoval(
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/archive',
     unconfirmedMessage: '归档结果待确认，请刷新并检查原邮箱',
   );
 
-  Future<void> spamMessage(MailSummary summary) => _mutateMessageRemoval(
+  Future<String?> spamMessage(MailSummary summary) => _mutateMessageRemoval(
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/spam',
     unconfirmedMessage: '标记垃圾邮件的结果待确认，请刷新并检查原邮箱',
   );
 
-  Future<void> moveMessage(MailSummary summary, String targetFolder) =>
+  Future<String?> moveMessage(MailSummary summary, String targetFolder) =>
       _mutateMessageRemoval(
         summary,
         method: 'POST',
@@ -2386,6 +2525,76 @@ class AppState extends ChangeNotifier {
         body: {'folder': targetFolder},
         unconfirmedMessage: '移动邮件的结果待确认，请刷新并检查原邮箱',
       );
+
+  Future<Json> cacheUsage() async =>
+      await api.request('GET', '/storage/cache') as Json;
+  Future<Json> saveCachePolicy(int days, int mib) async => await api.request(
+    'PUT',
+    '/storage/cache',
+    body: {'retentionDays': days, 'maxMiB': mib},
+  ) as Json;
+  Future<Json> clearServerBodies() async => await api.request(
+    'POST',
+    '/storage/cache/clear',
+    body: {'confirm': true},
+    timeout: const Duration(minutes: 2),
+  ) as Json;
+
+  Future<Json> trashPreview(String id) async {
+    if (!authenticated || !inTrashFolder || id != selectedAccountId) {
+      throw const ApiFailure('请打开原邮箱垃圾箱');
+    }
+    return await api.request(
+      'GET',
+      '/accounts/${Uri.encodeComponent(id)}/trash/preview',
+      timeout: const Duration(minutes: 2),
+    ) as Json;
+  }
+
+  Future<Json> emptyTrash(String id, String confirmation) async {
+    if (!authenticated ||
+        !inTrashFolder ||
+        id != selectedAccountId ||
+        confirmation.isEmpty) {
+      throw const ApiFailure('请重新确认垃圾箱');
+    }
+    final version = sessionVersion, key = inboxKey, currentScope = scope;
+    final trashIds = messages.where(isTrashMessage).map((m) => m.id).toSet();
+    try {
+      return await api.request(
+        'POST',
+        '/accounts/${Uri.encodeComponent(id)}/trash/empty',
+        body: {'confirmation': confirmation},
+        timeout: const Duration(minutes: 3),
+      ) as Json;
+    } finally {
+      if (version == sessionVersion && authenticated) {
+        _recentInboxes.remove(key);
+        _messagePreviews.clear();
+        _prefetchedPreviews.clear();
+        if (key == inboxKey) {
+          cancelMessageLoad();
+          selectedMessageId = null;
+          messages = const [];
+        }
+        syncRevision++;
+        notifyListeners();
+        try {
+          await Future.wait([
+            storage.cache(currentScope, key, null),
+            for (final messageId in trashIds)
+              storage.cache(currentScope, 'body:$messageId', null),
+          ]);
+        } catch (_) {}
+        if (version == sessionVersion) {
+          unawaited(loadInbox().catchError((_) {}));
+          unawaited(loadConversations().catchError((_) {}));
+          if (labels.isNotEmpty) unawaited(loadLabels().catchError((_) {}));
+          unawaited(loadMessageTriageState());
+        }
+      }
+    }
+  }
 
   Future<void> permanentlyDelete(MailSummary summary) async {
     if (!authenticated || !isTrashMessage(summary)) {
@@ -2399,7 +2608,7 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  Future<void> _mutateMessageRemoval(
+  Future<String?> _mutateMessageRemoval(
     MailSummary summary, {
     required String method,
     required String path,
@@ -2410,12 +2619,17 @@ class AppState extends ChangeNotifier {
       throw const ApiFailure('请先登录');
     }
     final key = inboxKey, version = _sessionVersion, currentScope = scope;
-    final result = await api.request(method, path, body: body);
-    if (result != true) {
+    final result = await api.request(
+      method,
+      path,
+      body: body,
+      query: method == 'POST' ? const {'receipt': 'true'} : null,
+    );
+    if (result != true && !(result is Json && result['ok'] == true)) {
       throw ApiFailure(unconfirmedMessage);
     }
     if (version != _sessionVersion || account(summary.accountId) == null) {
-      return;
+      return null;
     }
 
     List<MailSummary> withoutMessage(List<MailSummary> items) => items
@@ -2426,6 +2640,13 @@ class AppState extends ChangeNotifier {
         .toList();
 
     _messagePreviews.remove((summary.accountId, summary.id));
+    _prefetchedPreviews.remove((summary.accountId, summary.id));
+    if (labelAssignments.containsKey(summary.id)) {
+      unawaited(loadLabels().catchError((_) {}));
+    }
+    if (pinnedMessageIds.contains(summary.id) || snoozedMessages.containsKey(summary.id)) {
+      unawaited(loadMessageTriageState());
+    }
     if (selectedMessageId == summary.id) {
       cancelMessageLoad();
       selectedMessageId = null;
@@ -2458,6 +2679,7 @@ class AppState extends ChangeNotifier {
       discardValidator(displayedKey, next);
     }
     final writes = [
+      storage.cache(currentScope, 'body:${summary.id}', null),
       for (final entry in cached.entries)
         storage.cache(
           currentScope,
@@ -2473,6 +2695,37 @@ class AppState extends ChangeNotifier {
       await Future.wait(writes);
     } catch (_) {
       // The provider confirmed the action even if writing the local preview fails.
+    }
+    return result is Json ? result['undoToken'] as String? : null;
+  }
+
+  Future<void> undoMove(String token) async {
+    final version = _sessionVersion;
+    final BatchMailResult result;
+    try {
+      final data = await api.request(
+        'POST',
+        '/messages/undo/${Uri.encodeComponent(token)}',
+        timeout: const Duration(seconds: 60),
+      );
+      result = BatchMailResult.fromJson(data as Json);
+    } finally {
+      // A timeout can happen after the server accepted the one-use token.
+      if (version == _sessionVersion && authenticated) {
+        _messagePreviews.clear();
+        _prefetchedPreviews.clear();
+        _recentInboxes.clear();
+        syncRevision++;
+        notifyListeners();
+        unawaited(loadInbox().catchError((_) {}));
+        unawaited(loadConversations().catchError((_) {}));
+        if (labels.isNotEmpty) unawaited(loadLabels().catchError((_) {}));
+        unawaited(loadMessageTriageState());
+      }
+    }
+    if (version != _sessionVersion) return;
+    if (result.failed.isNotEmpty) {
+      throw ApiFailure('已撤销 ${result.succeeded.length} 封，${result.failed.length} 封未恢复，请刷新核对');
     }
   }
 
@@ -2876,6 +3129,9 @@ class AppState extends ChangeNotifier {
         rows: () => rows,
         etag: etag,
       );
+    }
+    if (request == _conversationListRequest && !obsolete.isCompleted) {
+      _confirmedConversations = request;
     }
     if (afterSync) syncRevision++;
     final published = next ?? (validatorChanged ? conversations : null);

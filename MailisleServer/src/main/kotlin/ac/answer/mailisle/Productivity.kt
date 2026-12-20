@@ -53,6 +53,7 @@ data class UnsubscribeResult(
 )
 
 data class SnoozeInput(val until: Long? = null)
+data class ArchiveConversationInput(val archived: Boolean)
 data class MuteInput(val muted: Boolean)
 data class FolderCreateInput(@field:NotBlank @field:Size(max = 128) val name: String)
 
@@ -77,7 +78,7 @@ data class ScheduledSendView(
     val attachmentCount: Int = 0,
 )
 
-data class ConversationPreference(val snoozedUntil: Long?, val muted: Boolean)
+data class ConversationPreference(val snoozedUntil: Long?, val muted: Boolean, val archived: Boolean = false)
 
 object MailMetadataParser {
     private val angleToken = Regex("<([^>]+)>")
@@ -188,13 +189,14 @@ class ConversationPreferenceRepository(private val jdbc: JdbcTemplate, private v
         val now = System.currentTimeMillis()
         val result = HashMap<String, ConversationPreference>()
         jdbc.query(
-            "SELECT conversation_id, snoozed_until, muted FROM conversation_preference WHERE owner_id=?",
+            "SELECT conversation_id, snoozed_until, muted, archived_at FROM conversation_preference WHERE owner_id=?",
             { rs, _ ->
                 val rawSnooze = rs.getObject(2) as? Number
                 val snooze = rawSnooze?.toLong()?.takeIf { it > now }
                 val muted = rs.getBoolean(3)
-                if (snooze != null || muted) {
-                    result[rs.getString(1)] = ConversationPreference(snooze, muted)
+                val archived = rs.getObject(4) != null
+                if (snooze != null || muted || archived) {
+                    result[rs.getString(1)] = ConversationPreference(snooze, muted, archived)
                 }
             },
             ownerId,
@@ -225,7 +227,19 @@ class ConversationPreferenceRepository(private val jdbc: JdbcTemplate, private v
                 until, now, ownerId, conversationId,
             )
         }
-        changes?.bump(ownerId)
+        changes?.bump(ownerId,setOf(conversationId))
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    fun setArchived(ownerId: String, conversationId: String, archived: Boolean) {
+        val now = System.currentTimeMillis()
+        val changed = jdbc.update("""UPDATE conversation_preference SET archived_at=?,updated_at=?
+            WHERE owner_id=? AND conversation_id=?""",if (archived) now else null,now,ownerId,conversationId)
+        if (changed == 0 && archived) {
+            jdbc.update("""INSERT INTO conversation_preference(owner_id,conversation_id,archived_at,updated_at)
+                VALUES(?,?,?,?)""",ownerId,conversationId,now,now)
+        }
+        changes?.bump(ownerId,setOf(conversationId))
     }
 
     fun setMuted(ownerId: String, conversationId: String, muted: Boolean) {
@@ -241,7 +255,7 @@ class ConversationPreferenceRepository(private val jdbc: JdbcTemplate, private v
                 ownerId, conversationId, muted, now,
             )
         }
-        changes?.bump(ownerId)
+        changes?.bump(ownerId,setOf(conversationId))
     }
 }
 

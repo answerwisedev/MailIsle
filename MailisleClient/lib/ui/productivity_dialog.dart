@@ -42,6 +42,10 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
   final _ruleFrom = TextEditingController();
   final _ruleSubject = TextEditingController();
   final _ruleBody = TextEditingController();
+  final _moveFolder = TextEditingController();
+  bool _hasAttachment = false;
+  bool _alsoRead = false;
+  bool _alsoLabel = false;
   String _ruleAction = 'ADD_LABEL';
   String _ruleActionValue = '';
 
@@ -66,6 +70,7 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
     _ruleFrom.dispose();
     _ruleSubject.dispose();
     _ruleBody.dispose();
+    _moveFolder.dispose();
     _tplName.dispose();
     _tplSubject.dispose();
     _tplBody.dispose();
@@ -91,13 +96,26 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
     if (name.isEmpty || _busy) return;
     if (_ruleFrom.text.trim().isEmpty &&
         _ruleSubject.text.trim().isEmpty &&
+        !_hasAttachment &&
         _ruleBody.text.trim().isEmpty) {
       showError(context, '请至少填写一个匹配条件');
       return;
     }
     setState(() => _busy = true);
     try {
-      await context.read<AppState>().createRule({
+      final state = context.read<AppState>();
+      final label = state.labels.any((l) => l.id == _ruleActionValue)
+          ? _ruleActionValue
+          : state.labels.firstOrNull?.id;
+      if (_ruleAction == 'MOVE' && _moveFolder.text.trim().isEmpty) {
+        showError(context, '请输入目标文件夹');
+        return;
+      }
+      if ((_ruleAction == 'ADD_LABEL' || _alsoLabel) && label == null) {
+        showError(context, '请先创建标签');
+        return;
+      }
+      await state.createRule({
         'name': name,
         'enabled': true,
         if (_ruleFrom.text.trim().isNotEmpty)
@@ -106,14 +124,22 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
           'matchSubject': _ruleSubject.text.trim(),
         if (_ruleBody.text.trim().isNotEmpty)
           'matchBody': _ruleBody.text.trim(),
-        'actionType': _ruleAction,
-        if (_ruleActionValue.trim().isNotEmpty)
-          'actionValue': _ruleActionValue.trim(),
+        'matchHasAttachment': _hasAttachment,
+        if (_ruleAction == 'ADD_LABEL' || _alsoLabel) 'actionLabelId': label,
+        if (_ruleAction == 'MOVE') 'actionMoveFolder': _moveFolder.text.trim(),
+        if (_ruleAction == 'MARK_READ' || _alsoRead) 'actionMarkRead': true,
+        if (_ruleAction == 'ARCHIVE') 'actionArchive': true,
+        if (_ruleAction == 'TRASH') 'actionTrash': true,
+        if (_ruleAction == 'SPAM') 'actionSpam': true,
       });
       _ruleName.clear();
       _ruleFrom.clear();
       _ruleSubject.clear();
       _ruleBody.clear();
+      _hasAttachment = false;
+      _alsoRead = false;
+      _alsoLabel = false;
+      _moveFolder.clear();
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -130,7 +156,7 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '规则执行完成：检查 ${res.evaluated} 封，命中 ${res.matched} 封，执行 ${res.applied} 项动作',
+              '规则执行完成：检查 ${res.evaluated} 封，命中 ${res.matched} 封，执行 ${res.applied} 条规则${res.errors.isEmpty ? '' : '\n${res.errors.first}'}',
             ),
           ),
         );
@@ -348,6 +374,19 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
   ) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+      Text(
+        trCode(
+          locale,
+          '新来信在通知前自动处理。正文条件会下载邮件。手动执行检查最近 200 封收件箱邮件。',
+          'New mail is filtered before alerts. Body filters download content. Manual runs check the latest 200 inbox messages.',
+        ),
+      ),
+      CheckboxListTile(
+        contentPadding: EdgeInsets.zero,
+        value: _hasAttachment,
+        title: Text(trCode(locale, '含附件', 'Has attachments')),
+        onChanged: (v) => setState(() => _hasAttachment = v == true),
+      ),
       TextField(
         controller: _ruleName,
         decoration: InputDecoration(
@@ -409,6 +448,14 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
                 child: Text(trCode(locale, '自动归档', 'Archive')),
               ),
               DropdownMenuItem(
+                value: 'MOVE',
+                child: Text(trCode(locale, '移动到文件夹', 'Move to folder')),
+              ),
+              DropdownMenuItem(
+                value: 'SPAM',
+                child: Text(trCode(locale, '标记垃圾邮件', 'Mark spam')),
+              ),
+              DropdownMenuItem(
                 value: 'TRASH',
                 child: Text(trCode(locale, '移入垃圾箱', 'Trash')),
               ),
@@ -425,7 +472,29 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
               });
             },
           ),
-          if (_ruleAction == 'ADD_LABEL' && labels.isNotEmpty)
+          if (_ruleAction == 'MOVE')
+            SizedBox(
+              width: 200,
+              child: TextField(
+                controller: _moveFolder,
+                decoration: InputDecoration(
+                  hintText: trCode(locale, '目标文件夹路径', 'Folder path'),
+                ),
+              ),
+            ),
+          if (_ruleAction != 'MARK_READ')
+            FilterChip(
+              label: Text(trCode(locale, '同时标为已读', 'Also mark read')),
+              selected: _alsoRead,
+              onSelected: (v) => setState(() => _alsoRead = v),
+            ),
+          if (_ruleAction != 'ADD_LABEL' && labels.isNotEmpty)
+            FilterChip(
+              label: Text(trCode(locale, '同时打标签', 'Also label')),
+              selected: _alsoLabel,
+              onSelected: (v) => setState(() => _alsoLabel = v),
+            ),
+          if ((_ruleAction == 'ADD_LABEL' || _alsoLabel) && labels.isNotEmpty)
             DropdownButton<String>(
               value: labels.any((l) => l.id == _ruleActionValue)
                   ? _ruleActionValue
@@ -459,7 +528,7 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
             contentPadding: EdgeInsets.zero,
             title: Text(rule.name),
             subtitle: Text(
-              '${[if (rule.matchFrom != null) 'From:${rule.matchFrom}', if (rule.matchSubject != null) 'Subject:${rule.matchSubject}', if (rule.matchBody != null) 'Body:${rule.matchBody}'].join(' · ')} → ${rule.actionType}',
+              '${[if (rule.options['matchHasAttachment'] == true) trCode(locale, '含附件', 'Attachments'), if (rule.matchFrom?.isNotEmpty == true) 'From:${rule.matchFrom}', if (rule.matchSubject?.isNotEmpty == true) 'Subject:${rule.matchSubject}', if (rule.matchBody?.isNotEmpty == true) 'Body:${rule.matchBody}'].join(' · ')} → ${rule.actionType}',
               style: const TextStyle(fontSize: 12, color: muted),
             ),
             trailing: Row(
@@ -467,16 +536,18 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
               children: [
                 Switch(
                   value: rule.enabled,
-                  onChanged: (_) => state.toggleRule(rule).catchError((Object e) {
-                    if (context.mounted) showError(context, e);
-                    return rule;
-                  }),
+                  onChanged: (_) =>
+                      state.toggleRule(rule).catchError((Object e) {
+                        if (context.mounted) showError(context, e);
+                        return rule;
+                      }),
                 ),
                 IconButton(
                   icon: const Icon(Icons.delete_outline, size: 19),
-                  onPressed: () => state.deleteRule(rule.id).catchError((Object e) {
-                    if (context.mounted) showError(context, e);
-                  }),
+                  onPressed: () =>
+                      state.deleteRule(rule.id).catchError((Object e) {
+                        if (context.mounted) showError(context, e);
+                      }),
                 ),
               ],
             ),

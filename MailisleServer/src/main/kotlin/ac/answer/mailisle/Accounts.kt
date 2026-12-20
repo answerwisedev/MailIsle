@@ -45,6 +45,8 @@ class AccountRepository(private val jdbc: JdbcTemplate, private val mapper: Obje
     private fun identities(rs: ResultSet): List<Identity> =
         mapper.readValue(rs.getString("identities_json"), object : TypeReference<List<Identity>>() {})
 
+    fun owners(): List<String> = jdbc.query("SELECT DISTINCT owner_id FROM mail_account",{ rs,_ -> rs.getString(1) })
+
     fun list(ownerId: String): List<AccountView> = jdbc.query(
         "SELECT $viewColumns FROM mail_account WHERE owner_id=? ORDER BY created_at,id", { rs,_ -> view(rs) },ownerId)
     fun addresses(ownerId: String): List<String> =
@@ -77,9 +79,16 @@ class AccountRepository(private val jdbc: JdbcTemplate, private val mapper: Obje
                 mapper.writeValueAsString(v.identities),v.saveSentCopy,v.updatedAt,v.updatedAt,v.jmapUrl)
         } catch (_: org.springframework.dao.DuplicateKeyException) { throw ApiException(409, "该邮箱已经添加") }
     }
+    @org.springframework.transaction.annotation.Transactional
     fun delete(ownerId: String, id: String) {
         if (jdbc.update("DELETE FROM mail_account WHERE owner_id=? AND id=?", ownerId, id) == 0) throw ApiException(404, "邮箱账户不存在")
         jdbc.update("DELETE FROM oauth_grant WHERE owner_id=? AND account_id=?",ownerId,id)
+        for (table in listOf("mail_message_label","mail_message_triage")) {
+            jdbc.update("""DELETE FROM $table WHERE owner_id=? AND (
+                message_key IN (SELECT id FROM mail_cache WHERE owner_id=? AND account_id=?) OR
+                message_key IN (SELECT locator_id FROM mail_membership WHERE owner_id=? AND account_id=?))""",
+                ownerId,ownerId,id,ownerId,id)
+        }
         jdbc.update("DELETE FROM mail_cache WHERE owner_id=? AND account_id=?",ownerId,id)
     }
     fun clearGrant(ownerId: String, id: String) { jdbc.update("DELETE FROM oauth_grant WHERE owner_id=? AND account_id=?",ownerId,id) }

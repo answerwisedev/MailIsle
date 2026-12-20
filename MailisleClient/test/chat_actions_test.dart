@@ -58,6 +58,78 @@ void main() {
     },
   );
 
+  testWidgets('archive and restore a conversation without moving its mail', (
+    tester,
+  ) async {
+    var archived = false;
+    final changes = <bool>[];
+    final state = testState(
+      withAccount: true,
+      onConversationList: () async => jsonResponse([
+        {...conversationJson, 'archived': archived},
+      ]),
+      onMailAction: (request) async {
+        if (request.url.path.endsWith('/archive')) {
+          expect(request.url.path, endsWith('/conversations/chat/archive'));
+          expect(request.method, 'PATCH');
+          archived = jsonDecode(request.body)['archived'] as bool;
+          changes.add(archived);
+        }
+        return jsonResponse(true);
+      },
+    );
+    await show(tester, state);
+    await tester.tap(find.byTooltip('对话管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('归档会话（保留原邮件）'));
+    await tester.pumpAndSettle();
+    expect(changes, [true]);
+    expect(state.conversations.single.archived, isTrue);
+    expect(
+      ChatConversation.fromJson(state.conversations.single.toJson()).archived,
+      isTrue,
+    );
+    final chip = find.widgetWithText(ChoiceChip, '已归档');
+    await tester.ensureVisible(chip);
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(find.text('跨平台邮件测试'), findsWidgets);
+    await tester.tap(find.byTooltip('对话管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复会话'));
+    await tester.pumpAndSettle();
+    expect(changes, [true, false]);
+    expect(state.conversations.single.archived, isFalse);
+  });
+
+  testWidgets('archive keeps a chat message and updates its folder role', (
+    tester,
+  ) async {
+    final entry = Map<String, dynamic>.from(incomingEntryJson);
+    final state = testState(
+      withAccount: true,
+      entryFixtures: [entry],
+      onMailAction: (request) async {
+        if (!request.url.path.endsWith('/archive')) return jsonResponse(true);
+        expect(request.url.queryParameters['includeSummary'], 'true');
+        entry['summary'] = {
+          ...messageJson,
+          'id': 'new-location',
+          'folder': 'Archive',
+          'folderRoles': {'Archive': 'archive'},
+        };
+        return jsonResponse(entry['summary']);
+      },
+    );
+    await show(tester, state);
+    await menu(tester);
+    await tester.tap(find.text('归档邮件'));
+    await tester.pumpAndSettle();
+    await menu(tester);
+    expect(find.text('已归档'), findsWidgets);
+    expect(find.text('归档邮件'), findsNothing);
+  });
+
   test('star and trash metadata survive JSON and read status changes', () {
     final summary = MailSummary.fromJson({
       ...messageJson,
