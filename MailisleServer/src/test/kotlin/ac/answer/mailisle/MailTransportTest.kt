@@ -1456,4 +1456,98 @@ class MailTransportTest {
         }
     }
 
+    @Test fun `search index isolates owners, migrates legacy grams, handles overflow, and skips flag-only reindex`() {
+        val mapper = jacksonObjectMapper()
+        val cache = MailCache(fixtureJdbc,mapper)
+        val repo = AccountRepository(fixtureJdbc,mapper)
+        repo.save(account,updating=false)
+        val secondView = account.view.copy(id="account-b",email="other@example.test")
+        val secondAccount = StoredAccount("owner-b",secondView,account.encryptedSecret)
+        repo.save(secondAccount,updating=false)
+
+        // Owner isolation: identical query text hashes into distinct owner-scoped 32-bit buckets outside legacy 0..2047.
+        val gramsA = cache.searchIndex.grams(account.ownerId,"报销发票")
+        val gramsB = cache.searchIndex.grams(secondAccount.ownerId,"报销发票")
+        assertThat(gramsA).isNotEmpty()
+        assertThat(gramsA).doesNotContainAnyElementsOf(gramsB)
+        assertThat(gramsA).allMatch { it !in -2048..2047 }
+
+        // Flag-only update should keep search_ready=TRUE; subject change should invalidate it.
+        val summary = MessageSummary(
+            ids.encode(MessageLocator(account.view.id,"INBOX",1,10)),
+            account.view.id,account.view.name,account.view.email,"INBOX",
+            "季度报销审批",MailAddress("Alice","alice@example.test"),1_000_000L,true,
+            listOf(MailAddress("Bob","bob@example.test")),emptyList(),"<m-idx-1@example.test>",null,
+        )
+        val row = cache.upsert(account,summary)
+        assertThat(cache.searchIndex.rebuildBatch()).isEqualTo(1)
+        assertThat(fixtureJdbc.queryForObject("SELECT search_ready FROM mail_cache WHERE id=?",Boolean::class.java,row.id)).isTrue()
+
+        cache.upsertSummaries(account,listOf(summary.copy(unread=false,starred=true)))
+        assertThat(fixtureJdbc.queryForObject("SELECT search_ready FROM mail_cache WHERE id=?",Boolean::class.java,row.id)).isTrue()
+
+        cache.upsertSummaries(account,listOf(summary.copy(unread=false,starred=true,subject="季度报销审批-补充")))
+        assertThat(fixtureJdbc.queryForObject("SELECT search_ready FROM mail_cache WHERE id=?",Boolean::class.java,row.id)).isFalse()
+        assertThat(cache.searchIndex.rebuildBatch()).isEqualTo(1)
+
+        // Legacy 11-bit grams (0..2047) trigger automatic index rebuild on migrate().
+        val docId = fixtureJdbc.queryForObject("SELECT doc_id FROM mail_search_document WHERE cache_id=?",Long::class.java,row.id)!!
+        fixtureJdbc.update("DELETE FROM mail_search_gram WHERE doc_id=?",docId)
+        fixtureJdbc.update("INSERT INTO mail_search_gram(gram,doc_id) VALUES(42,?)",docId)
+        cache.searchIndex.migrate()
+        assertThat(fixtureJdbc.queryForObject("SELECT search_ready FROM mail_cache WHERE id=?",Boolean::class.java,row.id)).isFalse()
+        assertThat(cache.searchIndex.rebuildBatch()).isEqualTo(1)
+        assertThat(fixtureJdbc.queryForObject("SELECT COUNT(*) FROM mail_search_gram WHERE gram BETWEEN 0 AND 2047",Int::class.java)).isZero()
+        assertThat(cache.search(account.ownerId,"补充")).hasSize(1)
+
+        // Overflow document (>4096 distinct bigrams) stores 1 sentinel row and still matches a tail term.
+        val hugeBody = buildString {
+            for (c in 0x4e00 until 0x4e00 + 4200) {
+                append(c.toChar())
+                append((c + 1).toChar())
+                append(' ')
+            }
+            append("tailneedle")
+        }
+        val hugeSummary = summary.copy(
+            id=ids.encode(MessageLocator(account.view.id,"INBOX",1,11)),
+            subject="超长正文",
+            messageId="<m-idx-2@example.test>",
+            receivedAt=2_000_000L,
+        )
+        val hugeRow = cache.upsert(account,hugeSummary,MessageDetail(hugeSummary,hugeSummary.to,emptyList(),hugeBody,null,emptyList(),hugeSummary.messageId,MAIL_CONTENT_VERSION))
+        assertThat(cache.searchIndex.rebuildBatch()).isEqualTo(1)
+        val hugeDocId = fixtureJdbc.queryForObject("SELECT doc_id FROM mail_search_document WHERE cache_id=?",Long::class.java,hugeRow.id)!!
+        assertThat(fixtureJdbc.queryForObject("SELECT COUNT(*) FROM mail_search_gram WHERE doc_id=?",Int::class.java,hugeDocId)).isEqualTo(1)
+        assertThat(cache.search(account.ownerId,"tailneedle").map { it.id }).containsExactly(hugeSummary.id)
+        assertThat(cache.search(secondAccount.ownerId,"tailneedle")).isEmpty()
+    }
+
+    @Test fun `rule-driven archive moves do not leave orphaned undo receipts`() {
+        val mapper = jacksonObjectMapper()
+        val cache = MailCache(fixtureJdbc,mapper)
+        val repo = AccountRepository(fixtureJdbc,mapper)
+        repo.save(account,updating=false)
+        connectedStore().use { store ->
+            val inbox = store.getFolder("INBOX")
+            inbox.open(Folder.READ_WRITE)
+            val msg = MimeMessage(Session.getInstance(Properties())).apply {
+                setFrom("billing@example.test"); setSubject("每月账单通知"); setText("invoice"); saveChanges()
+            }
+            inbox.appendMessages(arrayOf(msg))
+            inbox.close(false)
+        }
+        val header = gateway.messages(account,"INBOX",10).single { it.subject == "每月账单通知" }
+        cache.upsert(account,header)
+        val mail = MailService(repo,GatewayRegistry(listOf(gateway)),ids,cache)
+        val labels = LabelService(fixtureJdbc,mapper)
+        val rules = MailRuleService(fixtureJdbc,mapper,mail,labels,cache,repo,MailboxLocks())
+        rules.create(account.ownerId,MailRuleInput(name="自动归档账单",matchSubject="账单",actionArchive=true))
+
+        val result = rules.runAgainstRecent(account.ownerId)
+        assertThat(result.applied).isEqualTo(1)
+        assertThat(gateway.messages(account,"Archive",10).map { it.subject }).contains("每月账单通知")
+        assertThat(fixtureJdbc.queryForObject("SELECT COUNT(*) FROM mail_move_undo",Int::class.java)).isZero()
+    }
+
 }

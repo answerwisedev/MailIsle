@@ -780,10 +780,13 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         val conversation = ConversationKeys.conversation(account.view.id,people,blind)
         val row = CachedMail(id,conversation,summary,summary.outgoing,people,blind,detail)
         if (existing == null || existing.detached || existing.row != row || existing.receivedAt != summary.receivedAt) {
+            val reindex = existing == null || existing.detached || detail != null ||
+                searchableChanged(existing.row.summary,summary)
             val args = arrayOf<Any?>(conversation,summary.receivedAt,mapper.writeValueAsString(summary),detail?.let(mapper::writeValueAsString),
                 summary.outgoing,mapper.writeValueAsString(people),blind)
             val bodyStamp = if (detail == null) "" else "body_cached_at=" + System.currentTimeMillis() + ","
-            fun update() = jdbc.update("UPDATE mail_cache SET detached=FALSE,search_ready=FALSE," + bodyStamp + "conversation_id=?,received_at=?,summary_json=?,detail_json=COALESCE(?,detail_json),outgoing=?,participants_json=?,blind_copy=? WHERE owner_id=? AND id=?",
+            val indexReset = if (reindex) "search_ready=FALSE," else ""
+            fun update() = jdbc.update("UPDATE mail_cache SET detached=FALSE," + indexReset + bodyStamp + "conversation_id=?,received_at=?,summary_json=?,detail_json=COALESCE(?,detail_json),outgoing=?,participants_json=?,blind_copy=? WHERE owner_id=? AND id=?",
                 *args,account.ownerId,id)
             fun insert() = jdbc.update("INSERT INTO mail_cache(conversation_id,received_at,summary_json,detail_json,outgoing,participants_json,blind_copy,owner_id,id,account_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 *args,account.ownerId,id,account.view.id)
@@ -828,6 +831,15 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
         return row
     }
+    private fun searchableChanged(previous: MessageSummary, current: MessageSummary): Boolean =
+        previous.subject != current.subject ||
+            previous.from != current.from ||
+            previous.to != current.to ||
+            previous.cc != current.cc ||
+            previous.bcc != current.bcc ||
+            previous.replyTo != current.replyTo ||
+            previous.attachmentNames != current.attachmentNames ||
+            previous.snippet != current.snippet
     @org.springframework.transaction.annotation.Transactional
     fun outgoing(account: StoredAccount, input: SendInput, result: TransportSendResult, attachments: List<OutboundAttachment>) {
         val summary = MessageSummary("local:${input.requestId}",account.view.id,account.view.name,account.view.email,"Sent",
@@ -939,7 +951,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
     }
 
-    /** Fast PostgreSQL/MySQL/H2 cache read for INBOX listings without blocking on remote IMAP. */
+    /** Fast MySQL/H2 cache read for INBOX listings without blocking on remote IMAP. */
     fun cachedInbox(
         ownerId: String,
         activeAccountIds: Set<String>,
@@ -1073,7 +1085,8 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                 else -> terms += lower
             }
         }
-        val grams = (terms + listOfNotNull(fromFilter,toFilter,subjectFilter)).flatMap(searchIndex::grams).distinct().take(12)
+        val grams = (terms + listOfNotNull(fromFilter,toFilter,subjectFilter))
+            .flatMap { searchIndex.grams(ownerId,it,cap=0) }.distinct().take(12)
         // A small folder can narrow a common term even while the search index is rebuilding.
         val scope = folderRole?.takeUnless { it == "anywhere" }
         val folderKeys = scope?.let {

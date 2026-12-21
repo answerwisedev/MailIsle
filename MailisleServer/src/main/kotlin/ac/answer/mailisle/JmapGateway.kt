@@ -112,7 +112,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
                     if (ch == 13) continue
                     if (line.length + data.length > 128 * 1024) throw ApiException(502,"推送事件过大")
                     if (ch != 10) { line.append(ch.toChar()); continue }
-                    if (line.isEmpty()) heartbeat()
+                    if (line.isEmpty() || line.startsWith(":")) heartbeat()
                     if (line.isEmpty() && data.isNotEmpty()) {
                         val state = runCatching { mapper.readTree(data.toString()) }.getOrNull()
                         if (state?.path("changed")?.path(accountId)?.has("Email") == true) changed()

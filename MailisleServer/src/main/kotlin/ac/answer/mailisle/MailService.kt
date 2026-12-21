@@ -110,18 +110,18 @@ class MailService(private val accounts: AccountRepository, private val gateways:
             cache.updateFlagsBySummaryId(ownerId,locator.accountId,id,starred=value)
         }
     }
-    fun trash(ownerId: String, id: String) = relocate(ownerId,id,BatchMailAction.TRASH)
-    fun archive(ownerId: String, id: String) = relocate(ownerId,id,BatchMailAction.ARCHIVE)
-    fun markSpam(ownerId: String, id: String) = relocate(ownerId,id,BatchMailAction.SPAM)
-    fun move(ownerId: String, id: String, targetFolder: String) = relocate(ownerId,id,BatchMailAction.MOVE,targetFolder)
+    fun trash(ownerId: String, id: String, recordUndo: Boolean = true) = relocate(ownerId,id,BatchMailAction.TRASH,recordUndo=recordUndo)
+    fun archive(ownerId: String, id: String, recordUndo: Boolean = true) = relocate(ownerId,id,BatchMailAction.ARCHIVE,recordUndo=recordUndo)
+    fun markSpam(ownerId: String, id: String, recordUndo: Boolean = true) = relocate(ownerId,id,BatchMailAction.SPAM,recordUndo=recordUndo)
+    fun move(ownerId: String, id: String, targetFolder: String, recordUndo: Boolean = true) = relocate(ownerId,id,BatchMailAction.MOVE,targetFolder,recordUndo)
 
-    private fun relocate(ownerId: String, id: String, action: BatchMailAction, target: String? = null): MoveReceipt {
+    private fun relocate(ownerId: String, id: String, action: BatchMailAction, target: String? = null, recordUndo: Boolean = true): MoveReceipt {
         if (id.startsWith("local:")) throw ApiException(409,"正在等待已发送邮件归档，请同步后操作")
         val locator = ids.decode(id)
         return mailboxLocks.withAccount(locator.accountId) {
             val account = accounts.get(ownerId,locator.accountId)
             val moved = gateways.forAccount(account).relocate(account,locator,action,target)
-            cache.relocated(account,id,moved,ids.encode(locator),UUID.randomUUID().toString())
+            cache.relocated(account,id,moved,ids.encode(locator),if (recordUndo) UUID.randomUUID().toString() else null)
         }
     }
     fun search(

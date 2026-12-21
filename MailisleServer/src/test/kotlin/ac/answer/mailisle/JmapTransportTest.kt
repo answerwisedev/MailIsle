@@ -42,6 +42,7 @@ class JmapTransportTest {
     private val mail = "urn:ietf:params:jmap:mail"
     private val submission = "urn:ietf:params:jmap:submission"
     private var eventsUrl: String? = null
+    private var eventsPayloadOverride: String? = null
     private var expired = false
     private var createdPages: List<List<String>> = emptyList()
     private var incomplete = false
@@ -125,9 +126,9 @@ class JmapTransportTest {
                     "downloadUrl" to (downloadOverride ?: "$origin/download/{accountId}/{blobId}/{name}?type={type}")))
                 "/events" -> {
                     check(exchange.requestURI.query == "types=Email&closeafter=no&ping=30")
-                    val data = listOf("other","a").joinToString("") {
+                    val data = (eventsPayloadOverride ?: listOf("other","a").joinToString("") {
                         "event: state\ndata: {\"changed\":{\"$it\":{\"Email\":\"new\"}}}\n\n"
-                    }.toByteArray()
+                    }).toByteArray()
                     exchange.responseHeaders.add("Content-Type","text/event-stream")
                     exchange.sendResponseHeaders(200,data.size.toLong())
                     exchange.responseBody.use { it.write(data) }
@@ -720,5 +721,20 @@ class JmapTransportTest {
         val locator = MessageLocator("account","INBOX",3,8)
         val encoded = MessageIds(mapper).encode(locator)
         assertThat(String(Base64.getUrlDecoder().decode(encoded))).isEqualTo("""{"accountId":"account","folder":"INBOX","uidValidity":3,"uid":8}""")
+    }
+    @Test fun `SSE comment keepalive refreshes heartbeat without requiring a blank line`() {
+        eventsUrl = "$origin/events?types={types}&closeafter={closeafter}&ping={ping}"
+        eventsPayloadOverride = ": ping\n"
+        var heartbeats = 0
+        var changed = 0
+        val supported = gateway.listen(account,
+            ready={},
+            changed={ changed++ },
+            active={ true },
+            register={},
+            heartbeat={ heartbeats++ })
+        assertThat(supported).isTrue()
+        assertThat(heartbeats).isEqualTo(1)
+        assertThat(changed).isZero()
     }
 }

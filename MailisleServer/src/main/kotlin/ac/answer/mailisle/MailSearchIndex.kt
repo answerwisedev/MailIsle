@@ -21,6 +21,10 @@ internal class MailSearchIndex(private val jdbc: JdbcTemplate, private val mappe
         // Old bodies have no reliable download time. Give them a full retention period.
         jdbc.update("UPDATE mail_cache SET body_cached_at=? WHERE detail_json IS NOT NULL AND body_cached_at IS NULL",
             System.currentTimeMillis())
+        // Rebuild legacy 11-bit global grams (0..2047) into owner-scoped 32-bit grams.
+        if (jdbc.queryForList("SELECT 1 FROM mail_search_gram WHERE gram BETWEEN 0 AND 2047 LIMIT 1",Int::class.java).isNotEmpty()) {
+            jdbc.update("DELETE FROM mail_search_document")
+        }
         jdbc.update("""UPDATE mail_cache SET search_ready=FALSE WHERE search_ready=TRUE AND NOT EXISTS
             (SELECT 1 FROM mail_search_document d WHERE d.cache_id=mail_cache.id)""")
     }
@@ -42,16 +46,33 @@ internal class MailSearchIndex(private val jdbc: JdbcTemplate, private val mappe
         }
     }.lowercase(Locale.ROOT)
 
-    // Chinese and Latin substring search share the same bigram index. Cap posting count by
-    // hashing into buckets. Collisions only produce extra candidates, never unverified hits.
-    fun grams(text: String): Set<Int> {
+    private fun mix(value: Int): Int {
+        var h = value
+        h = (h xor (h ushr 16)) * -0x7a143595
+        h = (h xor (h ushr 13)) * -0x3d4d51cb
+        return h xor (h ushr 16)
+    }
+
+    // Reserve 0..2047 for legacy v1 detection and -2048..-1 for per-owner overflow sentinels.
+    private fun overflowGram(owner: String): Int = -((mix(owner.hashCode() xor 0x517cc1b7) and 2047) + 1)
+
+    private fun gramHash(ownerSeed: Int, left: Char, right: Char): Int {
+        val pair = ((left.code and 0xFFFF) shl 16) or (right.code and 0xFFFF)
+        val hashed = mix(ownerSeed xor pair)
+        return if (hashed in -2048..2047) hashed xor 0x40000000 else hashed
+    }
+
+    // Owner-scoped 32-bit bigram hashes avoid cross-tenant bucket sharing and 11-bit saturation.
+    // Documents exceeding MAX_DOC_GRAMS emit a single per-owner overflow sentinel so searches never miss them.
+    fun grams(owner: String, text: String, cap: Int = MAX_DOC_GRAMS): Set<Int> {
+        val seed = mix(owner.hashCode())
         val result = linkedSetOf<Int>()
         for (i in 1 until text.length) {
             val left = text[i-1]
             val right = text[i]
             if (left.isWhitespace() || right.isWhitespace()) continue
-            result.add((left.code * 1009 + right.code) and 2047)
-            if (result.size == 2048) break
+            result.add(gramHash(seed,left,right))
+            if (cap > 0 && result.size > cap) return setOf(overflowGram(owner))
         }
         return result
     }
@@ -62,16 +83,19 @@ internal class MailSearchIndex(private val jdbc: JdbcTemplate, private val mappe
         val pending = jdbc.queryForList("""SELECT id FROM mail_cache
             WHERE search_ready=FALSE AND detached=FALSE AND owner_id=? LIMIT 501""",String::class.java,owner)
         if (pending.size > 500) return null
-        // Every real match must contain every query gram. A single selective gram is
-        // sufficient because the caller rechecks the full query and owner. Never materialize
-        // all postings for a common term or repeat an unbounded GROUP BY on each page.
+        val overflow = jdbc.queryForList("SELECT doc_id FROM mail_search_gram WHERE gram=? LIMIT 501",
+            Long::class.java,overflowGram(owner))
+        if (overflow.size + pending.size > 500) return null
+        // Every real match must contain every query gram (or be marked overflow). A single selective
+        // gram is sufficient because the caller rechecks the full query and owner.
         for (gram in grams) {
             val docs = jdbc.queryForList("SELECT doc_id FROM mail_search_gram WHERE gram=? LIMIT 501",
                 Long::class.java,gram)
-            if (docs.isEmpty()) return pending.toSet()
-            if (docs.size + pending.size > 500) continue
+            if (docs.size + overflow.size + pending.size > 500) continue
+            val allDocs = if (overflow.isEmpty()) docs else (docs + overflow).distinct()
+            if (allDocs.isEmpty()) return pending.toSet()
             val hits = jdbc.queryForList("""SELECT cache_id FROM mail_search_document
-                WHERE doc_id IN (${docs.joinToString(",") { "?" }})""",String::class.java,*docs.toTypedArray())
+                WHERE doc_id IN (${allDocs.joinToString(",") { "?" }})""",String::class.java,*allDocs.toTypedArray())
             return (pending + hits).toSet()
         }
         return null
@@ -88,11 +112,11 @@ internal class MailSearchIndex(private val jdbc: JdbcTemplate, private val mappe
         for (group in keys.chunked(16)) tx.executeWithoutResult {
             val postings = mutableMapOf<String,Set<Int>>()
             for (key in group) {
-                val row = jdbc.query("""SELECT summary_json,detail_json FROM mail_cache
+                val row = jdbc.query("""SELECT owner_id,summary_json,detail_json FROM mail_cache
                     WHERE id=? AND search_ready=FALSE AND detached=FALSE FOR UPDATE""",
-                    { rs,_ -> rs.getString(1) to rs.getString(2) },key).firstOrNull() ?: continue
+                    { rs,_ -> Triple(rs.getString(1),rs.getString(2),rs.getString(3)) },key).firstOrNull() ?: continue
                 postings[key] = runCatching {
-                    grams(content(mapper.readValue(row.first,MessageSummary::class.java),row.second))
+                    grams(row.first,content(mapper.readValue(row.second,MessageSummary::class.java),row.third))
                 }.getOrNull() ?: continue
             }
             if (postings.isEmpty()) return@executeWithoutResult
@@ -111,5 +135,9 @@ internal class MailSearchIndex(private val jdbc: JdbcTemplate, private val mappe
             jdbc.update("UPDATE mail_cache SET search_ready=TRUE WHERE id IN ($placeholders)",*params)
         }
         return keys.size
+    }
+
+    companion object {
+        private const val MAX_DOC_GRAMS = 4096
     }
 }

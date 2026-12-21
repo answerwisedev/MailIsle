@@ -456,10 +456,10 @@ class MailRuleService(
                         marked = true
                     }
                     when {
-                        rule.actionSpam -> mailService.markSpam(owner,summary.id)
-                        rule.actionTrash -> mailService.trash(owner,summary.id)
-                        rule.actionArchive -> mailService.archive(owner,summary.id)
-                        !rule.actionMoveFolder.isNullOrBlank() -> mailService.move(owner,summary.id,rule.actionMoveFolder)
+                        rule.actionSpam -> mailService.markSpam(owner,summary.id,recordUndo=false)
+                        rule.actionTrash -> mailService.trash(owner,summary.id,recordUndo=false)
+                        rule.actionArchive -> mailService.archive(owner,summary.id,recordUndo=false)
+                        !rule.actionMoveFolder.isNullOrBlank() -> mailService.move(owner,summary.id,rule.actionMoveFolder,recordUndo=false)
                     }
                     jdbc.update("UPDATE mail_rule_run SET status='DONE' WHERE cache_id=? AND rule_id=?",entry.id,rule.id)
                     applied++
