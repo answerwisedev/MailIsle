@@ -1197,6 +1197,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     accountId?: string | null
     hasAttachment?: boolean
     unreadOnly?: boolean
+    limit?: number
   }): Promise<MessageSummary[]> {
     return await auth.api.searchLocalMessages(params)
   }

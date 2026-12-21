@@ -4,6 +4,7 @@ import { useUiPrefs } from '~/composables/useUiPrefs'
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { CachedMail, DraftSummary, MessageDetail, MessageSummary } from '~/types/mailisle'
+import { conversationUnreadForAccount } from '~/utils/changes'
 import { extractAvatarChar, formatMailTime, isArchivedMail } from '~/utils/format'
 
 definePageMeta({
@@ -63,15 +64,17 @@ const readerContext = ref<{ kind: 'conversation'; conversationId: string; messag
 const triageCounts = computed(() => {
   let peopleUnread = 0
   let notificationsUnread = 0
+  const now = Date.now()
   for (const conv of mail.conversations) {
-    if (conv.archived) continue
+    if (conv.archived || conv.muted || (conv.snoozedUntil && conv.snoozedUntil > now)) continue
     if (accountFilter.value && !(conv.accountIds || [conv.accountId]).includes(accountFilter.value)) {
       continue
     }
+    const count = conversationUnreadForAccount(conv, accountFilter.value || null)
     if ((conv.category || 'PEOPLE') === 'NOTIFICATIONS') {
-      notificationsUnread += conv.unreadCount || 0
+      notificationsUnread += count
     } else {
-      peopleUnread += conv.unreadCount || 0
+      peopleUnread += count
     }
   }
   return { peopleUnread, notificationsUnread }
@@ -100,7 +103,7 @@ const filteredConversations = computed(() => {
         return false
       }
     }
-    if (unreadOnly.value && conv.unreadCount <= 0) {
+    if (unreadOnly.value && conversationUnreadForAccount(conv, accountFilter.value || null) <= 0) {
       return false
     }
     if (!q) return true
@@ -795,7 +798,7 @@ async function runRemoteHistorySearch(append = false) {
               <div class="min-w-0 flex-1">
                 <div class="flex items-center justify-between gap-2">
                   <span class="flex min-w-0 items-center gap-1.5">
-                    <span class="truncate text-sm text-[#142e2a]" :class="conv.unreadCount > 0 ? 'font-bold' : 'font-medium'">
+                    <span class="truncate text-sm text-[#142e2a]" :class="conversationUnreadForAccount(conv, accountFilter || null) > 0 ? 'font-bold' : 'font-medium'">
                       {{ conv.title }}
                     </span>
                     <span
@@ -814,10 +817,10 @@ async function runRemoteHistorySearch(append = false) {
                     {{ conv.lastOutgoing ? '我：' : '' }}{{ conv.lastSubject || '(无主题)' }}
                   </span>
                   <span
-                    v-if="conv.unreadCount > 0"
+                    v-if="conversationUnreadForAccount(conv, accountFilter || null) > 0"
                     class="shrink-0 rounded-full bg-[#a84b34] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
                   >
-                    {{ conv.unreadCount }}
+                    {{ conversationUnreadForAccount(conv, accountFilter || null) }}
                   </span>
                 </div>
               </div>

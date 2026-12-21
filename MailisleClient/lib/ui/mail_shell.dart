@@ -40,6 +40,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   bool _fullTextSearching = false;
   int _searchVersion = 0;
   List<MailSummary>? _fullTextResults;
+  bool _unreadLoading = false;
+  int _unreadVersion = 0;
+  List<MailSummary>? _unreadResults;
   String? _filterLabelId;
   List<MailSummary>? _labelResults;
   final _expandedThreads = <String>{};
@@ -216,6 +219,8 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             unawaited(_runFullTextSearch(state, refresh: true));
           } else if (_filterLabelId != null) {
             unawaited(_selectLabelFilter(state, _filterLabelId, refresh: true));
+          } else if (_shouldQueryUnread(state)) {
+            unawaited(_loadUnreadInbox(state, refresh: true));
           }
         } else if (revision != null &&
             DateTime.now().difference(asked) < const Duration(seconds: 2)) {
@@ -349,6 +354,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     try {
       final token = await state.archiveMessage(m);
       if (mounted) {
+        _removeFromUnreadResults([m.id]);
         showMailAction(context, trCode(state.localeCode, '已归档', 'Archived'), token);
       }
     } catch (error) {
@@ -413,6 +419,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         _fullTextResults = _fullTextResults
+            ?.where((m) => m.id != summary.id)
+            .toList();
+        _unreadResults = _unreadResults
             ?.where((m) => m.id != summary.id)
             .toList();
         _selectedIds.remove(summary.id);
@@ -555,6 +564,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             onTap: () {
               _resetSearch();
               state.selectMailbox(null);
+              if (_shouldQueryUnread(state)) {
+                unawaited(_loadUnreadInbox(state));
+              }
               if (drawer) Navigator.pop(context);
             },
           ),
@@ -608,6 +620,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   onTap: () {
                     _resetSearch();
                     state.selectMailbox(a.id);
+                    if (_shouldQueryUnread(state)) {
+                      unawaited(_loadUnreadInbox(state));
+                    }
                     if (drawer) Navigator.pop(context);
                   },
                 ),
@@ -640,6 +655,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                             state.selectedAccountId,
                             f['path'],
                           );
+                          if (_shouldQueryUnread(state)) {
+                            unawaited(_loadUnreadInbox(state));
+                          }
                           if (drawer) Navigator.pop(context);
                         },
                       ),
@@ -940,6 +958,80 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
   }
 
+  bool _shouldQueryUnread(AppState state) =>
+      _unreadOnly &&
+      state.folder.toUpperCase() == 'INBOX' &&
+      _filterLabelId == null &&
+      _fullTextResults == null &&
+      _search.text.trim().isEmpty;
+
+  void _removeFromUnreadResults(Iterable<String> ids) {
+    if (_unreadResults == null) return;
+    final gone = ids.toSet();
+    if (gone.isEmpty) return;
+    setState(() {
+      _unreadResults = _unreadResults!.where((m) => !gone.contains(m.id)).toList();
+    });
+  }
+
+  void _updateUnreadResultFlags(MailSummary target, {bool? unread, bool? starred}) {
+    if (_unreadResults == null) return;
+    final idx = _unreadResults!.indexWhere(
+      (m) => m.accountId == target.accountId && m.id == target.id,
+    );
+    if (idx < 0) return;
+    setState(() {
+      final next = List.of(_unreadResults!);
+      next[idx] = next[idx].withFlags(unread: unread, starred: starred);
+      _unreadResults = next;
+    });
+  }
+
+  Future<void> _loadUnreadInbox(AppState state, {bool refresh = false}) async {
+    final request = ++_unreadVersion,
+        key = state.inboxKey,
+        version = state.sessionVersion;
+    if (!_shouldQueryUnread(state)) {
+      if (mounted && (_unreadResults != null || _unreadLoading)) {
+        setState(() {
+          _unreadResults = null;
+          _unreadLoading = false;
+        });
+      }
+      return;
+    }
+    if (!refresh) {
+      setState(() => _unreadLoading = true);
+    }
+    try {
+      final results = await state.searchLocalMessages(
+        query: 'in:inbox',
+        accountId: state.selectedAccountId,
+        hasAttachment: _attachmentsOnly,
+        unreadOnly: true,
+        limit: 100,
+      );
+      if (mounted &&
+          request == _unreadVersion &&
+          key == state.inboxKey &&
+          version == state.sessionVersion &&
+          _shouldQueryUnread(state)) {
+        setState(() {
+          _unreadResults = results;
+          if (refresh) {
+            _selectedIds.retainAll(results.map((m) => m.id));
+          }
+        });
+      }
+    } catch (_) {
+      // Fall back silently to locally loaded inbox messages if server search fails.
+    } finally {
+      if (mounted && request == _unreadVersion && _unreadLoading) {
+        setState(() => _unreadLoading = false);
+      }
+    }
+  }
+
   Future<void> _runFullTextSearch(AppState state, {bool refresh = false}) async {
     final request = ++_searchVersion,
         key = state.inboxKey,
@@ -1143,6 +1235,13 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           _labelResults = _labelResults
               ?.where((m) => !result.succeeded.contains(m.id))
               .toList();
+          _unreadResults = _unreadResults
+              ?.where((m) => !result.succeeded.contains(m.id))
+              .toList();
+        } else if (action == 'MARK_READ') {
+          _unreadResults = _unreadResults
+              ?.where((m) => !result.succeeded.contains(m.id))
+              .toList();
         }
         if (permanent && state.selectedMessageId == null) {
           _detail = null;
@@ -1217,10 +1316,27 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     await _runBatch(state, visible, 'MOVE', folder: picked);
   }
 
+  List<MailSummary> _mergeUnreadSource(AppState state) {
+    final extra = _unreadResults;
+    if (extra == null || extra.isEmpty) return state.visibleMessages;
+    final byId = <String, MailSummary>{for (final m in extra) m.id: m};
+    // Live inbox rows hold the freshest local flag state and any newly arrived mail.
+    for (final m in state.visibleMessages) {
+      byId[m.id] = m;
+    }
+    final merged = byId.values.toList()
+      ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
+    return merged;
+  }
+
   List<MailSummary> _filteredMessages(AppState state) {
     final matchingText = _filterLabelId != null
         ? (_labelResults ?? const <MailSummary>[])
-        : (_fullTextResults ?? state.visibleMessages);
+        : _fullTextResults != null
+        ? _fullTextResults!
+        : _shouldQueryUnread(state)
+        ? _mergeUnreadSource(state)
+        : state.visibleMessages;
     final filteringStatus =
         _unreadOnly ||
         _starredOnly ||
@@ -1435,6 +1551,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     try {
       await state.markSeen(m, markRead);
       if (!mounted) return;
+      _updateUnreadResultFlags(m, unread: !markRead);
       final messenger = ScaffoldMessenger.maybeOf(context);
       messenger?.hideCurrentSnackBar();
       messenger?.showSnackBar(
@@ -1458,6 +1575,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   Future<void> _toggleStarRow(AppState state, MailSummary m) async {
     try {
       await state.setStarred(m, !m.starred);
+      if (mounted) _updateUnreadResultFlags(m, starred: !m.starred);
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -1490,6 +1608,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         token = await state.trashMessage(m);
       }
       if (!mounted) return;
+      _removeFromUnreadResults([m.id]);
       showMailAction(
         context,
         permanent
@@ -1512,6 +1631,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     try {
       final token = await state.spamMessage(m);
       if (mounted) {
+        _removeFromUnreadResults([m.id]);
         showMailAction(context, trCode(state.localeCode, '已标记为垃圾邮件', 'Marked as spam'), token);
       }
     } catch (e) {
@@ -1554,6 +1674,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     try {
       final token = await state.moveMessage(m, picked);
       if (mounted) {
+        _removeFromUnreadResults([m.id]);
         showMailAction(context, trCode(state.localeCode, '已移动至 $picked', 'Moved to $picked'), token);
       }
     } catch (e) {
@@ -2292,7 +2413,8 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           child: messages.isEmpty
               ? Selector<AppState, bool>(
                   selector: (_, state) =>
-                      state.refreshing && state.messages.isEmpty,
+                      (state.refreshing && state.messages.isEmpty) ||
+                      (_unreadLoading && _unreadResults == null),
                   builder: (_, loading, _) => loading
                       ? const Center(
                           child: Text(
@@ -2302,7 +2424,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                         )
                       : _empty(
                           title: filtering ? '没有匹配的邮件' : '这里很安静',
-                          detail: filtering
+                          detail: _shouldQueryUnread(state)
+                              ? (state.activeSnoozedCount > 0
+                                    ? '收件箱没有其他未读邮件，部分未读可能在「稍后提醒」中。'
+                                    : '当前收件箱没有未读邮件。')
+                              : filtering
                               ? '筛选只覆盖当前加载的最近邮件。'
                               : state.offline
                               ? '离线时可以查看已缓存的邮件列表。'
@@ -3132,6 +3258,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       _searchVersion++;
       _fullTextSearching = false;
       _fullTextResults = null;
+      _unreadVersion++;
+      _unreadLoading = false;
+      _unreadResults = null;
       _labelResults = null;
       _filterLabelId = null;
       _selecting = false;
@@ -3192,7 +3321,21 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         labelPadding: chipLabelPadding,
         label: Text(t('仅未读', 'Unread'), style: const TextStyle(fontSize: 12)),
         selected: _unreadOnly,
-        onSelected: (enabled) => setState(() => _unreadOnly = enabled),
+        onSelected: (enabled) {
+          setState(() {
+            _unreadOnly = enabled;
+            if (!enabled) {
+              _unreadVersion++;
+              _unreadLoading = false;
+              _unreadResults = null;
+            }
+          });
+          if (_fullTextResults != null) {
+            unawaited(_runFullTextSearch(state, refresh: true));
+          } else if (_shouldQueryUnread(state)) {
+            unawaited(_loadUnreadInbox(state));
+          }
+        },
       ),
       FilterChip(
         visualDensity: VisualDensity.compact,
@@ -3213,7 +3356,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           style: const TextStyle(fontSize: 12),
         ),
         selected: _attachmentsOnly,
-        onSelected: (enabled) => setState(() => _attachmentsOnly = enabled),
+        onSelected: (enabled) {
+          setState(() => _attachmentsOnly = enabled);
+          if (_fullTextResults != null) {
+            unawaited(_runFullTextSearch(state, refresh: true));
+          } else if (_shouldQueryUnread(state)) {
+            unawaited(_loadUnreadInbox(state, refresh: true));
+          }
+        },
       ),
       FilterChip(
         visualDensity: VisualDensity.compact,

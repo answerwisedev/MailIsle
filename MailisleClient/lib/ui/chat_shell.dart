@@ -443,7 +443,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     final now = DateTime.now().millisecondsSinceEpoch;
     final matches = candidates.where((conversation) {
       if ((accountId != null && !conversation.includesAccount(accountId)) ||
-          (_unreadOnly && conversation.unreadCount <= 0)) {
+          (_unreadOnly && conversation.unreadForAccount(accountId) <= 0)) {
         return false;
       }
       final isSnoozed =
@@ -515,7 +515,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     final canMarkRead =
         !view.offline &&
         keyword.isEmpty &&
-        visible.any((item) => item.unreadCount > 0);
+        visible.any((item) => item.unreadForAccount(_accountFilter) > 0);
     final list = ColoredBox(
       color: surfaceBg(context),
       child: Column(
@@ -783,6 +783,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                     },
                     itemBuilder: (context, index) {
                       final c = visible[index];
+                      final unread = c.unreadForAccount(_accountFilter);
                       return InkWell(
                         key: ValueKey(c.id),
                         onTap: () {
@@ -794,7 +795,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                             unawaited(state.markConversationRead(c));
                             return;
                           }
-                          final timeline = c.unreadCount > 0
+                          final timeline = unread > 0
                               ? Completer<bool>()
                               : null;
                           unawaited(
@@ -820,11 +821,11 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                                     label: c.title,
                                     group: c.participants.length > 1,
                                   ),
-                                  if (c.unreadCount > 0)
+                                  if (unread > 0)
                                     Positioned(
                                       right: -5,
                                       top: -5,
-                                      child: UnreadBadge(count: c.unreadCount),
+                                      child: UnreadBadge(count: unread),
                                     ),
                                 ],
                               ),
@@ -841,7 +842,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontWeight: c.unreadCount > 0
+                                              fontWeight: unread > 0
                                                   ? FontWeight.w700
                                                   : FontWeight.w500,
                                             ),

@@ -352,10 +352,15 @@ test('inbox badges use JMAP membership and polling falls back when monitoring st
 })
 
 test('per-account badges distribute a shared contact once and exclude archived conversations', async () => {
-  const { inboxCounts } = await import('../utils/changes.ts')
+  const { conversationUnreadForAccount, inboxCounts } = await import('../utils/changes.ts')
   const split = { accountId: 'a', unreadCount: 3, unreadByAccount: { a: 1, b: 2 } }
   const old = { accountId: 'a', unreadCount: 1 }
   assert.deepEqual(inboxCounts([split, old, { ...split, archived: true }], []),
     { total: 4, byAccount: { a: 2, b: 2 } })
   assert.equal(inboxCounts([{ ...split, archived: true }], [{ unread: true, folder: 'INBOX' }]).total, 0)
+  assert.equal(conversationUnreadForAccount(split, null), 3)
+  assert.equal(conversationUnreadForAccount(split, 'a'), 1)
+  assert.equal(conversationUnreadForAccount(split, 'b'), 2)
+  assert.equal(conversationUnreadForAccount(split, 'c'), 0)
+  assert.equal(conversationUnreadForAccount(old, 'a'), 1)
 })

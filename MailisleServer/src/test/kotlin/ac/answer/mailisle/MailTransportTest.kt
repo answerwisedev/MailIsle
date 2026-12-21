@@ -1550,4 +1550,49 @@ class MailTransportTest {
         assertThat(fixtureJdbc.queryForObject("SELECT COUNT(*) FROM mail_move_undo",Int::class.java)).isZero()
     }
 
+    @Test fun `inbox unread search returns older unread mail, excludes pending rule jobs, and hydrates snippets`() {
+        val mapper = jacksonObjectMapper()
+        val cache = MailCache(fixtureJdbc,mapper)
+        val repo = AccountRepository(fixtureJdbc,mapper)
+        repo.save(account,updating=false)
+
+        val olderUnread = MessageSummary(
+            ids.encode(MessageLocator(account.view.id,"INBOX",1,100)),
+            account.view.id,account.view.name,account.view.email,"INBOX",
+            "历史未读邮件",MailAddress("Alice","alice@example.test"),1_000_000L,true,
+            listOf(MailAddress("Bob","bob@example.test")),emptyList(),"<older-unread@example.test>",null,
+        )
+        cache.upsert(account,olderUnread,MessageDetail(olderUnread,olderUnread.to,emptyList(),"这是一封较早的未读正文预览",null,emptyList(),olderUnread.messageId,MAIL_CONTENT_VERSION))
+        val pendingUnread = olderUnread.copy(
+            id=ids.encode(MessageLocator(account.view.id,"INBOX",1,101)),
+            subject="规则待处理未读",
+            messageId="<pending-unread@example.test>",
+            receivedAt=1_500_000L,
+        )
+        val pendingRow = cache.upsert(account,pendingUnread)
+        fixtureJdbc.update(
+            "INSERT INTO mail_rule_job(cache_id,owner_id,account_id,account_version,queued_at,notify_new) VALUES(?,?,?,?,?,TRUE)",
+            pendingRow.id,account.ownerId,account.view.id,account.view.updatedAt,System.currentTimeMillis(),
+        )
+        val newerRead = (1..55).map { i ->
+            olderUnread.copy(
+                id=ids.encode(MessageLocator(account.view.id,"INBOX",1,200L + i)),
+                subject="已读邮件 $i",
+                messageId="<read-$i@example.test>",
+                receivedAt=2_000_000L + i * 1000L,
+                unread=false,
+            )
+        }
+        cache.upsertSummaries(account,newerRead)
+
+        // Top 50 inbox contains only read messages, while search(in:inbox, unreadOnly=true) returns the older unread with snippet.
+        val page50 = cache.cachedInbox(account.ownerId,setOf(account.view.id),account.view.id,"INBOX",50)
+        assertThat(page50).hasSize(50)
+        assertThat(page50.none { it.unread }).isTrue()
+
+        val unread = cache.search(account.ownerId,"in:inbox",account.view.id,unreadOnly=true,limit=100)
+        assertThat(unread.map { it.id }).containsExactly(olderUnread.id)
+        assertThat(unread.single().snippet).contains("较早的未读正文预览")
+    }
+
 }

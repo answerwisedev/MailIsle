@@ -18,6 +18,16 @@ export function syncInterval(live: boolean, fastPolling: boolean): number {
   return live || fastPolling ? 60_000 : 15_000
 }
 
+export function conversationUnreadForAccount(
+  c: Pick<ConversationView, 'unreadCount' | 'unreadByAccount'>,
+  accountId?: string | null
+): number {
+  if (!accountId || !c.unreadByAccount || !Object.keys(c.unreadByAccount).length) {
+    return c.unreadCount || 0
+  }
+  return c.unreadByAccount[accountId] || 0
+}
+
 export function inboxCounts(conversations: ConversationView[], messages: MessageSummary[]) {
   const byAccount: Record<string, number> = {}
   let total = 0

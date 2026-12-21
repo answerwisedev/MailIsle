@@ -28,6 +28,9 @@ let searchVersion = 0
 const fullTextMode = ref(false)
 const fullTextSearching = ref(false)
 const fullTextResults = ref<MessageSummary[]>([])
+const unreadLoading = ref(false)
+const unreadResults = ref<MessageSummary[] | null>(null)
+let unreadVersion = 0
 const filterLabelId = ref<string>('')
 const labelResults = ref<MessageSummary[]>([])
 const selectedIds = ref<string[]>([])
@@ -192,9 +195,52 @@ async function runLocalFullTextSearch() {
   }
 }
 
-const sourceMessages = computed(() =>
-  filterLabelId.value ? labelResults.value : fullTextMode.value ? fullTextResults.value : mail.mailMessages
+const shouldQueryUnread = computed(() =>
+  filterUnread.value
+  && mail.selectedFolder.toUpperCase() === 'INBOX'
+  && !filterLabelId.value
+  && !fullTextMode.value
+  && !quickSearch.value.trim()
 )
+
+async function loadUnreadInbox(refresh = false) {
+  const current = ++unreadVersion
+  const accountId = mail.selectedMailAccountId
+  const folder = mail.selectedFolder
+  if (!shouldQueryUnread.value) {
+    unreadResults.value = null
+    unreadLoading.value = false
+    return
+  }
+  if (!refresh) unreadLoading.value = true
+  try {
+    const results = await mail.searchLocalMessages({
+      q: 'in:inbox',
+      accountId,
+      hasAttachment: filterAttachments.value,
+      unreadOnly: true,
+      limit: 100
+    })
+    if (current !== unreadVersion || mail.selectedMailAccountId !== accountId || mail.selectedFolder !== folder || !shouldQueryUnread.value) return
+    unreadResults.value = results
+  } catch {
+    // Fall back to locally loaded inbox messages if server search fails.
+  } finally {
+    if (current === unreadVersion) unreadLoading.value = false
+  }
+}
+
+const sourceMessages = computed(() => {
+  if (filterLabelId.value) return labelResults.value
+  if (fullTextMode.value) return fullTextResults.value
+  if (shouldQueryUnread.value && unreadResults.value && unreadResults.value.length > 0) {
+    const byId = new Map<string, MessageSummary>()
+    for (const m of unreadResults.value) byId.set(m.id, m)
+    for (const m of mail.mailMessages) byId.set(m.id, m)
+    return Array.from(byId.values()).sort((a, b) => b.receivedAt - a.receivedAt)
+  }
+  return mail.mailMessages
+})
 
 const pinnedSet = computed(() => new Set(mail.pinnedMessageIds))
 const activeSnoozedCount = computed(() => {
@@ -279,9 +325,23 @@ watch(
   }
 )
 
+watch(
+  [filterUnread, () => mail.selectedMailAccountId, () => mail.selectedFolder, filterAttachments, filterLabelId, fullTextMode, quickSearch],
+  () => {
+    if (shouldQueryUnread.value) {
+      void loadUnreadInbox(unreadResults.value !== null)
+    } else if (unreadResults.value !== null || unreadLoading.value) {
+      unreadVersion++
+      unreadResults.value = null
+      unreadLoading.value = false
+    }
+  }
+)
+
 watch(() => mail.locationRevision, () => {
   if (filterLabelId.value) void onLabelFilterChange(filterLabelId.value)
   else if (fullTextMode.value || fullTextSearching.value) void runLocalFullTextSearch()
+  else if (shouldQueryUnread.value) void loadUnreadInbox(true)
 })
 
 function toggleSelect(id: string) {
@@ -323,6 +383,9 @@ async function runBatch(action: BatchMailAction, folder?: string) {
     if (action !== 'MARK_READ' && action !== 'MARK_UNREAD') {
       fullTextResults.value = fullTextResults.value.filter(m => !done.has(m.id))
       labelResults.value = labelResults.value.filter(m => !done.has(m.id))
+      if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => !done.has(m.id))
+    } else if (action === 'MARK_READ' && unreadResults.value) {
+      unreadResults.value = unreadResults.value.filter(m => !done.has(m.id))
     }
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '批量操作失败', 'error')
@@ -348,17 +411,27 @@ async function onFolderChange(folderPath: string) {
 }
 
 async function quickToggleSeen(msg: MessageSummary) {
+  const markRead = msg.unread
   try {
-    await mail.setMailSeen(msg.id, msg.unread)
-    mail.showToast(msg.unread ? '已标为已读' : '已标为未读', 'info')
+    await mail.setMailSeen(msg.id, markRead)
+    if (unreadResults.value) {
+      unreadResults.value = markRead
+        ? unreadResults.value.filter(m => m.id !== msg.id)
+        : unreadResults.value.map(m => m.id === msg.id ? { ...m, unread: true } : m)
+    }
+    mail.showToast(markRead ? '已标为已读' : '已标为未读', 'info')
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
   }
 }
 
 async function quickToggleStar(msg: MessageSummary) {
+  const next = !msg.starred
   try {
-    await mail.setMailStarred(msg.id, !msg.starred)
+    await mail.setMailStarred(msg.id, next)
+    if (unreadResults.value) {
+      unreadResults.value = unreadResults.value.map(m => m.id === msg.id ? { ...m, starred: next } : m)
+    }
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '星标更新失败', 'error')
   }
@@ -397,6 +470,7 @@ async function quickArchive(msg: MessageSummary) {
   if (msg.inTrash || isArchivedMail(msg)) return
   try {
     await mail.archiveMail(msg.id)
+    if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => m.id !== msg.id)
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '归档失败', 'error')
   }
@@ -406,6 +480,7 @@ async function quickTrash(msg: MessageSummary) {
   if (msg.inTrash) return
   try {
     await mail.trashMail(msg.id)
+    if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => m.id !== msg.id)
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '移入垃圾箱失败', 'error')
   }
@@ -414,6 +489,7 @@ async function quickTrash(msg: MessageSummary) {
 async function quickSpam(msg: MessageSummary) {
   try {
     await mail.spamMail(msg.id)
+    if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => m.id !== msg.id)
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
   }
@@ -827,12 +903,14 @@ onBeforeUnmount(() => {
 
     <!-- Messages list -->
     <div class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7]">
-      <div v-if="mail.loadingMail && mail.mailMessages.length === 0" class="py-16 text-center text-sm text-[#52635c]">
+      <div v-if="(mail.loadingMail && mail.mailMessages.length === 0) || (unreadLoading && unreadResults === null)" class="py-16 text-center text-sm text-[#52635c]">
         正在加载邮件列表…
       </div>
 
       <div v-else-if="filteredMessages.length === 0" class="py-16 text-center text-sm text-[#52635c]">
-        当前文件夹下没有符合筛选条件的邮件。
+        {{ shouldQueryUnread
+          ? (activeSnoozedCount > 0 ? '收件箱没有其他未读邮件，部分未读可能在「稍后提醒」中。' : '当前收件箱没有未读邮件。')
+          : '当前文件夹下没有符合筛选条件的邮件。' }}
       </div>
 
       <template v-else-if="threadMode">

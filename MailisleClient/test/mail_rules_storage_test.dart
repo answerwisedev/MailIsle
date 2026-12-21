@@ -219,4 +219,57 @@ void main() {
     expect(writes.last, {'confirm': true});
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('unread chip queries server inbox unread beyond top 50 page', (
+    tester,
+  ) async {
+    Uri? searchUri;
+    final state = testState(
+      withAccount: true,
+      onInboxList: (_) async => jsonResponse({
+        'messages': [
+          {
+            ...messageJson,
+            'id': 'recent-read',
+            'subject': '最新已读邮件',
+            'unread': false,
+          },
+        ],
+        'failures': <Json>[],
+      }),
+      onMailAction: (request) async {
+        if (request.url.path.endsWith('/messages/search')) {
+          searchUri = request.url;
+          return jsonResponse([
+            {
+              ...messageJson,
+              'id': 'older-unread',
+              'subject': '第 60 封历史未读',
+              'unread': true,
+            },
+          ]);
+        }
+        return jsonResponse({});
+      },
+    );
+    addTearDown(state.dispose);
+    await state.start();
+    await state.authenticate('tester', 'fixture-password');
+    await state.loadInbox();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: const MaterialApp(home: MailShell(autoSync: false)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('最新已读邮件'), findsOneWidget);
+    await tester.tap(find.text('仅未读'));
+    await tester.pumpAndSettle();
+    expect(searchUri?.queryParameters['q'], 'in:inbox');
+    expect(searchUri?.queryParameters['unreadOnly'], 'true');
+    expect(searchUri?.queryParameters['limit'], '100');
+    expect(find.text('第 60 封历史未读'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

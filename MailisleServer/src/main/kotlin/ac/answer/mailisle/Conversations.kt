@@ -1087,11 +1087,19 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
         val grams = (terms + listOfNotNull(fromFilter,toFilter,subjectFilter))
             .flatMap { searchIndex.grams(ownerId,it,cap=0) }.distinct().take(12)
-        // A small folder can narrow a common term even while the search index is rebuilding.
+        // A small folder or unread subset can narrow a query even while the search index is rebuilding.
         val scope = folderRole?.takeUnless { it == "anywhere" }
         val folderKeys = scope?.let {
-            jdbc.queryForList("""SELECT cache_id FROM mail_membership WHERE owner_id=? AND folder_role=? LIMIT 501""",
-                String::class.java,ownerId,it).takeIf { keys -> keys.size <= 500 }?.toSet()
+            val keySql = buildString {
+                append("SELECT cache_id FROM mail_membership WHERE owner_id=? AND folder_role=?")
+                if (!accountId.isNullOrBlank()) append(" AND account_id=?")
+                if (requireUnread) append(" AND unread=TRUE")
+                if (requireStarred) append(" AND starred=TRUE")
+                append(" LIMIT 501")
+            }
+            val keyParams = listOfNotNull(ownerId,it,accountId?.takeIf { a -> a.isNotBlank() })
+            jdbc.queryForList(keySql,String::class.java,*keyParams.toTypedArray())
+                .takeIf { keys -> keys.size <= 500 }?.toSet()
         }
         val candidates = folderKeys ?: if (grams.isEmpty()) null else searchIndex.candidates(ownerId,grams)
         if (candidates != null && candidates.isEmpty()) return emptyList()
@@ -1111,6 +1119,9 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
             if (scope != null) {
                 append(" AND EXISTS (SELECT 1 FROM mail_membership m WHERE m.cache_id=mail_cache.id AND m.folder_role=?)")
                 args.add(scope)
+                if (scope == "inbox") {
+                    append(" AND NOT EXISTS (SELECT 1 FROM mail_rule_job j WHERE j.cache_id=mail_cache.id)")
+                }
             }
             if (requireUnread || requireStarred) {
                 append(" AND EXISTS (SELECT 1 FROM mail_membership m WHERE m.cache_id=mail_cache.id")
@@ -1147,7 +1158,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                         }.getOrNull()
                         summary.copy(attachmentNames=names)
                     } else summary
-                    if (requireUnread && !summary.unread) continue
+                    if (requireUnread && (!summary.unread || summary.outgoing)) continue
                     if (requireStarred && !summary.starred) continue
                     if (requireAttachment && result.attachmentNames.isNullOrEmpty()) continue
                     if (fromFilter != null &&
@@ -1165,7 +1176,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                 }
             }, *params.toTypedArray())
         } while (count == 100 && matches.size < capped)
-        return matches
+        return hydrateSnippets(ownerId,matches)
     }
 }
 

@@ -1711,13 +1711,13 @@ class AppState extends ChangeNotifier {
   int unreadCountForAccount(String? accountId) {
     final convUnread = visibleConversations
         .where((c) => !c.archived && (accountId == null || c.includesAccount(accountId)))
-        .fold<int>(0, (sum, c) => sum + (accountId == null || c.unreadByAccount.isEmpty
-            ? c.unreadCount : c.unreadByAccount[accountId] ?? 0));
+        .fold<int>(0, (sum, c) => sum + c.unreadForAccount(accountId));
     final listUnread = messages
         .where(
           (m) =>
               m.unread &&
               m.inInbox &&
+              messageSnoozedUntil(m.id) == null &&
               (accountId == null || m.accountId == accountId),
         )
         .length;

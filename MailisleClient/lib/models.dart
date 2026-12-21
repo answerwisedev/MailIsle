@@ -271,6 +271,9 @@ class ChatConversation {
       participants.firstOrNull?.email.trim().toLowerCase() ?? '';
   bool includesAccount(String id) =>
       accountIds.isEmpty ? accountId == id : accountIds.contains(id);
+  int unreadForAccount(String? id) => id == null || unreadByAccount.isEmpty
+      ? unreadCount
+      : (unreadByAccount[id] ?? 0);
 
   ChatConversation withSendingAccount(MailAccount account) {
     if (accountId == account.id &&
