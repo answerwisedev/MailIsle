@@ -197,7 +197,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final titleFinder = find.text('自动续费成功通知');
+    final titleFinder = find.text('自动续费成功通知', findRichText: true);
     expect(titleFinder, findsOneWidget);
     // Previously squished to ~73px (3 lines tall); with spacer columns removed it fits on 1 line.
     final titleSize = tester.getSize(titleFinder);
