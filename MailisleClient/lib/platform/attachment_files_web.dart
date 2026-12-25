@@ -7,7 +7,7 @@ import 'package:file_selector/file_selector.dart';
 @JS('URL.revokeObjectURL')
 external void _revokeObjectUrl(JSString url);
 
-Future<void> saveAttachmentBytes(
+Future<String?> saveAttachmentBytes(
   Uint8List bytes,
   String name,
   String mime,
@@ -20,7 +20,11 @@ Future<void> saveAttachmentBytes(
     // The browser can consume the temporary download URL after the click returns.
     Timer(const Duration(seconds: 30), () => _revokeObjectUrl(url.toJS));
   }
+  return name;
 }
+
+Future<void> openSavedFile(String path, String mime) async =>
+    throw UnsupportedError('请在浏览器下载记录中打开');
 
 Future<void> openAttachmentBytes(
   Uint8List bytes,

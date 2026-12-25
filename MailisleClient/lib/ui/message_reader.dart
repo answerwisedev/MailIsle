@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import '../mail_media.dart';
 import '../models.dart';
 import 'attachment_preview.dart';
 import 'compose_dialog.dart';
@@ -102,7 +103,7 @@ class _MessageReaderState extends State<MessageReader> {
   bool _summarizing = false;
   bool _draftingAiReply = false;
   String? _historyEmailOverride;
-  String? _downloading;
+  final Set<String> _downloadingParts = <String>{};
   String? _translateError;
   String? _aiSummaryError;
   String _translateTargetLang = 'zh-CN';
@@ -779,7 +780,8 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
   }
 
   Future<void> _download(MailDetail mail, MailAttachment attachment) async {
-    setState(() => _downloading = attachment.part);
+    if (_downloadingParts.contains(attachment.part)) return;
+    setState(() => _downloadingParts.add(attachment.part));
     try {
       final bytes = await context
           .read<AppState>()
@@ -797,7 +799,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
         showError(context, e);
       }
     } finally {
-      if (mounted) setState(() => _downloading = null);
+      if (mounted) setState(() => _downloadingParts.remove(attachment.part));
     }
   }
 
@@ -1113,35 +1115,49 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
     ),
   );
 
-  Widget _attachmentRow(MailDetail mail, MailAttachment attachment) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: ListTile(
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: borderLine(context)),
-        borderRadius: BorderRadius.circular(12),
+  IconData _attachmentIcon(MailAttachment attachment) =>
+      switch (attachmentKind(attachment)) {
+        AttachmentKind.image => Icons.image_outlined,
+        AttachmentKind.pdf => Icons.picture_as_pdf_outlined,
+        AttachmentKind.text => Icons.description_outlined,
+        AttachmentKind.other => Icons.insert_drive_file_outlined,
+      };
+
+  Widget _attachmentRow(MailDetail mail, MailAttachment attachment) {
+    final downloading = _downloadingParts.contains(attachment.part);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: borderLine(context)),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        leading: Icon(_attachmentIcon(attachment), color: accent),
+        title: Text(attachment.name),
+        subtitle: Text(
+          attachment.size < 0
+              ? attachment.contentType
+              : attachmentSize(attachment.size),
+        ),
+        onTap: () => showAttachmentPreview(
+          context,
+          context.read<AppState>().mediaSession(mail),
+          attachment: attachment,
+        ),
+        trailing: downloading
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : IconButton(
+                onPressed: () => _download(mail, attachment),
+                tooltip: '下载或保存附件',
+                icon: const Icon(Icons.download_outlined),
+              ),
       ),
-      leading: const Icon(Icons.insert_drive_file_outlined, color: accent),
-      title: Text(attachment.name),
-      subtitle: Text(
-        attachment.size < 0
-            ? attachment.contentType
-            : '${(attachment.size / 1024).toStringAsFixed(1)} KB',
-      ),
-      trailing: _downloading == attachment.part
-          ? const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : IconButton(
-              onPressed: _downloading != null
-                  ? null
-                  : () => _download(mail, attachment),
-              tooltip: '下载或保存附件',
-              icon: const Icon(Icons.download_outlined),
-            ),
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<MailDetail>(

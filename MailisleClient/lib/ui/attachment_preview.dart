@@ -36,7 +36,7 @@ Future<void>? _preparePdf() {
   }
 }
 
-Future<void> saveMailAttachment(
+Future<bool> saveMailAttachment(
   BuildContext context,
   Uint8List bytes,
   String name,
@@ -58,9 +58,32 @@ Future<void> saveMailAttachment(
             : box.localToGlobal(Offset.zero) & box.size,
       ),
     );
-  } else {
-    await platform.saveAttachmentBytes(bytes, filename, mime);
+    return true;
   }
+  final savedPath = await platform.saveAttachmentBytes(bytes, filename, mime);
+  if (savedPath == null) return false;
+  if (context.mounted) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 4),
+        content: Text('已保存：$filename'),
+        action: kIsWeb
+            ? null
+            : SnackBarAction(
+                label: '打开',
+                onPressed: () {
+                  unawaited(
+                    platform.openSavedFile(savedPath, mime).catchError((_) {}),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+  return true;
 }
 
 Future<void> showAttachmentPreview(

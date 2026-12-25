@@ -7,18 +7,25 @@ import 'package:path_provider/path_provider.dart';
 
 import '../mail_media.dart';
 
-Future<void> saveAttachmentBytes(
+Future<String?> saveAttachmentBytes(
   Uint8List bytes,
   String name,
   String mime,
 ) async {
   final location = await getSaveLocation(suggestedName: name);
-  if (location != null) {
-    await XFile.fromData(
-      bytes,
-      name: name,
-      mimeType: mime,
-    ).saveTo(location.path);
+  if (location == null) return null;
+  await XFile.fromData(
+    bytes,
+    name: name,
+    mimeType: mime,
+  ).saveTo(location.path);
+  return location.path;
+}
+
+Future<void> openSavedFile(String path, String mime) async {
+  final result = await OpenFile.open(path, type: mime);
+  if (result.type != ResultType.done) {
+    throw Exception('无法打开文件：${result.message}');
   }
 }
 
