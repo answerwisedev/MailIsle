@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show mapEquals, ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html;
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
@@ -28,6 +29,17 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
   bool _imageLoadFailed = false;
   bool _hasExternal = false;
   Object _imageSources = Object();
+  String _cachedRawHtml = '';
+  String _normalizedHtml = '';
+
+  String _prepareHtml(String rawHtml) {
+    if (identical(rawHtml, _cachedRawHtml) || rawHtml == _cachedRawHtml) {
+      return _normalizedHtml;
+    }
+    _cachedRawHtml = rawHtml;
+    _normalizedHtml = normalizeMailHtmlForFlutter(rawHtml);
+    return _normalizedHtml;
+  }
   @override
   void didUpdateWidget(MailHtmlBody oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -200,28 +212,11 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     return null;
   }
 
-  static Map<String, String> _inlineStyleMap(dom.Element element) {
-    final style = element.attributes['style'];
-    if (style == null || style.isEmpty) return const {};
-    final map = <String, String>{};
-    for (final part in style.split(';')) {
-      final sep = part.indexOf(':');
-      if (sep <= 0) continue;
-      final key = part.substring(0, sep).trim().toLowerCase();
-      final val = part.substring(sep + 1).trim();
-      if (key.isNotEmpty && val.isNotEmpty) map[key] = val;
-    }
-    return map;
-  }
+  static Map<String, String> _inlineStyleMap(dom.Element element) =>
+      _parseInlineStyles(element);
 
-  static Color? _explicitBackground(dom.Element element) {
-    final styles = _inlineStyleMap(element);
-    final direct =
-        _parseCssColor(styles['background-color']) ??
-        _parseCssColor(styles['background']) ??
-        _parseCssColor(element.attributes['bgcolor']);
-    return direct;
-  }
+  static Color? _explicitBackground(dom.Element element) =>
+      _elementExplicitBackground(element);
 
   static bool _hasLightBackgroundAncestor(dom.Element element) {
     dom.Element? cursor = element;
@@ -263,9 +258,10 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
   Widget build(BuildContext context) {
     final dark = isDarkTheme(context);
     final rawHtml = widget.mail.bodyHtml ?? '';
+    final normalizedHtml = _prepareHtml(rawHtml);
     final useLightPaper = dark && _styledHtml.hasMatch(rawHtml);
     final body = HtmlWidget(
-      rawHtml,
+      normalizedHtml,
       rebuildTriggers: [_imageSources, dark, useLightPaper],
       factoryBuilder: _MailWidgetFactory.new,
       textStyle: TextStyle(
@@ -431,4 +427,344 @@ class _MailWidgetFactory extends WidgetFactory {
   ImageProvider? imageProviderFromAsset(String url) => null;
   @override
   ImageProvider? imageProviderFromFileUri(String url) => null;
+}
+
+final _tableTagPattern = RegExp(r'<table\b', caseSensitive: false);
+final _fullDocumentTagPattern = RegExp(
+  r'<(?:!doctype|html|body)\b',
+  caseSensitive: false,
+);
+final _invisibleSpacePattern = RegExp(r'[\s\u00A0\u200B\uFEFF]+');
+final _pxValuePattern = RegExp(
+  r'^([0-9]+(?:\.[0-9]+)?)(?:px)?$',
+  caseSensitive: false,
+);
+final _percentValuePattern = RegExp(r'^([0-9]+(?:\.[0-9]+)?)%$');
+final _zeroBorderWidthPattern = RegExp(
+  r'(?:^|\s)0+(?:\.0+)?(?:px|em|rem|pt|%)?(?:\s|$)',
+  caseSensitive: false,
+);
+final _nonZeroBorderWidthPattern = RegExp(
+  r'(?:^|\s)(?!0+(?:\.0+)?(?:px|em|rem|pt|%)?(?:\s|$))([0-9]*\.?[0-9]+(?:px|em|rem|pt|%)|thin|medium|thick)(?:\s|$)',
+  caseSensitive: false,
+);
+
+Map<String, String> _parseInlineStyles(dom.Element element) {
+  final style = element.attributes['style'];
+  if (style == null || style.isEmpty) return const {};
+  final map = <String, String>{};
+  for (final part in style.split(';')) {
+    final sep = part.indexOf(':');
+    if (sep <= 0) continue;
+    final key = part.substring(0, sep).trim().toLowerCase();
+    final val = part.substring(sep + 1).trim();
+    if (key.isNotEmpty && val.isNotEmpty) map[key] = val;
+  }
+  return map;
+}
+
+void _writeInlineStyles(dom.Element element, Map<String, String> styles) {
+  if (styles.isEmpty) {
+    element.attributes.remove('style');
+    return;
+  }
+  element.attributes['style'] = styles.entries
+      .map((entry) => '${entry.key}:${entry.value}')
+      .join(';');
+}
+
+Color? _elementExplicitBackground(dom.Element element) {
+  final styles = _parseInlineStyles(element);
+  return _MailHtmlBodyState._parseCssColor(styles['background-color']) ??
+      _MailHtmlBodyState._parseCssColor(styles['background']) ??
+      _MailHtmlBodyState._parseCssColor(element.attributes['bgcolor']);
+}
+
+bool _hasVisibleBoxDecoration(dom.Element element) {
+  if (_elementExplicitBackground(element) != null) return true;
+  final styles = _parseInlineStyles(element);
+  final bg = styles['background']?.toLowerCase() ?? '';
+  if (bg.contains('url(') || bg.contains('gradient(')) return true;
+  for (final key in const [
+    'border',
+    'border-top',
+    'border-right',
+    'border-bottom',
+    'border-left',
+    'border-width',
+  ]) {
+    final raw = styles[key];
+    if (raw == null) continue;
+    final normalized = raw
+        .toLowerCase()
+        .replaceAll('!important', '')
+        .trim();
+    if (normalized.isEmpty ||
+        normalized == '0' ||
+        normalized == '0px' ||
+        normalized == 'none' ||
+        normalized == 'hidden' ||
+        normalized.contains('transparent') ||
+        _zeroBorderWidthPattern.hasMatch(normalized)) {
+      continue;
+    }
+    if (_nonZeroBorderWidthPattern.hasMatch(normalized) ||
+        normalized.contains('solid') ||
+        normalized.contains('dashed') ||
+        normalized.contains('dotted') ||
+        normalized.contains('double')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int _spanCount(dom.Element cell, String attr) =>
+    int.tryParse(cell.attributes[attr]?.trim() ?? '') ?? 1;
+
+bool _isEmptySpacerCell(dom.Element cell) {
+  if (cell.localName != 'td') return false;
+  if (_spanCount(cell, 'colspan') > 1 || _spanCount(cell, 'rowspan') > 1) {
+    return false;
+  }
+  if (cell.text.replaceAll(_invisibleSpacePattern, '').isNotEmpty) {
+    return false;
+  }
+  if (_hasVisibleBoxDecoration(cell)) return false;
+  for (final child in cell.querySelectorAll('*')) {
+    final tag = child.localName;
+    if (tag == 'img') {
+      if (!isHiddenMailImage(child)) return false;
+      continue;
+    }
+    if (const {
+      'table',
+      'hr',
+      'a',
+      'button',
+      'input',
+      'textarea',
+      'select',
+      'iframe',
+      'svg',
+      'video',
+      'audio',
+      'object',
+      'embed',
+      'ul',
+      'ol',
+      'dl',
+      'blockquote',
+      'pre',
+    }.contains(tag)) {
+      return false;
+    }
+    if (_hasVisibleBoxDecoration(child)) return false;
+  }
+  return true;
+}
+
+double? _parsePx(String? raw) {
+  if (raw == null) return null;
+  final cleaned = raw.trim().replaceAll('!important', '').trim();
+  final match = _pxValuePattern.firstMatch(cleaned);
+  return match == null ? null : double.tryParse(match.group(1)!);
+}
+
+double? _parsePercent(String? raw) {
+  if (raw == null) return null;
+  final cleaned = raw.trim().replaceAll('!important', '').trim();
+  final match = _percentValuePattern.firstMatch(cleaned);
+  return match == null ? null : double.tryParse(match.group(1)!);
+}
+
+int _spacerPaddingPx(List<dom.Element> spacers) {
+  var total = 0.0;
+  for (final cell in spacers) {
+    final styles = _parseInlineStyles(cell);
+    final widthRaw = styles['width'] ?? cell.attributes['width'];
+    final px = _parsePx(widthRaw);
+    if (px != null) {
+      total += px.clamp(0.0, 32.0);
+      continue;
+    }
+    final pct = _parsePercent(widthRaw);
+    if (pct != null && pct > 0 && pct <= 12) {
+      final maxPx = _parsePx(styles['max-width']);
+      total += maxPx != null ? maxPx.clamp(0.0, 20.0) : 12.0;
+    }
+  }
+  return total.round().clamp(0, 32);
+}
+
+List<dom.Element> _directTableRows(dom.Element table) {
+  final rows = <dom.Element>[];
+  for (final child in table.children) {
+    final tag = child.localName;
+    if (tag == 'tr') {
+      rows.add(child);
+    } else if (tag == 'thead' || tag == 'tbody' || tag == 'tfoot') {
+      for (final sectionChild in child.children) {
+        if (sectionChild.localName == 'tr') rows.add(sectionChild);
+      }
+    }
+  }
+  return rows;
+}
+
+bool _stripBlockDisplayOnTablePart(dom.Element element) {
+  final styles = _parseInlineStyles(element);
+  final display = styles['display']
+      ?.toLowerCase()
+      .replaceAll('!important', '')
+      .trim();
+  if (display == 'block' || display == 'inline-block') {
+    final updated = Map<String, String>.from(styles)..remove('display');
+    _writeInlineStyles(element, updated);
+    return true;
+  }
+  return false;
+}
+
+/// Normalizes email table layouts that Flutter's `HtmlWidget` squishes:
+/// - Strips leading/trailing empty spacer `<td>` columns (e.g., 3-column
+///   centering/gutter tables) that `HtmlTable` otherwise distributes equally.
+/// - Removes empty `<tr>` rows and `display: block` on `tbody`/`thead`/`tfoot`/`tr`
+///   so nested data tables stay intact.
+String normalizeMailHtmlForFlutter(String rawHtml) {
+  if (rawHtml.isEmpty || !_tableTagPattern.hasMatch(rawHtml)) return rawHtml;
+  final fullDoc = _fullDocumentTagPattern.hasMatch(rawHtml);
+  final dom.Document? document = fullDoc ? html.parse(rawHtml) : null;
+  final dom.DocumentFragment? fragment = fullDoc
+      ? null
+      : html.parseFragment(rawHtml);
+  final tables =
+      (document?.querySelectorAll('table') ??
+              fragment!.querySelectorAll('table'))
+          .reversed
+          .toList();
+  var changed = false;
+
+  for (final table in tables) {
+    for (final child in List<dom.Element>.from(table.children)) {
+      final tag = child.localName;
+      if (tag == 'thead' || tag == 'tbody' || tag == 'tfoot') {
+        if (_stripBlockDisplayOnTablePart(child)) changed = true;
+      }
+    }
+
+    final rows = <dom.Element>[];
+    for (final row in _directTableRows(table)) {
+      if (_stripBlockDisplayOnTablePart(row)) changed = true;
+      final cells = row.children
+          .where((c) => c.localName == 'td' || c.localName == 'th')
+          .toList();
+      if (cells.isEmpty &&
+          row.text.replaceAll(_invisibleSpacePattern, '').isEmpty) {
+        row.remove();
+        changed = true;
+        continue;
+      }
+      rows.add(row);
+    }
+    if (rows.isEmpty) continue;
+
+    final rowCells = rows
+        .map(
+          (row) => row.children
+              .where((c) => c.localName == 'td' || c.localName == 'th')
+              .toList(),
+        )
+        .toList();
+    if (rowCells.any(
+      (cells) => cells.any((cell) => _spanCount(cell, 'rowspan') > 1),
+    )) {
+      continue;
+    }
+    var colCount = 0;
+    for (final cells in rowCells) {
+      if (cells.length > colCount) colCount = cells.length;
+    }
+    if (colCount < 2) continue;
+
+    final normalRows = <List<dom.Element>>[];
+    final fullSpanBannerCells = <dom.Element>[];
+    var supportedGrid = true;
+    for (final cells in rowCells) {
+      if (cells.length == colCount &&
+          cells.every((cell) => _spanCount(cell, 'colspan') <= 1)) {
+        normalRows.add(cells);
+      } else if (cells.length == 1 &&
+          _spanCount(cells.single, 'colspan') == colCount) {
+        fullSpanBannerCells.add(cells.single);
+      } else {
+        supportedGrid = false;
+        break;
+      }
+    }
+    if (!supportedGrid || normalRows.isEmpty) continue;
+
+    var leftSpacers = 0;
+    while (leftSpacers < colCount - 1 &&
+        normalRows.every((cells) => _isEmptySpacerCell(cells[leftSpacers]))) {
+      leftSpacers++;
+    }
+    var rightSpacers = 0;
+    while (leftSpacers + rightSpacers < colCount - 1 &&
+        normalRows.every(
+          (cells) => _isEmptySpacerCell(cells[colCount - 1 - rightSpacers]),
+        )) {
+      rightSpacers++;
+    }
+    if (leftSpacers == 0 && rightSpacers == 0) continue;
+
+    final leftPadPx = leftSpacers > 0
+        ? _spacerPaddingPx(normalRows.first.sublist(0, leftSpacers))
+        : 0;
+    final rightPadPx = rightSpacers > 0
+        ? _spacerPaddingPx(
+            normalRows.first.sublist(colCount - rightSpacers, colCount),
+          )
+        : 0;
+
+    for (final cells in normalRows) {
+      for (var i = 0; i < leftSpacers; i++) {
+        cells[i].remove();
+      }
+      for (var i = colCount - rightSpacers; i < colCount; i++) {
+        cells[i].remove();
+      }
+      final remaining = cells.sublist(leftSpacers, colCount - rightSpacers);
+      if (leftPadPx > 0) {
+        final first = remaining.first;
+        final styles = Map<String, String>.from(_parseInlineStyles(first));
+        if (!styles.containsKey('padding') &&
+            !styles.containsKey('padding-left')) {
+          styles['padding-left'] = '${leftPadPx}px';
+          _writeInlineStyles(first, styles);
+        }
+      }
+      if (rightPadPx > 0) {
+        final last = remaining.last;
+        final styles = Map<String, String>.from(_parseInlineStyles(last));
+        if (!styles.containsKey('padding') &&
+            !styles.containsKey('padding-right')) {
+          styles['padding-right'] = '${rightPadPx}px';
+          _writeInlineStyles(last, styles);
+        }
+      }
+    }
+    final newColCount = colCount - leftSpacers - rightSpacers;
+    for (final bannerCell in fullSpanBannerCells) {
+      if (newColCount <= 1) {
+        bannerCell.attributes.remove('colspan');
+      } else {
+        bannerCell.attributes['colspan'] = '$newColCount';
+      }
+    }
+    changed = true;
+  }
+
+  if (!changed) return rawHtml;
+  return fullDoc ? document!.outerHtml : fragment!.outerHtml;
 }
