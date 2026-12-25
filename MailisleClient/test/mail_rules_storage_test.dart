@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mailisle/app_state.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/ui/mail_shell.dart';
 import 'package:mailisle/ui/mail_storage_dialog.dart';

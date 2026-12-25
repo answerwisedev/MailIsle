@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mailisle/app_state.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/ui/compose_dialog.dart';
 import 'package:mailisle/ui/message_reader.dart';

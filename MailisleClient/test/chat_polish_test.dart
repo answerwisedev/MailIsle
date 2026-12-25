@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:mailisle/app_state.dart';
 import 'package:mailisle/main.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/ui/chat_bubble.dart';
