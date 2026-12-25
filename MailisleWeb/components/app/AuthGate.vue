@@ -239,6 +239,7 @@ async function handleSubmit() {
     <div class="mt-5 flex flex-wrap items-center justify-center gap-4 text-xs text-[#52635c]">
       <NuxtLink to="/" class="hover:underline">Home</NuxtLink>
       <a href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer" class="hover:underline">App Store</a>
+      <a href="https://play.google.com/store/apps/details?id=ac.answer.mailisle" target="_blank" rel="noopener noreferrer" class="hover:underline">Google Play</a>
       <NuxtLink to="/privacy" class="hover:underline">Privacy</NuxtLink>
       <NuxtLink to="/terms" class="hover:underline">Terms</NuxtLink>
       <NuxtLink to="/support" class="hover:underline">Support</NuxtLink>

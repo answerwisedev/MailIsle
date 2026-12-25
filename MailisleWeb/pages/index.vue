@@ -55,8 +55,9 @@ useHead({
         </p>
         <div class="actions">
           <a class="button primary" href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">App Store (iOS &amp; macOS)</a>
+          <a class="button primary" href="https://play.google.com/store/apps/details?id=ac.answer.mailisle" target="_blank" rel="noopener noreferrer">Google Play (Android)</a>
           <NuxtLink class="button" to="/app">Open Web App</NuxtLink>
-          <a class="button" href="https://github.com/answerwisedev/MailIsle/releases/latest" target="_blank" rel="noopener noreferrer">Desktop &amp; Android</a>
+          <a class="button" href="https://github.com/answerwisedev/MailIsle/releases/latest" target="_blank" rel="noopener noreferrer">Desktop &amp; APK</a>
         </div>
       </div>
       <figure class="preview">
@@ -126,9 +127,12 @@ useHead({
           <a class="button primary" href="https://apps.apple.com/app/id6846308443" target="_blank" rel="noopener noreferrer">Download on App Store</a>
         </article>
         <article class="choice">
-          <h3>Android, Windows &amp; Linux</h3>
-          <p>Download signed Android APK (with FCM push), Windows x64, Linux x64, macOS zip, and Server JAR with SHA-256 checksums.</p>
-          <a class="button" href="https://github.com/answerwisedev/MailIsle/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+          <h3>Android</h3>
+          <p>Live on Google Play with native FCM push alerts, Material 3 adaptive UI, and swipe-to-archive with Undo. Signed APKs are also available on GitHub Releases.</p>
+          <div class="actions">
+            <a class="button primary" href="https://play.google.com/store/apps/details?id=ac.answer.mailisle" target="_blank" rel="noopener noreferrer">Get it on Google Play</a>
+            <a class="button" href="https://github.com/answerwisedev/MailIsle/releases/latest" target="_blank" rel="noopener noreferrer">APK &amp; Desktop</a>
+          </div>
         </article>
         <article class="choice">
           <h3>Web Client</h3>
