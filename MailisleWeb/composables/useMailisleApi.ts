@@ -47,6 +47,8 @@ import type {
   ScheduledSendView,
   SendInput,
   SendResult,
+  SocialAuthPollView,
+  SocialAuthStartView,
   SystemCapabilities,
   SystemStatus,
   TranslateResult,
@@ -195,6 +197,17 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         method: 'POST',
         auth: false,
         body: { username, password }
+      }),
+    startSocialAuth: (provider: string) =>
+      request<SocialAuthStartView>('/api/v1/auth/social/start', {
+        method: 'POST',
+        auth: false,
+        body: { provider }
+      }),
+    pollSocialAuth: (flowId: string) =>
+      request<SocialAuthPollView>(`/api/v1/auth/social/flows/${encodeURIComponent(flowId)}`, {
+        auth: false,
+        timeoutMs: 15_000
       }),
     me: () => request<Owner>('/api/v1/auth/me'),
     logout: () => request<boolean>('/api/v1/auth/logout', { method: 'POST' }),

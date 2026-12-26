@@ -60,11 +60,12 @@ internal class ResponseCache<T : Any>(private val mapper: ObjectMapper, private 
 @RequestMapping("/api/v1")
 class SystemController(private val auth: AuthService, private val oauth: OAuthProviders, private val discovery: MailboxDiscovery,
     private val gateways: GatewayRegistry, private val mobilePush: MobilePush? = null, private val translator: MailTranslateService? = null,
-    private val aiAssistant: MailAiService? = null) {
+    private val aiAssistant: MailAiService? = null, private val socialAuth: SocialAuthService? = null) {
     @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.0"))
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
         "allowRegistration" to auth.allowRegistration(),
+        "socialProviders" to (socialAuth?.configuredProviders() ?: emptyList<String>()),
     ))
     @GetMapping("/system/capabilities") fun capabilities() = ApiResponse(data = mapOf(
         "mailProtocols" to gateways.protocols(),

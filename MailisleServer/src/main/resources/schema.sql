@@ -355,3 +355,24 @@ CREATE TABLE IF NOT EXISTS mail_storage_policy (
     max_mib INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (owner_id) REFERENCES app_owner(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS app_owner_identity (
+    provider VARCHAR(20) NOT NULL,
+    subject VARCHAR(255) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    email VARCHAR(254),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (provider, subject),
+    FOREIGN KEY (owner_id) REFERENCES app_owner(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS social_auth_flow (
+    id VARCHAR(64) PRIMARY KEY,
+    state_hash VARCHAR(64) NOT NULL UNIQUE,
+    provider VARCHAR(20) NOT NULL,
+    verifier_cipher TEXT NOT NULL,
+    flow_status VARCHAR(30) NOT NULL,
+    auth_json_cipher TEXT,
+    error_message VARCHAR(300),
+    expires_at BIGINT NOT NULL
+);

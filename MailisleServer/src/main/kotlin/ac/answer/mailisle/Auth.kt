@@ -116,6 +116,7 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         jdbc.update("DELETE FROM oauth_grant WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM send_attempt WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM mail_account WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM app_owner_identity WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM app_session WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM app_owner WHERE id=?", ownerId)
     }
@@ -153,6 +154,8 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         if (counters.size > 10_000) counters.clear()
     }
     private val dummyHash = encoder.encode(randomToken())
+
+    internal fun issueSession(owner: Owner): AuthView = createSession(owner)
 
     private fun createSession(owner: Owner): AuthView {
         val token = randomToken()

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { createMailisleApiClient, MailisleApiError, type MailisleApiClient } from '~/composables/useMailisleApi'
-import type { Owner, SystemCapabilities } from '~/types/mailisle'
+import type { AuthView, Owner, SystemCapabilities } from '~/types/mailisle'
 
 const SESSION_KEY = 'mailisle_web_session_v1'
 const API_BASE_KEY = 'mailisle_web_api_base_v1'
@@ -21,6 +21,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
   const owner = ref<Owner | null>(null)
   const initialized = ref<boolean | null>(null)
   const allowRegistration = ref<boolean>(false)
+  const socialProviders = ref<string[]>([])
   const capabilities = ref<SystemCapabilities | null>(null)
   const checking = ref<boolean>(false)
   const statusError = ref<string | null>(null)
@@ -110,6 +111,9 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
       const status = await api.getStatus()
       initialized.value = status.initialized
       allowRegistration.value = Boolean(status.allowRegistration)
+      socialProviders.value = Array.isArray(status.socialProviders)
+        ? status.socialProviders.map((p) => String(p).toLowerCase())
+        : []
 
       if (token.value) {
         try {
@@ -151,6 +155,12 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     capabilities.value = await api.getCapabilities().catch(() => null)
   }
 
+  async function completeSocialAuth(view: AuthView): Promise<void> {
+    persistSession({ token: view.token, expiresAt: view.expiresAt, owner: view.owner })
+    initialized.value = true
+    capabilities.value = await api.getCapabilities().catch(() => null)
+  }
+
   async function deleteOwnerAccount(password: string): Promise<void> {
     await api.deleteOwnerAccount(password)
     clearSession()
@@ -171,6 +181,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     owner,
     initialized,
     allowRegistration,
+    socialProviders,
     capabilities,
     checking,
     statusError,
@@ -180,6 +191,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     hydrate,
     login,
     register,
+    completeSocialAuth,
     setup,
     logout,
     deleteOwnerAccount,

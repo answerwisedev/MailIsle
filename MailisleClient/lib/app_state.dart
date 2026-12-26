@@ -94,6 +94,7 @@ class AppState extends ChangeNotifier {
   double readerFontScale = 1.0;
   String? error, selectedAccountId, selectedMessageId;
   List<MailAccount> accounts = [];
+  List<String> socialProviders = const [];
   int _accountMutationRevision = 0;
   final _accountSnapshots =
       Expando<({int version, String? payload, String? etag})>();
@@ -469,6 +470,7 @@ class AppState extends ChangeNotifier {
         final status = await _serverStatus(api);
         initialized = status.initialized;
         allowRegistration = status.allowRegistration;
+        socialProviders = status.socialProviders;
       }
     } catch (e) {
       error = e.toString();
@@ -481,6 +483,7 @@ class AppState extends ChangeNotifier {
             final status = await _serverStatus(api);
             initialized = status.initialized;
             allowRegistration = status.allowRegistration;
+            socialProviders = status.socialProviders;
           } catch (_) {
             // Keep the original session error if the setup status is unavailable.
           }
@@ -492,15 +495,24 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<({bool initialized, bool allowRegistration})> _serverStatus(
-    ApiClient client,
-  ) async {
+  Future<
+    ({bool initialized, bool allowRegistration, List<String> socialProviders})
+  >
+  _serverStatus(ApiClient client) async {
     if (_verifiedLoginServer == client.baseUrl) _verifiedLoginServer = null;
     final status = await client.request('GET', '/system/status') as Json;
     final ready = status['initialized'] as bool? ?? true;
     final canRegister = status['allowRegistration'] == true;
+    final social = ((status['socialProviders'] as List?) ?? const [])
+        .map((e) => e.toString().toLowerCase())
+        .where((e) => e == 'google' || e == 'apple')
+        .toList(growable: false);
     if (ready || canRegister) _verifiedLoginServer = client.baseUrl;
-    return (initialized: ready, allowRegistration: canRegister);
+    return (
+      initialized: ready,
+      allowRegistration: canRegister,
+      socialProviders: List<String>.unmodifiable(social),
+    );
   }
 
   bool canReuseLoginServer(String value) {
@@ -525,6 +537,7 @@ class AppState extends ChangeNotifier {
         if (authenticated || serverUrl != currentServer) return;
         initialized = status.initialized;
         allowRegistration = status.allowRegistration;
+        socialProviders = status.socialProviders;
         offline = false;
         notifyListeners();
       } catch (_) {
@@ -538,7 +551,12 @@ class AppState extends ChangeNotifier {
   Future<void> connect(String value) async {
     final normalized = normalizeServerUrl(value);
     final next = _apiFactory(normalized);
-    final ({bool initialized, bool allowRegistration}) statusOnServer;
+    final ({
+      bool initialized,
+      bool allowRegistration,
+      List<String> socialProviders,
+    })
+    statusOnServer;
     try {
       statusOnServer = await _serverStatus(next);
     } catch (_) {
@@ -556,11 +574,37 @@ class AppState extends ChangeNotifier {
     serverUrl = normalized;
     initialized = statusOnServer.initialized;
     allowRegistration = statusOnServer.allowRegistration;
+    socialProviders = statusOnServer.socialProviders;
     await storage.setPreference('serverUrl', serverUrl);
     error = null;
     offline = false;
     notifyListeners();
   }
+
+  Future<({String flowId, String authorizeUrl})> startSocialAuth(
+    String provider,
+  ) async {
+    final data =
+        await api.request(
+              'POST',
+              '/auth/social/start',
+              body: {'provider': provider},
+            )
+            as Json;
+    return (
+      flowId: data['flowId'] as String,
+      authorizeUrl: data['authorizeUrl'] as String,
+    );
+  }
+
+  Future<Json> pollSocialAuth(String flowId) async =>
+      await api.request(
+            'GET',
+            '/auth/social/flows/${Uri.encodeComponent(flowId)}',
+          )
+          as Json;
+
+  Future<void> completeSocialAuth(Json authData) => _applyAuthResult(authData);
 
   Future<void> authenticate(
     String name,

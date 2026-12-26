@@ -8,7 +8,7 @@ import org.springframework.scheduling.annotation.EnableScheduling
 
 @SpringBootApplication
 @EnableScheduling
-@EnableConfigurationProperties(MailProperties::class, OAuthProperties::class, TranslateProperties::class, AiProperties::class)
+@EnableConfigurationProperties(MailProperties::class, OAuthProperties::class, SocialAuthProperties::class, TranslateProperties::class, AiProperties::class)
 class MailApplication
 
 fun main(args: Array<String>) { runApplication<MailApplication>(*args) }

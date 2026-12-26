@@ -23,6 +23,8 @@ class _AuthScreenState extends State<AuthScreen> {
       _setup = TextEditingController();
   bool _bound = false, _busy = false, _obscure = true, _registerMode = false;
   String? _error;
+  String? _socialProvider;
+  bool _socialCancelled = false;
 
   @override
   void didChangeDependencies() {
@@ -39,10 +41,77 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   void dispose() {
+    _socialCancelled = true;
     for (final c in [_server, _username, _password, _confirmPassword, _setup]) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _signInWithSocial(String provider) async {
+    final state = context.read<AppState>();
+    final locale = state.localeCode;
+    final address = _server.text;
+    setState(() {
+      _busy = true;
+      _socialProvider = provider;
+      _socialCancelled = false;
+      _error = null;
+    });
+    try {
+      if (!state.canReuseLoginServer(address)) await state.connect(address);
+      final started = await state.startSocialAuth(provider);
+      final launched = await launchUrl(
+        Uri.parse(started.authorizeUrl),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        throw ApiFailure(
+          trCode(locale, '无法打开浏览器完成登录', 'Unable to open browser for sign-in'),
+        );
+      }
+      final deadline = DateTime.now().add(const Duration(minutes: 5));
+      while (mounted && !_socialCancelled && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        if (!mounted || _socialCancelled) return;
+        final poll = await state.pollSocialAuth(started.flowId);
+        final status = poll['status'] as String? ?? '';
+        if (status == 'COMPLETED') {
+          final authData = poll['auth'] as Map<String, dynamic>?;
+          if (authData == null) {
+            throw ApiFailure(
+              trCode(locale, '未收到登录凭证，请重试', 'Missing auth payload, please retry'),
+            );
+          }
+          await state.completeSocialAuth(authData);
+          return;
+        }
+        if (status == 'FAILED' || status == 'EXPIRED') {
+          throw ApiFailure(
+            (poll['error'] as String?) ??
+                trCode(locale, '第三方登录未完成', 'Sign-in did not complete'),
+          );
+        }
+      }
+      if (mounted && !_socialCancelled) {
+        setState(
+          () => _error = trCode(
+            locale,
+            '浏览器登录已超时，请重试',
+            'Browser sign-in timed out. Please try again.',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted && !_socialCancelled) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _socialProvider = null;
+        });
+      }
+    }
   }
 
   Future<void> _openExternal(String url) async {
@@ -421,7 +490,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         const SizedBox(height: 24),
                         FilledButton(
                           onPressed: _busy ? null : _submit,
-                          child: _busy
+                          child: _busy && _socialProvider == null
                               ? const SizedBox(
                                   width: 20,
                                   height: 20,
@@ -437,6 +506,82 @@ class _AuthScreenState extends State<AuthScreen> {
                                       : t('登录', 'Sign In'),
                                 ),
                         ),
+                        if (!isSetup && state.socialProviders.isNotEmpty) ...[
+                          const SizedBox(height: 18),
+                          Row(
+                            children: [
+                              const Expanded(child: Divider()),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                child: Text(
+                                  t('或使用以下方式继续', 'or continue with'),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: muted,
+                                  ),
+                                ),
+                              ),
+                              const Expanded(child: Divider()),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          if (state.socialProviders.contains('apple'))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: OutlinedButton.icon(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _signInWithSocial('apple'),
+                                icon: const Icon(Icons.apple, size: 20),
+                                label: Text(
+                                  _socialProvider == 'apple'
+                                      ? t(
+                                          '正在等待 Apple 登录…',
+                                          'Waiting for Apple sign-in…',
+                                        )
+                                      : t(
+                                          '通过 Apple 登录',
+                                          'Continue with Apple',
+                                        ),
+                                ),
+                              ),
+                            ),
+                          if (state.socialProviders.contains('google'))
+                            OutlinedButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _signInWithSocial('google'),
+                              icon: const Icon(
+                                Icons.g_mobiledata_rounded,
+                                size: 24,
+                              ),
+                              label: Text(
+                                _socialProvider == 'google'
+                                    ? t(
+                                        '正在等待 Google 登录…',
+                                        'Waiting for Google sign-in…',
+                                      )
+                                    : t(
+                                        '通过 Google 登录',
+                                        'Continue with Google',
+                                      ),
+                              ),
+                            ),
+                          if (_socialProvider != null)
+                            Align(
+                              alignment: Alignment.center,
+                              child: TextButton(
+                                onPressed: () => setState(() {
+                                  _socialCancelled = true;
+                                  _busy = false;
+                                  _socialProvider = null;
+                                }),
+                                child: Text(t('取消浏览器登录', 'Cancel')),
+                              ),
+                            ),
+                        ],
                         const SizedBox(height: 18),
                         Text(
                           t(

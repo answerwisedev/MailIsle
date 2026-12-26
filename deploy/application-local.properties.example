@@ -39,3 +39,15 @@ mailisle.allowed-jmap-hosts=api.fastmail.com
 # mailisle.translate.api-key=REPLACE_IN_PRIVATE_CONFIG
 # Or opt in to Google's undocumented keyless endpoint, which has no service terms:
 # mailisle.translate.provider=google
+
+# Optional social sign-in (Google + Apple Sign-In for MailIsle app accounts).
+# When enabled on iOS/macOS alongside Google Sign-In, also configure Sign in with Apple
+# to satisfy App Store Review Guideline 4.8.
+# mailisle.auth.social.google.client-id=
+# mailisle.auth.social.google.client-secret=
+# mailisle.auth.social.google.redirect-uri=https://api.example.com/api/v1/auth/social/callback/google
+# mailisle.auth.social.apple.client-id=com.example.mailisle.web
+# mailisle.auth.social.apple.team-id=
+# mailisle.auth.social.apple.key-id=
+# mailisle.auth.social.apple.private-key=
+# mailisle.auth.social.apple.redirect-uri=https://api.example.com/api/v1/auth/social/callback/apple

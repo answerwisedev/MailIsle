@@ -7,6 +7,22 @@ export interface ApiResponse<T> {
 export interface SystemStatus {
   initialized: boolean
   allowRegistration?: boolean
+  socialProviders?: string[]
+}
+
+export interface SocialAuthStartView {
+  flowId: string
+  provider: string
+  authorizationUrl: string
+  expiresAt: number
+}
+
+export interface SocialAuthPollView {
+  flowId: string
+  provider: string
+  status: 'PENDING' | 'COMPLETED' | 'FAILED' | 'EXPIRED'
+  error?: string | null
+  auth?: AuthView | null
 }
 
 export interface OAuthProviderView {
