@@ -67,7 +67,7 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > app/release.jks
             printf '%s' "$ANDROID_KEY_PROPERTIES_B64" | base64 -d > key.properties
           fi
-      - name: Build release APK
+      - name: Build release APK & AAB
         working-directory: MailisleClient
         run: |
           flutter pub get
@@ -77,10 +77,14 @@ jobs:
           fi
           flutter build apk --release $EXTRA_ARGS
           cp build/app/outputs/flutter-apk/app-release.apk ../mailisle-android.apk
+          flutter build appbundle --release $EXTRA_ARGS
+          cp build/app/outputs/bundle/release/app-release.aab ../mailisle-android.aab
       - uses: actions/upload-artifact@v4
         with:
           name: mailisle-android-apk
-          path: mailisle-android.apk
+          path: |
+            mailisle-android.apk
+            mailisle-android.aab
 
   windows-bundle:
     name: Build Flutter Windows Bundle
