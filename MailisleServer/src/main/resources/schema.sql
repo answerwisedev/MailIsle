@@ -362,8 +362,7 @@ CREATE TABLE IF NOT EXISTS app_owner_identity (
     owner_id VARCHAR(36) NOT NULL,
     email VARCHAR(254),
     created_at BIGINT NOT NULL,
-    PRIMARY KEY (provider, subject),
-    FOREIGN KEY (owner_id) REFERENCES app_owner(id) ON DELETE CASCADE
+    PRIMARY KEY (provider, subject)
 );
 
 CREATE TABLE IF NOT EXISTS social_auth_flow (
