@@ -29,7 +29,7 @@ useHead({
         operatingSystem: 'iOS, macOS, Android, Windows, Linux, Web',
         url: `${siteUrl}/`,
         downloadUrl: 'https://apps.apple.com/app/id6846308443',
-        softwareVersion: '1.0.0',
+        softwareVersion: '1.0.1',
         license: 'https://www.apache.org/licenses/LICENSE-2.0',
         offers: {
           '@type': 'Offer',
