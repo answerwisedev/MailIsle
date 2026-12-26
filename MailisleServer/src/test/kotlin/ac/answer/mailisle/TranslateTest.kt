@@ -189,6 +189,46 @@ class TranslateTest {
     }
 
     @Test
+    fun `retrying a failed gateway translation reuses the request id so it is billed once`() {
+        val ids = mutableListOf<Pair<String, String>>()
+        val fail = AtomicInteger(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/translation/gateway/text") { exchange ->
+            val body = mapper.readValue(exchange.requestBody.readAllBytes(), Map::class.java)
+            ids.add("${body["sourceText"]}|${body["targetLanguage"]}|${body["taskCode"]}" to body["requestId"].toString())
+            val failed = fail.getAndDecrement() > 0
+            val bytes = mapper.writeValueAsBytes(
+                if (failed) mapOf("status" to "unknown")
+                else mapOf("status" to "succeeded", "sourceLanguage" to "en", "targetText" to "译文"),
+            )
+            exchange.sendResponseHeaders(if (failed) 504 else 200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            // A new service each time has no cache, like a second server or a restart.
+            fun translate(text: String, target: String = "zh-CN", task: String = "TASK_A") = MailTranslateService(
+                TranslateProperties(provider = "gateway", apiUrl = "http://127.0.0.1:${server.address.port}",
+                    apiKey = "ak_test", taskCode = task),
+                mapper,
+            ).translate(TranslateInput(text = text, targetLang = target))
+
+            assertThatThrownBy { translate("Hello") }.isInstanceOf(ApiException::class.java)
+            assertThat(translate("Hello").translatedText).isEqualTo("译文")
+            translate("Goodbye")
+            translate("Hello", target = "ja")
+            translate("Hello", task = "TASK_B")
+
+            assertThat(ids).hasSize(5)
+            assertThat(ids[0].second).isEqualTo(ids[1].second).matches("mi-[0-9a-f]{64}")
+            // Different text, language or task is a different request.
+            assertThat(ids.drop(1).map { it.second }).doesNotHaveDuplicates()
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `html translation preserves tags, inline styles, cid images, links, and code blocks`() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/api/translation/gateway/text") { exchange ->

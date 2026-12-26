@@ -24,7 +24,6 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
-import java.util.UUID
 
 @ConfigurationProperties("mailisle.translate")
 data class TranslateProperties(
@@ -432,13 +431,16 @@ class MailTranslateService(
         targetLang: String,
         sourceLang: String,
     ): Pair<String, String> {
-        val requestId = "mi-${UUID.randomUUID()}"
+        val source = sourceLang.ifBlank { "auto" }
+        // The gateway bills once per request id. Deriving it from the content means a retry after a
+        // timeout reuses the same request instead of paying for the same text again.
+        val requestId = "mi-${sha256(mapper.writeValueAsBytes(listOf(taskCode, source, targetLang, chunk)))}"
         val payload = mapper.writeValueAsString(
             mapOf(
                 "requestId" to requestId,
                 "taskCode" to taskCode,
                 "sourceText" to chunk,
-                "sourceLanguage" to sourceLang.ifBlank { "auto" },
+                "sourceLanguage" to source,
                 "targetLanguage" to targetLang,
             ),
         )
