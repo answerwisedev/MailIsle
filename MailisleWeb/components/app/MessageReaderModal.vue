@@ -39,6 +39,7 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 const mail = useMailStore()
+const { t, isZh } = useI18n()
 
 const showExternalImages = ref(true)
 const preferPlainText = ref(false)
@@ -87,7 +88,7 @@ const translating = ref(false)
 const showTranslated = ref(true)
 const translationResult = ref<TranslateResult | null>(null)
 const translateError = ref<string | null>(null)
-const translateTargetLang = ref<string>('zh-CN')
+const translateTargetLang = ref<string>(isZh.value ? 'zh-CN' : 'en')
 
 // AI Summary & Reply Draft state
 const summarizing = ref(false)
@@ -109,10 +110,11 @@ async function handleSummarize() {
     aiSummary.value = await auth.api.summarizeMail({
       subject: props.detail.summary.subject || '',
       from: formatAddress(props.detail.summary.from),
-      text: extractPlainForTranslate(props.detail)
+      text: extractPlainForTranslate(props.detail),
+      language: isZh.value ? 'zh-CN' : 'en-US'
     })
   } catch (err) {
-    aiSummaryError.value = err instanceof Error ? err.message : 'AI 摘要生成失败'
+    aiSummaryError.value = err instanceof Error ? err.message : t('Failed to generate AI summary', 'AI 摘要生成失败')
   } finally {
     summarizing.value = false
   }
@@ -123,7 +125,7 @@ async function handleAiReplyDraft(tone: string) {
   if (!props.detail || draftingAiReply.value) return
   let instruction = ''
   if (tone === 'CUSTOM') {
-    const input = window.prompt('告诉 AI 你想如何回复这封邮件：')
+    const input = window.prompt(t('Tell AI how you want to reply to this email:', '告诉 AI 你想如何回复这封邮件：'))
     if (!input || !input.trim()) return
     instruction = input.trim()
   }
@@ -134,14 +136,15 @@ async function handleAiReplyDraft(tone: string) {
       from: props.detail.summary.from?.email || '',
       text: extractPlainForTranslate(props.detail),
       tone,
-      instruction
+      instruction,
+      language: isZh.value ? 'zh-CN' : 'en-US'
     })
     if (res.draftText) {
       quickReplyText.value = res.draftText
-      mail.showToast('已生成 AI 回复草稿，请核对后发送', 'success')
+      mail.showToast(t('AI reply draft generated. Please review before sending.', '已生成 AI 回复草稿，请核对后发送'), 'success')
     }
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : 'AI 拟回复失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to generate AI reply', 'AI 拟回复失败'), 'error')
   } finally {
     draftingAiReply.value = false
   }
@@ -160,7 +163,7 @@ const displayedPlainBody = computed(() => {
   if (showingTranslation.value && translationResult.value?.translatedText) {
     return translationResult.value.translatedText
   }
-  return props.detail?.bodyText || '(无正文内容)'
+  return props.detail?.bodyText || t('(No body content)', '(无正文内容)')
 })
 
 function extractPlainForTranslate(detail: MessageDetail): string {
@@ -200,7 +203,7 @@ async function handleTranslate(targetLang?: string) {
     })
     showTranslated.value = true
   } catch (err) {
-    translateError.value = err instanceof Error ? err.message : '翻译失败，请稍后重试'
+    translateError.value = err instanceof Error ? err.message : t('Translation failed, please try again later', '翻译失败，请稍后重试')
   } finally {
     translating.value = false
   }
@@ -260,7 +263,7 @@ const historyParticipants = computed<MailAddress[]>(() => {
 })
 
 function normalizeSubjectKey(s: string): string {
-  return (s || '').trim().replace(/^((re|fwd?|fw|回复|转发)\s*[:：]\s*)+/gi, '').trim().toLowerCase()
+  return (s || '').trim().replace(/^((re|fwd?|fw|\u56de\u590d|\u8f6c\u53d1)\s*[:：]\s*)+/gi, '').trim().toLowerCase()
 }
 
 const sameSubjectSiblings = computed(() => {
@@ -302,7 +305,7 @@ async function loadHistoryFor(email: string) {
   try {
     historyData.value = await mail.getContactHistory(target, props.detail?.summary.subject, 80)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '加载往来历史失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to load contact history', '加载往来历史失败'), 'error')
   } finally {
     historyLoading.value = false
   }
@@ -324,7 +327,7 @@ async function openHistoryItem(item: ContactHistoryItem) {
     historyBackStack.value.push(prev)
     emit('selectDetail', loaded)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '打开历史邮件失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to open history message', '打开历史邮件失败'), 'error')
   }
 }
 
@@ -338,7 +341,7 @@ async function openThreadSibling(summaryId: string) {
     threadExpanded.value = false
     emit('selectDetail', loaded)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '打开同主题邮件失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to open thread message', '打开同主题邮件失败'), 'error')
   }
 }
 
@@ -373,7 +376,12 @@ async function searchRemoteOlderHistory() {
       }
     }
     historyRemoteExtras.value = [...historyRemoteExtras.value, ...found]
-    mail.showToast(found.length ? `已从远端拉取 ${found.length} 封更早邮件` : '暂未发现更多远端历史邮件', 'info')
+    mail.showToast(
+      found.length
+        ? t(`Fetched ${found.length} older message(s) from server`, `已从远端拉取 ${found.length} 封更早邮件`)
+        : t('No older messages found on server', '暂未发现更多远端历史邮件'),
+      'info'
+    )
   } finally {
     historySearchingRemote.value = false
   }
@@ -392,9 +400,10 @@ async function sendQuickReply() {
       ? (props.detail.to[0]?.email || props.detail.summary.from.email)
       : (props.detail.summary.replyTo?.[0]?.email || props.detail.summary.from.email)
     const rawSubj = (props.detail.summary.subject || '').trim()
-    const subject = /^(re|回复)\s*[:：]/i.test(rawSubj) ? rawSubj : `Re: ${rawSubj || '(无主题)'}`
+    const subject = /^(re|\u56de\u590d)\s*[:：]/i.test(rawSubj) ? rawSubj : `Re: ${rawSubj || t('(No subject)', '(无主题)')}`
     const sig = mail.getSignatureForSender(acc.id, acc.email)
-    const quote = `\n\n—— 原始邮件 ——\n> ${(props.detail.bodyText || '').replace(/\n/g, '\n> ')}`
+    const quoteHeader = t('\n\n--- Original Message ---\n> ', '\n\n—— 原始邮件 ——\n> ')
+    const quote = `${quoteHeader}${(props.detail.bodyText || '').replace(/\n/g, '\n> ')}`
     const bodyText = sig ? `${text}\n\n-- \n${sig}${quote}` : `${text}${quote}`
     await mail.sendMailSafe({
       accountId: acc.id,
@@ -412,7 +421,7 @@ async function sendQuickReply() {
       loadHistoryFor(historyActiveEmail.value)
     }
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '快速回复失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Quick reply failed', '快速回复失败'), 'error')
   } finally {
     quickReplySending.value = false
   }
@@ -438,7 +447,7 @@ async function toggleLabelOnMessage(labelId: string) {
   try {
     await mail.setMessageLabels(id, Array.from(current))
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '更新标签失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to update labels', '更新标签失败'), 'error')
   }
 }
 
@@ -449,7 +458,7 @@ async function handleDirectRsvp(status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED') {
     await mail.sendCalendarRsvp(props.detail.summary.id, status)
   } catch (err) {
     // Fall back to editable RSVP compose if provider rejects direct submission
-    mail.showToast(err instanceof Error ? err.message : '自动回执失败，已改为编辑回复', 'info')
+    mail.showToast(err instanceof Error ? err.message : t('Auto-RSVP failed, switched to editable reply', '自动回执失败，已改为编辑回复'), 'info')
     emit('rsvp', props.detail, status)
   } finally {
     rsvpSending.value = false
@@ -470,7 +479,7 @@ async function handleDownloadRawEml() {
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '导出 .eml 失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to export .eml', '导出 .eml 失败'), 'error')
   } finally {
     loadingRaw.value = false
   }
@@ -484,7 +493,7 @@ async function handleViewRawSource() {
     const text = await blob.text()
     rawSourceText.value = text.slice(0, 60_000)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '读取原始邮件头失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to load raw message headers', '读取原始邮件头失败'), 'error')
   } finally {
     loadingRaw.value = false
   }
@@ -503,7 +512,7 @@ async function handleUnsubscribe() {
       window.open(res.target, '_blank', 'noopener,noreferrer')
     }
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '退订请求失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Unsubscribe request failed', '退订请求失败'), 'error')
   } finally {
     unsubscribing.value = false
   }
@@ -517,13 +526,17 @@ const authBadge = computed(() => {
   if (values.some(v => v === 'fail')) {
     return {
       ok: false,
-      label: `安全提示：发件认证异常（SPF:${status.spf || '-'} DKIM:${status.dkim || '-'} DMARC:${status.dmarc || '-'}）`
+      label: t(
+        `Security notice: sender auth failed (SPF:${status.spf || '-'} DKIM:${status.dkim || '-'} DMARC:${status.dmarc || '-'})`,
+        `安全提示：发件认证异常（SPF:${status.spf || '-'} DKIM:${status.dkim || '-'} DMARC:${status.dmarc || '-'}）`
+      )
     }
   }
   if (values.some(v => v === 'pass')) {
+    const details = [status.spf && `SPF:${status.spf}`, status.dkim && `DKIM:${status.dkim}`, status.dmarc && `DMARC:${status.dmarc}`].filter(Boolean).join(' · ')
     return {
       ok: true,
-      label: `已验证发件域（${[status.spf && `SPF:${status.spf}`, status.dkim && `DKIM:${status.dkim}`, status.dmarc && `DMARC:${status.dmarc}`].filter(Boolean).join(' · ')}）`
+      label: t(`Verified sender domain (${details})`, `已验证发件域（${details}）`)
     }
   }
   return null
@@ -636,9 +649,9 @@ const detectedOtp = computed(() => {
 async function copyOtp(code: string) {
   try {
     await navigator.clipboard.writeText(code)
-    mail.showToast(`已复制验证码：${code}`, 'success')
+    mail.showToast(t(`Copied verification code: ${code}`, `已复制验证码：${code}`), 'success')
   } catch {
-    mail.showToast(`验证码：${code}`, 'info')
+    mail.showToast(t(`Verification code: ${code}`, `验证码：${code}`), 'info')
   }
 }
 
@@ -706,22 +719,22 @@ async function handlePreview(att: AttachmentView) {
           class="font-semibold hover:underline"
           @click="popHistoryBack"
         >
-          ← 返回上一封：{{ historyBackStack[historyBackStack.length - 1]?.summary.subject || '(无主题)' }}
+          {{ t('← Back to previous: ', '← 返回上一封：') }}{{ historyBackStack[historyBackStack.length - 1]?.summary.subject || t('(No subject)', '(无主题)') }}
         </button>
       </div>
       <!-- Header -->
       <div class="flex items-start justify-between gap-4 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-4">
         <div class="min-w-0 flex-1">
           <h2 class="truncate text-lg font-bold text-[#142e2a]">
-            {{ displayedSubject || (loading ? '正在加载邮件正文…' : '邮件正文') }}
+            {{ displayedSubject || (loading ? t('Loading message…', '正在加载邮件正文…') : t('Message', '邮件正文')) }}
           </h2>
           <div v-if="detail" class="mt-1.5 space-y-0.5 text-xs text-[#52635c]">
-            <div><strong>发件人：</strong>{{ formatAddress(detail.summary.from) }}</div>
+            <div><strong>{{ t('From: ', '发件人：') }}</strong>{{ formatAddress(detail.summary.from) }}</div>
             <div v-if="detail.to?.length">
-              <strong>收件人：</strong>{{ detail.to.map(formatAddress).join('、') }}
+              <strong>{{ t('To: ', '收件人：') }}</strong>{{ detail.to.map(formatAddress).join(isZh ? '、' : ', ') }}
             </div>
             <div v-if="detail.cc?.length">
-              <strong>抄送：</strong>{{ detail.cc.map(formatAddress).join('、') }}
+              <strong>{{ t('Cc: ', '抄送：') }}</strong>{{ detail.cc.map(formatAddress).join(isZh ? '、' : ', ') }}
             </div>
             <div class="flex flex-wrap items-center gap-1.5 pt-1" v-if="assignedLabels.length > 0">
               <span
@@ -734,9 +747,9 @@ async function handlePreview(att: AttachmentView) {
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-3 pt-0.5">
-              <span><strong>时间：</strong>{{ formatMailTime(detail.summary.receivedAt) }}</span>
-              <span><strong>邮箱：</strong>{{ detail.summary.accountName }}（{{ detail.summary.accountEmail }}）</span>
-              <span><strong>文件夹：</strong>{{ detail.summary.folder }}</span>
+              <span><strong>{{ t('Date: ', '时间：') }}</strong>{{ formatMailTime(detail.summary.receivedAt) }}</span>
+              <span><strong>{{ t('Account: ', '邮箱：') }}</strong>{{ detail.summary.accountName }} ({{ detail.summary.accountEmail }})</span>
+              <span><strong>{{ t('Folder: ', '文件夹：') }}</strong>{{ detail.summary.folder }}</span>
               <span
                 v-if="authBadge"
                 class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
@@ -752,7 +765,7 @@ async function handlePreview(att: AttachmentView) {
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('close')"
         >
-          关闭
+          {{ t('Close', '关闭') }}
         </button>
       </div>
 
@@ -763,42 +776,42 @@ async function handlePreview(att: AttachmentView) {
           class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b]"
           @click="emit('reply', detail)"
         >
-          回复
+          {{ t('Reply', '回复') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#145a46] bg-[#eef8f1] px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#d9eadf]"
           @click="toggleHistorySidebar"
         >
-          {{ showHistorySidebar ? '收起往来历史' : '往来历史' }}
+          {{ showHistorySidebar ? t('Hide History', '收起往来历史') : t('History', '往来历史') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#145a46] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
           @click="emit('replyAll', detail)"
         >
-          回复全部
+          {{ t('Reply All', '回复全部') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('forward', detail)"
         >
-          转发
+          {{ t('Forward', '转发') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('toggleSeen', detail)"
         >
-          {{ detail.summary.unread ? '标为已读' : '标为未读' }}
+          {{ detail.summary.unread ? t('Mark Read', '标为已读') : t('Mark Unread', '标为未读') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('toggleStar', detail)"
         >
-          {{ detail.summary.starred ? '★ 已收藏' : '☆ 收藏' }}
+          {{ detail.summary.starred ? t('★ Starred', '★ 已收藏') : t('☆ Star', '☆ 收藏') }}
         </button>
         <button
           type="button"
@@ -807,7 +820,7 @@ async function handlePreview(att: AttachmentView) {
           :disabled="summarizing"
           @click="handleSummarize"
         >
-          {{ summarizing ? '摘要中…' : aiSummary ? '收起摘要' : '✨ AI 摘要' }}
+          {{ summarizing ? t('Summarizing…', '摘要中…') : aiSummary ? t('Hide Summary', '收起摘要') : t('✨ AI Summary', '✨ AI 摘要') }}
         </button>
         <button
           type="button"
@@ -816,7 +829,7 @@ async function handlePreview(att: AttachmentView) {
           :disabled="translating"
           @click="toggleTranslate"
         >
-          {{ translating ? '翻译中…' : showingTranslation ? '查看原文' : '翻译' }}
+          {{ translating ? t('Translating…', '翻译中…') : showingTranslation ? t('Show Original', '查看原文') : t('Translate', '翻译') }}
         </button>
         <button
           v-if="detail.bodyHtml"
@@ -824,13 +837,13 @@ async function handlePreview(att: AttachmentView) {
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
           @click="preferPlainText = !preferPlainText"
         >
-          {{ preferPlainText ? 'HTML' : '纯文本' }}
+          {{ preferPlainText ? 'HTML' : t('Plain Text', '纯文本') }}
         </button>
         <div class="inline-flex items-center rounded-lg border border-[#c3d3c6] bg-white">
           <button
             type="button"
             class="px-2 py-1.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
-            title="缩小阅读字号"
+            :title="t('Decrease font size', '缩小阅读字号')"
             :disabled="readerFontScale <= 0.9"
             @click="adjustFontScale(-0.1)"
           >
@@ -840,7 +853,7 @@ async function handlePreview(att: AttachmentView) {
           <button
             type="button"
             class="px-2 py-1.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
-            title="放大阅读字号"
+            :title="t('Increase font size', '放大阅读字号')"
             :disabled="readerFontScale >= 1.3"
             @click="adjustFontScale(0.1)"
           >
@@ -853,7 +866,7 @@ async function handlePreview(att: AttachmentView) {
             class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
             @click="showLabelMenu = !showLabelMenu"
           >
-            标签 ▾
+            {{ t('Labels ▾', '标签 ▾') }}
           </button>
           <div
             v-if="showLabelMenu"
@@ -880,7 +893,7 @@ async function handlePreview(att: AttachmentView) {
           :disabled="loadingRaw"
           @click="handleDownloadRawEml"
         >
-          导出 .eml
+          {{ t('Export .eml', '导出 .eml') }}
         </button>
         <button
           type="button"
@@ -888,14 +901,14 @@ async function handlePreview(att: AttachmentView) {
           :disabled="loadingRaw"
           @click="handleViewRawSource"
         >
-          原始源码
+          {{ t('Raw Source', '原始源码') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
           @click="handlePrint"
         >
-          打印
+          {{ t('Print', '打印') }}
         </button>
         <div class="ml-auto flex flex-wrap items-center gap-1.5">
           <button
@@ -904,7 +917,7 @@ async function handlePreview(att: AttachmentView) {
             class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
             @click="emit('archive', detail)"
           >
-            归档
+            {{ t('Archive', '归档') }}
           </button>
           <button
             v-if="!detail.summary.inTrash"
@@ -912,7 +925,7 @@ async function handlePreview(att: AttachmentView) {
             class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
             @click="emit('spam', detail)"
           >
-            垃圾邮件
+            {{ t('Spam', '垃圾邮件') }}
           </button>
           <div class="relative">
             <button
@@ -920,14 +933,14 @@ async function handlePreview(att: AttachmentView) {
               class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
               @click="toggleMoveMenu"
             >
-              移动到 ▾
+              {{ t('Move to ▾', '移动到 ▾') }}
             </button>
             <div
               v-if="showMoveMenu"
               class="absolute right-0 z-20 mt-1 max-h-60 w-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
             >
-              <div v-if="loadingFolders" class="px-3 py-2 text-[#52635c]">加载文件夹…</div>
-              <div v-else-if="accountFolders.length === 0" class="px-3 py-2 text-[#52635c]">暂无可选文件夹</div>
+              <div v-if="loadingFolders" class="px-3 py-2 text-[#52635c]">{{ t('Loading folders…', '加载文件夹…') }}</div>
+              <div v-else-if="accountFolders.length === 0" class="px-3 py-2 text-[#52635c]">{{ t('No folders available', '暂无可选文件夹') }}</div>
               <button
                 v-for="folder in accountFolders"
                 :key="folder.path"
@@ -937,7 +950,7 @@ async function handlePreview(att: AttachmentView) {
                 @click="selectMoveFolder(folder.path)"
               >
                 <span class="truncate">{{ folder.name }}</span>
-                <span v-if="folder.path === detail.summary.folder" class="text-[10px] text-[#52635c]">当前</span>
+                <span v-if="folder.path === detail.summary.folder" class="text-[10px] text-[#52635c]">{{ t('Current', '当前') }}</span>
               </button>
             </div>
           </div>
@@ -947,7 +960,7 @@ async function handlePreview(att: AttachmentView) {
             class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
             @click="emit('trash', detail)"
           >
-            移入垃圾箱
+            {{ t('Move to Trash', '移入垃圾箱') }}
           </button>
           <template v-if="allowPermanentDelete && detail.summary.inTrash">
             <button
@@ -956,25 +969,28 @@ async function handlePreview(att: AttachmentView) {
               class="rounded-lg border border-[#d6907e] bg-[#fdf5f2] px-3 py-1.5 font-semibold text-[#8a3a26] hover:bg-[#f9e5de]"
               @click="confirmDelete = true"
             >
-              永久删除
+              {{ t('Delete Forever', '永久删除') }}
             </button>
             <div v-else class="flex items-center gap-1.5">
               <span class="max-w-xs break-words text-[#8a3a26]">
-                将从 {{ detail.summary.accountEmail }} 永久删除「{{ detail.summary.subject }}」，无法恢复。确认删除？
+                {{ t(
+                  `Permanently delete "${detail.summary.subject}" from ${detail.summary.accountEmail}? This cannot be undone.`,
+                  `将从 ${detail.summary.accountEmail} 永久删除「${detail.summary.subject}」，无法恢复。确认删除？`
+                ) }}
               </span>
               <button
                 type="button"
                 class="rounded-lg bg-[#a83824] px-2.5 py-1 font-semibold text-white hover:bg-[#8c2c1b]"
                 @click="emit('permanentDelete', detail)"
               >
-                确认永久删除
+                {{ t('Confirm Delete', '确认永久删除') }}
               </button>
               <button
                 type="button"
                 class="rounded-lg border border-[#c3d3c6] px-2 py-1 text-[#52635c]"
                 @click="confirmDelete = false"
               >
-                取消
+                {{ t('Cancel', '取消') }}
               </button>
             </div>
           </template>
@@ -986,13 +1002,13 @@ async function handlePreview(att: AttachmentView) {
         v-if="detail && detectedOtp"
         class="flex items-center justify-between gap-3 border-b border-[#b9d8c4] bg-[#eef8f1] px-5 py-2 text-xs text-[#145a46]"
       >
-        <span>检测到验证码：<strong class="font-mono text-sm tracking-wider">{{ detectedOtp }}</strong></span>
+        <span>{{ t('Verification code detected: ', '检测到验证码：') }}<strong class="font-mono text-sm tracking-wider">{{ detectedOtp }}</strong></span>
         <button
           type="button"
           class="rounded-lg bg-[#145a46] px-3 py-1 font-semibold text-white hover:bg-[#104b3b]"
           @click="copyOtp(detectedOtp)"
         >
-          复制验证码
+          {{ t('Copy Code', '复制验证码') }}
         </button>
       </div>
 
@@ -1001,14 +1017,14 @@ async function handlePreview(att: AttachmentView) {
         v-if="detail?.unsubscribe"
         class="flex items-center justify-between gap-3 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-2 text-xs text-[#52635c]"
       >
-        <span>这是一封订阅/通知邮件，发件方提供了标准退订通道。</span>
+        <span>{{ t('This is a subscription or notification email with a standard unsubscribe link.', '这是一封订阅/通知邮件，发件方提供了标准退订通道。') }}</span>
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1 font-semibold text-[#142e2a] hover:bg-[#e9f1e9] disabled:opacity-60"
           :disabled="unsubscribing"
           @click="handleUnsubscribe"
         >
-          {{ unsubscribing ? '提交中…' : detail.unsubscribe.oneClick ? '一键退订' : '退订此发件人' }}
+          {{ unsubscribing ? t('Submitting…', '提交中…') : detail.unsubscribe.oneClick ? t('One-Click Unsubscribe', '一键退订') : t('Unsubscribe', '退订此发件人') }}
         </button>
       </div>
 
@@ -1019,13 +1035,13 @@ async function handlePreview(att: AttachmentView) {
       >
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="space-y-0.5">
-            <div class="text-sm font-bold text-[#145a46]">📅 会议邀请：{{ detail.calendarInvite.summary }}</div>
+            <div class="text-sm font-bold text-[#145a46]">{{ t('📅 Calendar Invite: ', '📅 会议邀请：') }}{{ detail.calendarInvite.summary }}</div>
             <div v-if="detail.calendarInvite.start">
-              <strong>时间：</strong>{{ detail.calendarInvite.start }}
+              <strong>{{ t('Time: ', '时间：') }}</strong>{{ detail.calendarInvite.start }}
               <span v-if="detail.calendarInvite.end"> — {{ detail.calendarInvite.end }}</span>
             </div>
-            <div v-if="detail.calendarInvite.location"><strong>地点：</strong>{{ detail.calendarInvite.location }}</div>
-            <div v-if="detail.calendarInvite.organizer"><strong>组织者：</strong>{{ detail.calendarInvite.organizer }}</div>
+            <div v-if="detail.calendarInvite.location"><strong>{{ t('Location: ', '地点：') }}</strong>{{ detail.calendarInvite.location }}</div>
+            <div v-if="detail.calendarInvite.organizer"><strong>{{ t('Organizer: ', '组织者：') }}</strong>{{ detail.calendarInvite.organizer }}</div>
           </div>
           <div class="flex items-center gap-1.5">
             <button
@@ -1034,7 +1050,7 @@ async function handlePreview(att: AttachmentView) {
               :disabled="rsvpSending"
               @click="handleDirectRsvp('ACCEPTED')"
             >
-              {{ rsvpSending ? '回执中…' : '接受' }}
+              {{ rsvpSending ? t('Sending…', '回执中…') : t('Accept', '接受') }}
             </button>
             <button
               type="button"
@@ -1042,7 +1058,7 @@ async function handlePreview(att: AttachmentView) {
               :disabled="rsvpSending"
               @click="handleDirectRsvp('TENTATIVE')"
             >
-              待定
+              {{ t('Maybe', '待定') }}
             </button>
             <button
               type="button"
@@ -1050,7 +1066,7 @@ async function handlePreview(att: AttachmentView) {
               :disabled="rsvpSending"
               @click="handleDirectRsvp('DECLINED')"
             >
-              拒绝
+              {{ t('Decline', '拒绝') }}
             </button>
           </div>
         </div>
@@ -1061,13 +1077,13 @@ async function handlePreview(att: AttachmentView) {
         v-if="detail && !preferPlainText && sanitized.blockedExternalImages > 0 && !showExternalImages"
         class="flex items-center justify-between gap-3 border-b border-[#e5dec9] bg-[#fbf8ee] px-5 py-2 text-xs text-[#6e5624]"
       >
-        <span>为保护隐私，已默认拦截 {{ sanitized.blockedExternalImages }} 张外部远程图片。</span>
+        <span>{{ t(`Blocked ${sanitized.blockedExternalImages} remote image(s) to protect your privacy.`, `为保护隐私，已默认拦截 ${sanitized.blockedExternalImages} 张外部远程图片。`) }}</span>
         <button
           type="button"
           class="rounded-md border border-[#d7c89c] bg-white px-2.5 py-1 font-semibold text-[#5b451a] hover:bg-[#f5efd9]"
           @click="showExternalImages = true"
         >
-          显示外部图片
+          {{ t('Load Images', '显示外部图片') }}
         </button>
       </div>
 
@@ -1079,16 +1095,16 @@ async function handlePreview(att: AttachmentView) {
           class="mb-4 rounded-xl border border-[#bcd8c5] bg-[#eef8f1] p-3.5 text-xs text-[#142e2a]"
         >
           <div class="flex items-center justify-between gap-2">
-            <span class="font-bold text-[#145a46]">✨ AI 邮件摘要</span>
+            <span class="font-bold text-[#145a46]">{{ t('✨ AI Email Summary', '✨ AI 邮件摘要') }}</span>
             <button
               type="button"
               class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] text-[#52635c] hover:bg-[#e9f1e9]"
               @click="aiSummary = null; aiSummaryError = null; summarizing = false"
             >
-              收起
+              {{ t('Hide', '收起') }}
             </button>
           </div>
-          <div v-if="summarizing" class="mt-2 text-[#52635c]">正在提炼邮件要点与待办…</div>
+          <div v-if="summarizing" class="mt-2 text-[#52635c]">{{ t('Extracting key points and action items…', '正在提炼邮件要点与待办…') }}</div>
           <div v-else-if="aiSummaryError" class="mt-2 text-[#8a3a26]">{{ aiSummaryError }}</div>
           <div v-else-if="aiSummary" class="mt-2 space-y-2">
             <p class="text-sm font-semibold leading-relaxed text-[#142e2a]">{{ aiSummary.summary }}</p>
@@ -1114,7 +1130,7 @@ async function handlePreview(att: AttachmentView) {
         >
           <div class="flex flex-wrap items-center gap-2">
             <template v-if="translating">
-              <span class="font-semibold text-[#145a46]">正在翻译当前邮件…</span>
+              <span class="font-semibold text-[#145a46]">{{ t('Translating message…', '正在翻译当前邮件…') }}</span>
             </template>
             <template v-else-if="translateError">
               <span class="text-[#8a3a26]">{{ translateError }}</span>
@@ -1123,11 +1139,11 @@ async function handlePreview(att: AttachmentView) {
                 class="rounded-md border border-[#d6907e] bg-white px-2 py-0.5 font-semibold text-[#8a3a26] hover:bg-[#fdf5f2]"
                 @click="handleTranslate(translateTargetLang)"
               >
-                重试
+                {{ t('Retry', '重试') }}
               </button>
             </template>
             <template v-else-if="translationResult">
-              <span class="font-semibold text-[#145a46]">{{ showingTranslation ? '已译为' : '当前为原文' }}</span>
+              <span class="font-semibold text-[#145a46]">{{ showingTranslation ? t('Translated to', '已译为') : t('Viewing original', '当前为原文') }}</span>
               <select
                 :value="translateTargetLang"
                 :disabled="translating"
@@ -1143,10 +1159,10 @@ async function handlePreview(att: AttachmentView) {
                 class="rounded-md border border-[#b9cabd] bg-white px-2 py-0.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
                 @click="showTranslated = !showTranslated"
               >
-                {{ showingTranslation ? '查看原文' : '查看译文' }}
+                {{ showingTranslation ? t('Show Original', '查看原文') : t('Show Translation', '查看译文') }}
               </button>
               <span v-if="translationResult.truncated" class="text-[11px] text-[#52635c]">
-                · 已译前 16,000 字
+                {{ t('· Translated first 16,000 chars', '· 已译前 16,000 字') }}
               </span>
             </template>
           </div>
@@ -1155,12 +1171,12 @@ async function handlePreview(att: AttachmentView) {
             class="rounded-md border border-[#c3d3c6] bg-white px-2 py-0.5 text-xs text-[#52635c] hover:bg-[#e9f1e9]"
             @click="translationResult = null; translateError = null; translating = false; showTranslated = true"
           >
-            关闭
+            {{ t('Close', '关闭') }}
           </button>
         </div>
 
         <div v-if="loading" class="py-12 text-center text-sm text-[#52635c]">
-          正在从后端读取邮件正文…
+          {{ t('Loading message body from server…', '正在从后端读取邮件正文…') }}
         </div>
         <div v-else-if="error" class="rounded-xl border border-[#e3c4b8] bg-[#fdf5f2] p-4 text-sm text-[#8a3a26]">
           {{ error }}
@@ -1176,8 +1192,8 @@ async function handlePreview(att: AttachmentView) {
               class="flex w-full items-center justify-between px-3.5 py-2.5 font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
               @click="threadExpanded = !threadExpanded"
             >
-              <span>同主题往来 · 另有 {{ sameSubjectSiblings.length }} 封邮件</span>
-              <span class="text-[#52635c]">{{ threadExpanded ? '收起 ▲' : '展开 ▼' }}</span>
+              <span>{{ t(`Same-subject thread · ${sameSubjectSiblings.length} other message(s)`, `同主题往来 · 另有 ${sameSubjectSiblings.length} 封邮件`) }}</span>
+              <span class="text-[#52635c]">{{ threadExpanded ? t('Collapse ▲', '收起 ▲') : t('Expand ▼', '展开 ▼') }}</span>
             </button>
             <div v-if="threadExpanded" class="divide-y divide-[#e6ede7] border-t border-[#d4ded5] bg-white">
               <button
@@ -1212,7 +1228,7 @@ async function handlePreview(att: AttachmentView) {
           <!-- Attachments -->
           <div v-if="downloadableAttachments.length > 0" class="mt-6 border-t border-[#d4ded5] pt-4">
             <div class="mb-2 text-xs font-bold text-[#142e2a]">
-              附件（{{ downloadableAttachments.length }}）
+              {{ t(`Attachments (${downloadableAttachments.length})`, `附件（${downloadableAttachments.length}）`) }}
             </div>
             <div class="flex flex-wrap gap-2">
               <div
@@ -1231,7 +1247,7 @@ async function handlePreview(att: AttachmentView) {
                   :disabled="downloadingPart === att.part"
                   @click="handlePreview(att)"
                 >
-                  预览
+                  {{ t('Preview', '预览') }}
                 </button>
                 <button
                   type="button"
@@ -1239,7 +1255,7 @@ async function handlePreview(att: AttachmentView) {
                   :disabled="downloadingPart === att.part"
                   @click="handleDownload(att)"
                 >
-                  {{ downloadingPart === att.part ? '…' : '下载' }}
+                  {{ downloadingPart === att.part ? '…' : t('Download', '下载') }}
                 </button>
               </div>
             </div>
@@ -1248,13 +1264,13 @@ async function handlePreview(att: AttachmentView) {
           <!-- Inline attachment preview -->
           <div v-if="previewAttachment" class="mt-4 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3">
             <div class="mb-2 flex items-center justify-between text-xs font-semibold text-[#142e2a]">
-              <span>预览：{{ previewAttachment.name }}</span>
+              <span>{{ t('Preview: ', '预览：') }}{{ previewAttachment.name }}</span>
               <button
                 type="button"
                 class="text-[#52635c] hover:text-[#142e2a]"
                 @click="previewAttachment && URL.revokeObjectURL(previewAttachment.url); previewAttachment = null"
               >
-                关闭预览
+                {{ t('Close Preview', '关闭预览') }}
               </button>
             </div>
             <img
@@ -1267,7 +1283,7 @@ async function handlePreview(att: AttachmentView) {
               v-else
               :src="previewAttachment.url"
               class="h-[60vh] w-full rounded-lg border border-[#d4ded5] bg-white"
-              title="PDF 附件预览"
+              :title="t('PDF Attachment Preview', 'PDF 附件预览')"
             />
           </div>
         </template>
@@ -1278,13 +1294,13 @@ async function handlePreview(att: AttachmentView) {
         class="border-t border-[#d4ded5] bg-[#101916] p-4 text-xs text-[#d6e6de]"
       >
         <div class="mb-2 flex items-center justify-between">
-          <span class="font-semibold">原始邮件头与 MIME 源码（前 60 KB）</span>
+          <span class="font-semibold">{{ t('Raw Message Headers & MIME Source (first 60 KB)', '原始邮件头与 MIME 源码（前 60 KB）') }}</span>
           <button
             type="button"
             class="rounded border border-white/25 px-2 py-0.5 text-[11px] hover:bg-white/10"
             @click="rawSourceText = null"
           >
-            收起源码
+            {{ t('Hide Source', '收起源码') }}
           </button>
         </div>
         <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">{{ rawSourceText }}</pre>
@@ -1297,7 +1313,10 @@ async function handlePreview(att: AttachmentView) {
         <textarea
           v-model="quickReplyText"
           rows="1"
-          :placeholder="`快速回复给 ${detail.summary.from?.name || detail.summary.from?.email}… (⌘/Ctrl+Enter 发送)`"
+          :placeholder="t(
+            `Quick reply to ${detail.summary.from?.name || detail.summary.from?.email}… (⌘/Ctrl+Enter to send)`,
+            `快速回复给 ${detail.summary.from?.name || detail.summary.from?.email}… (⌘/Ctrl+Enter 发送)`
+          )"
           class="max-h-28 flex-1 resize-none rounded-xl border border-[#c3d3c6] bg-white px-3 py-2 text-xs text-[#142e2a] outline-none focus:border-[#145a46]"
           @keydown.meta.enter.prevent="sendQuickReply"
           @keydown.ctrl.enter.prevent="sendQuickReply"
@@ -1307,29 +1326,29 @@ async function handlePreview(att: AttachmentView) {
             type="button"
             class="rounded-lg border border-[#145a46] bg-[#eef8f1] px-2.5 py-2 text-xs font-semibold text-[#145a46] hover:bg-[#d9eadf] disabled:opacity-50"
             :disabled="draftingAiReply"
-            title="AI 根据邮件内容智能生成回复草稿"
+            :title="t('Generate a smart reply draft based on this message', 'AI 根据邮件内容智能生成回复草稿')"
             @click="showAiReplyMenu = !showAiReplyMenu"
           >
-            {{ draftingAiReply ? '拟稿中…' : '✨ AI 拟回复' }}
+            {{ draftingAiReply ? t('Drafting…', '拟稿中…') : t('✨ AI Reply', '✨ AI 拟回复') }}
           </button>
           <div
             v-if="showAiReplyMenu"
-            class="absolute bottom-full right-0 z-30 mb-1.5 w-40 rounded-xl border border-[#d4ded5] bg-white py-1 text-xs text-[#142e2a] shadow-xl"
+            class="absolute bottom-full right-0 z-30 mb-1.5 w-44 rounded-xl border border-[#d4ded5] bg-white py-1 text-xs text-[#142e2a] shadow-xl"
           >
-            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('POLITE_CONFIRM')">👍 礼貌确认</button>
-            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('ASK_DETAILS')">❓ 询问细节</button>
-            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('DECLINE')">🙏 委婉谢绝</button>
-            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('BRIEF')">⚡ 一句话回复</button>
-            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('CUSTOM')">✏️ 自定义要求…</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('POLITE_CONFIRM')">{{ t('👍 Polite Confirm', '👍 礼貌确认') }}</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('ASK_DETAILS')">{{ t('❓ Ask Details', '❓ 询问细节') }}</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('DECLINE')">{{ t('🙏 Politely Decline', '🙏 委婉谢绝') }}</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('BRIEF')">{{ t('⚡ Brief Reply', '⚡ 一句话回复') }}</button>
+            <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('CUSTOM')">{{ t('✏️ Custom Prompt…', '✏️ 自定义要求…') }}</button>
           </div>
         </div>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-2 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          title="展开完整写信器"
+          :title="t('Open full composer', '展开完整写信器')"
           @click="emit('reply', detail)"
         >
-          完整写信
+          {{ t('Full Compose', '完整写信') }}
         </button>
         <button
           type="button"
@@ -1337,7 +1356,7 @@ async function handlePreview(att: AttachmentView) {
           class="rounded-lg bg-[#145a46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#104b3b] disabled:opacity-50"
           @click="sendQuickReply"
         >
-          {{ quickReplySending ? '发送中…' : '回复' }}
+          {{ quickReplySending ? t('Sending…', '发送中…') : t('Reply', '回复') }}
         </button>
       </div>
       </div>
@@ -1350,7 +1369,7 @@ async function handlePreview(att: AttachmentView) {
         <div class="flex items-center justify-between border-b border-[#d4ded5] px-4 py-3">
           <div class="min-w-0">
             <div class="text-xs font-bold text-[#142e2a]">
-              往来历史 ({{ mergedHistoryEntries.length }})
+              {{ t(`Contact History (${mergedHistoryEntries.length})`, `往来历史 (${mergedHistoryEntries.length})`) }}
             </div>
             <div class="truncate text-[11px] text-[#52635c]">
               {{ historyActiveEmail }}
@@ -1380,7 +1399,7 @@ async function handlePreview(att: AttachmentView) {
 
         <div class="flex gap-1 border-b border-[#e6ede7] px-3 py-2 text-[11px]">
           <button
-            v-for="tab in [{ k: 'ALL', l: '全部' }, { k: 'IN', l: '收到' }, { k: 'OUT', l: '发出' }, { k: 'ATTACH', l: '含附件' }]"
+            v-for="tab in [{ k: 'ALL', l: t('All', '全部') }, { k: 'IN', l: t('Received', '收到') }, { k: 'OUT', l: t('Sent', '发出') }, { k: 'ATTACH', l: t('Attachments', '含附件') }]"
             :key="tab.k"
             type="button"
             class="rounded-md px-2 py-1 font-medium"
@@ -1393,10 +1412,10 @@ async function handlePreview(att: AttachmentView) {
 
         <div class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7] bg-white">
           <div v-if="historyLoading" class="p-6 text-center text-xs text-[#52635c]">
-            正在加载往来历史…
+            {{ t('Loading contact history…', '正在加载往来历史…') }}
           </div>
           <div v-else-if="filteredHistoryEntries.length === 0" class="p-6 text-center text-xs text-[#52635c]">
-            暂无匹配的往来邮件，可点击下方检索远端历史。
+            {{ t('No matching messages yet. Click below to search older messages on the server.', '暂无匹配的往来邮件，可点击下方检索远端历史。') }}
           </div>
           <button
             v-for="item in filteredHistoryEntries"
@@ -1412,15 +1431,15 @@ async function handlePreview(att: AttachmentView) {
                   class="rounded px-1.5 py-0.5 font-semibold"
                   :class="item.outgoing ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#edf2ee] text-[#52635c]'"
                 >
-                  {{ item.outgoing ? '发出' : '收到' }}
+                  {{ item.outgoing ? t('Sent', '发出') : t('Received', '收到') }}
                 </span>
-                <span v-if="item.summary.id === detail.summary.id" class="font-bold text-[#145a46]">当前</span>
-                <span v-else-if="item.sameSubject" class="text-[#145a46]">同主题</span>
+                <span v-if="item.summary.id === detail.summary.id" class="font-bold text-[#145a46]">{{ t('Current', '当前') }}</span>
+                <span v-else-if="item.sameSubject" class="text-[#145a46]">{{ t('Same Subject', '同主题') }}</span>
               </div>
               <span class="text-[#52635c]">{{ formatMailTime(item.summary.receivedAt) }}</span>
             </div>
             <div class="mt-1 line-clamp-2 text-xs font-semibold text-[#142e2a]">
-              {{ item.summary.subject || '(无主题)' }}
+              {{ item.summary.subject || t('(No subject)', '(无主题)') }}
             </div>
             <div class="mt-0.5 truncate text-[10px] text-[#52635c]">
               {{ item.summary.accountName }}
@@ -1435,7 +1454,7 @@ async function handlePreview(att: AttachmentView) {
             class="w-full rounded-lg border border-[#c3d3c6] bg-white px-3 py-1.5 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9] disabled:opacity-50"
             @click="searchRemoteOlderHistory"
           >
-            {{ historySearchingRemote ? '正在检索远端历史…' : '搜索远端更早历史' }}
+            {{ historySearchingRemote ? t('Searching server history…', '正在检索远端历史…') : t('Search Older Server History', '搜索远端更早历史') }}
           </button>
         </div>
       </aside>

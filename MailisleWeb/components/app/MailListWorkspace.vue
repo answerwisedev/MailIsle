@@ -11,6 +11,7 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 const mail = useMailStore()
+const { t } = useI18n()
 
 const filterUnread = ref(false)
 const filterStarred = ref(false)
@@ -58,7 +59,7 @@ async function onLabelFilterChange(id: string) {
     const results = await mail.getMessagesForLabel(id)
     if (filterLabelId.value === id && request === searchVersion) labelResults.value = results
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '加载标签邮件失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to load labeled messages', '加载标签邮件失败'), 'error')
   }
 }
 const batchBusy = ref(false)
@@ -72,10 +73,10 @@ async function handleMarkAllRead() {
   const targets = unreadInCurrentView.value
   const isInbox = (mail.selectedFolder || 'INBOX').toUpperCase() === 'INBOX'
   if (targets.length === 0 && !isInbox) {
-    mail.showToast('当前列表没有未读邮件', 'info')
+    mail.showToast(t('No unread messages in this view', '当前列表没有未读邮件'), 'info')
     return
   }
-  if (targets.length > 3 && !window.confirm(`确认将当前列表中的 ${targets.length} 封未读邮件全部标为已读？`)) {
+  if (targets.length > 3 && !window.confirm(t(`Mark all ${targets.length} unread messages in this view as read?`, `确认将当前列表中的 ${targets.length} 封未读邮件全部标为已读？`))) {
     return
   }
   markingAllRead.value = true
@@ -87,9 +88,9 @@ async function handleMarkAllRead() {
     if (isInbox) {
       await mail.markAllRead(mail.selectedMailAccountId).catch(() => {})
     }
-    mail.showToast('已全部标为已读', 'success')
+    mail.showToast(t('All marked as read', '已全部标为已读'), 'success')
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '全部标为已读失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to mark all as read', '全部标为已读失败'), 'error')
   } finally {
     markingAllRead.value = false
   }
@@ -116,16 +117,16 @@ async function emptyTrash() {
     const preview = await auth.api.trashPreview(account.id)
     if (trashAccount.value?.id !== account.id || trashAccount.value.updatedAt !== account.updatedAt ||
         mail.selectedFolder !== folder) return
-    const kept = preview.protectedCount ? `另有 ${preview.protectedCount} 封同时位于其他文件夹，将保留。` : ''
+    const kept = preview.protectedCount ? t(` ${preview.protectedCount} other messages also belong to another folder and will be kept.`, `另有 ${preview.protectedCount} 封同时位于其他文件夹，将保留。`) : ''
     if (!preview.count) {
-      mail.showToast(kept || '垃圾箱为空', 'info')
+      mail.showToast(kept || t('Trash is empty', '垃圾箱为空'), 'info')
       return
     }
-    if (!window.confirm(`清空 ${account.email} 的垃圾箱？将永久删除 ${preview.count} 封邮件，包括当前页面之外的邮件，无法撤销。${kept}`)) return
+    if (!window.confirm(t(`Empty trash for ${account.email}? This will permanently delete ${preview.count} messages, including those not shown on this page, and cannot be undone.${kept}`, `清空 ${account.email} 的垃圾箱？将永久删除 ${preview.count} 封邮件，包括当前页面之外的邮件，无法撤销。${kept}`))) return
     resetSearch()
     await mail.emptyTrash(account.id, preview.confirmation)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '清空结果未确认，请刷新核对', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Empty trash result unconfirmed. Please refresh to verify.', '清空结果未确认，请刷新核对'), 'error')
   } finally {
     batchBusy.value = false
   }
@@ -133,27 +134,27 @@ async function emptyTrash() {
 
 async function handleCreateFolder() {
   if (!mail.selectedMailAccountId) return
-  const name = window.prompt('请输入新建文件夹名称：')
+  const name = window.prompt(t('Enter new folder name:', '请输入新建文件夹名称：'))
   if (!name || !name.trim()) return
   try {
     await mail.createAccountFolder(mail.selectedMailAccountId, name.trim())
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '新建文件夹失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to create folder', '新建文件夹失败'), 'error')
   }
 }
 
 async function handleDeleteFolder() {
   if (!mail.selectedMailAccountId || !activeFolderObj.value) return
   if (activeFolderObj.value.role) {
-    mail.showToast('系统文件夹不允许删除', 'info')
+    mail.showToast(t('System folders cannot be deleted', '系统文件夹不允许删除'), 'info')
     return
   }
-  if (!window.confirm(`确认删除自定义文件夹「${activeFolderObj.value.name}」？`)) return
+  if (!window.confirm(t(`Delete custom folder "${activeFolderObj.value.name}"?`, `确认删除自定义文件夹「${activeFolderObj.value.name}」？`))) return
   try {
     await mail.deleteAccountFolder(mail.selectedMailAccountId, activeFolderObj.value.path)
     await mail.loadMailList(mail.selectedMailAccountId, 'INBOX')
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '删除文件夹失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to delete folder', '删除文件夹失败'), 'error')
   }
 }
 
@@ -189,7 +190,7 @@ async function runLocalFullTextSearch() {
     fullTextResults.value = results
     selectedIds.value = []
   } catch (err) {
-    if (current === searchVersion) mail.showToast(err instanceof Error ? err.message : '全文搜索失败', 'error')
+    if (current === searchVersion) mail.showToast(err instanceof Error ? err.message : t('Full-text search failed', '全文搜索失败'), 'error')
   } finally {
     if (current === searchVersion) fullTextSearching.value = false
   }
@@ -349,7 +350,7 @@ function toggleSelect(id: string) {
     selectedIds.value = selectedIds.value.filter(item => item !== id)
   } else {
     if (selectedIds.value.length >= 50) {
-      mail.showToast('每次最多选择 50 封', 'info')
+      mail.showToast(t('Select up to 50 messages at a time', '每次最多选择 50 封'), 'info')
       return
     }
     selectedIds.value = [...selectedIds.value, id]
@@ -373,9 +374,9 @@ async function runBatch(action: BatchMailAction, folder?: string) {
     if (action === 'PERMANENT_DELETE') {
       const account = trashAccount.value
       if (!account || !ids.every(id => filteredMessages.value.some(m => m.id === id && m.inTrash && m.accountId === account.id))) {
-        throw new Error('只能选择当前垃圾箱内的邮件')
+        throw new Error(t('Only messages in the current trash folder can be selected', '只能选择当前垃圾箱内的邮件'))
       }
-      if (!window.confirm(`从 ${account.email} 永久删除选中的 ${ids.length} 封邮件？此操作无法撤销。`)) return
+      if (!window.confirm(t(`Permanently delete ${ids.length} selected messages from ${account.email}? This cannot be undone.`, `从 ${account.email} 永久删除选中的 ${ids.length} 封邮件？此操作无法撤销。`))) return
     }
     const result = await mail.batchMail(ids, action, folder)
     const done = new Set(result.succeeded)
@@ -388,7 +389,7 @@ async function runBatch(action: BatchMailAction, folder?: string) {
       unreadResults.value = unreadResults.value.filter(m => !done.has(m.id))
     }
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '批量操作失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Batch action failed', '批量操作失败'), 'error')
   } finally {
     batchBusy.value = false
   }
@@ -419,9 +420,9 @@ async function quickToggleSeen(msg: MessageSummary) {
         ? unreadResults.value.filter(m => m.id !== msg.id)
         : unreadResults.value.map(m => m.id === msg.id ? { ...m, unread: true } : m)
     }
-    mail.showToast(markRead ? '已标为已读' : '已标为未读', 'info')
+    mail.showToast(markRead ? t('Marked as read', '已标为已读') : t('Marked as unread', '已标为未读'), 'info')
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Action failed', '操作失败'), 'error')
   }
 }
 
@@ -433,7 +434,7 @@ async function quickToggleStar(msg: MessageSummary) {
       unreadResults.value = unreadResults.value.map(m => m.id === msg.id ? { ...m, starred: next } : m)
     }
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '星标更新失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to update star', '星标更新失败'), 'error')
   }
 }
 
@@ -441,16 +442,16 @@ async function quickTogglePin(msg: MessageSummary) {
   try {
     await mail.setMailPinned(msg.id, !pinnedSet.value.has(msg.id))
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '置顶更新失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to update pin', '置顶更新失败'), 'error')
   }
 }
 
 async function quickSnooze(msg: MessageSummary) {
   if (isSnoozed(msg.id)) {
-    await mail.setMailSnoozed(msg.id, null).catch(err => mail.showToast(err instanceof Error ? err.message : '取消提醒失败', 'error'))
+    await mail.setMailSnoozed(msg.id, null).catch(err => mail.showToast(err instanceof Error ? err.message : t('Failed to cancel snooze', '取消提醒失败'), 'error'))
     return
   }
-  const choice = window.prompt('输入稍后提醒选项：1=3小时后，2=今晚19:00，3=明早09:00，4=下周一09:00', '3')
+  const choice = window.prompt(t('Snooze until: 1=In 3 hours, 2=Tonight 19:00, 3=Tomorrow 09:00, 4=Next Mon 09:00', '输入稍后提醒选项：1=3小时后，2=今晚19:00，3=明早09:00，4=下周一09:00'), '3')
   if (!choice) return
   const now = new Date()
   let target = new Date(now.getTime() + 3 * 3600_000)
@@ -463,7 +464,7 @@ async function quickSnooze(msg: MessageSummary) {
     const delta = (8 - now.getDay()) % 7 || 7
     target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta, 9, 0, 0)
   }
-  await mail.setMailSnoozed(msg.id, target.getTime()).catch(err => mail.showToast(err instanceof Error ? err.message : '设置提醒失败', 'error'))
+  await mail.setMailSnoozed(msg.id, target.getTime()).catch(err => mail.showToast(err instanceof Error ? err.message : t('Failed to set snooze', '设置提醒失败'), 'error'))
 }
 
 async function quickArchive(msg: MessageSummary) {
@@ -472,7 +473,7 @@ async function quickArchive(msg: MessageSummary) {
     await mail.archiveMail(msg.id)
     if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => m.id !== msg.id)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '归档失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to archive', '归档失败'), 'error')
   }
 }
 
@@ -482,7 +483,7 @@ async function quickTrash(msg: MessageSummary) {
     await mail.trashMail(msg.id)
     if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => m.id !== msg.id)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '移入垃圾箱失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to move to trash', '移入垃圾箱失败'), 'error')
   }
 }
 
@@ -491,7 +492,7 @@ async function quickSpam(msg: MessageSummary) {
     await mail.spamMail(msg.id)
     if (unreadResults.value) unreadResults.value = unreadResults.value.filter(m => m.id !== msg.id)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to mark as spam', '标记垃圾邮件失败'), 'error')
   }
 }
 
@@ -645,10 +646,10 @@ onBeforeUnmount(() => {
         @change="onAccountChange(($event.target as HTMLSelectElement).value)"
       >
         <option value="">
-          全部邮箱（统一收件箱{{ unreadByAccount.total > 0 ? ` · ${unreadByAccount.total} 未读` : '' }}）
+          {{ t('All accounts (Unified Inbox', '全部邮箱（统一收件箱') }}{{ unreadByAccount.total > 0 ? t(` · ${unreadByAccount.total} unread`, ` · ${unreadByAccount.total} 未读`) : '' }}{{ t(')', '）') }}
         </option>
         <option v-for="acc in mail.accounts" :key="acc.id" :value="acc.id">
-          {{ acc.name }} ({{ acc.email }}){{ unreadByAccount.byAccount[acc.id] ? ` · ${unreadByAccount.byAccount[acc.id]} 未读` : '' }}
+          {{ acc.name }} ({{ acc.email }}){{ unreadByAccount.byAccount[acc.id] ? t(` · ${unreadByAccount.byAccount[acc.id]} unread`, ` · ${unreadByAccount.byAccount[acc.id]} 未读`) : '' }}
         </option>
       </select>
 
@@ -659,30 +660,30 @@ onBeforeUnmount(() => {
         @change="onFolderChange(($event.target as HTMLSelectElement).value)"
       >
         <option v-for="folder in currentFolders" :key="folder.path" :value="folder.path">
-          {{ folder.name }} {{ folder.inTrash ? '(垃圾箱)' : '' }}
+          {{ folder.name }} {{ folder.inTrash ? t('(Trash)', '(垃圾箱)') : '' }}
         </option>
       </select>
 
       <button v-if="trashAccount" type="button" :disabled="batchBusy"
         class="rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-        @click="emptyTrash">清空垃圾箱</button>
+        @click="emptyTrash">{{ t('Empty trash', '清空垃圾箱') }}</button>
       <button
         v-if="mail.selectedMailAccountId"
         type="button"
         class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
-        title="新建服务器文件夹"
+        :title="t('Create server folder', '新建服务器文件夹')"
         @click="handleCreateFolder"
       >
-        + 文件夹
+        {{ t('+ Folder', '+ 文件夹') }}
       </button>
       <button
         v-if="mail.selectedMailAccountId && activeFolderObj && !activeFolderObj.role"
         type="button"
         class="rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-        title="删除当前自定义文件夹"
+        :title="t('Delete current custom folder', '删除当前自定义文件夹')"
         @click="handleDeleteFolder"
       >
-        删文件夹
+        {{ t('Delete folder', '删文件夹') }}
       </button>
 
       <select
@@ -691,7 +692,7 @@ onBeforeUnmount(() => {
         class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
         @change="onLabelFilterChange(($event.target as HTMLSelectElement).value)"
       >
-        <option value="">全部标签</option>
+        <option value="">{{ t('All labels', '全部标签') }}</option>
         <option v-for="l in mail.labels" :key="l.id" :value="l.id">🏷 {{ l.name }}</option>
       </select>
 
@@ -701,7 +702,7 @@ onBeforeUnmount(() => {
         :class="filterUnread ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
         @click="filterUnread = !filterUnread"
       >
-        仅未读
+        {{ t('Unread', '仅未读') }}
       </button>
 
       <button
@@ -710,7 +711,7 @@ onBeforeUnmount(() => {
         :class="filterStarred ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
         @click="filterStarred = !filterStarred"
       >
-        仅收藏
+        {{ t('Starred', '仅收藏') }}
       </button>
 
       <button
@@ -719,7 +720,7 @@ onBeforeUnmount(() => {
         :class="filterAttachments ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
         @click="filterAttachments = !filterAttachments"
       >
-        含附件
+        {{ t('Attachments', '含附件') }}
       </button>
 
       <button
@@ -729,7 +730,7 @@ onBeforeUnmount(() => {
         :class="filterSnoozed ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
         @click="filterSnoozed = !filterSnoozed"
       >
-        ⏰ 稍后提醒 ({{ activeSnoozedCount }})
+        {{ t(`⏰ Snoozed (${activeSnoozedCount})`, `⏰ 稍后提醒 (${activeSnoozedCount})`) }}
       </button>
 
       <button
@@ -738,14 +739,14 @@ onBeforeUnmount(() => {
         :class="threadMode ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
         @click="threadMode = !threadMode"
       >
-        按主题聚合
+        {{ t('Threads', '按主题聚合') }}
       </button>
 
       <input
         ref="searchInputRef"
         v-model="quickSearch"
         type="search"
-        placeholder="回车搜索缓存全文，支持 from:、has:attachment、in:archive、in:trash、in:anywhere"
+        :placeholder="t('Press Enter for full-text search (from:, has:attachment, in:archive, in:trash, in:anywhere)', '回车搜索缓存全文，支持 from:、has:attachment、in:archive、in:trash、in:anywhere')"
         class="min-w-[12rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
         @keyup.enter="runLocalFullTextSearch"
       >
@@ -757,7 +758,7 @@ onBeforeUnmount(() => {
         :disabled="fullTextSearching"
         @click="runLocalFullTextSearch"
       >
-        {{ fullTextSearching ? '搜索中…' : '全文搜' }}
+        {{ fullTextSearching ? t('Searching…', '搜索中…') : t('Search', '全文搜') }}
       </button>
       <button
         v-if="fullTextMode"
@@ -765,35 +766,35 @@ onBeforeUnmount(() => {
         class="rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 text-[#52635c]"
         @click="resetSearch"
       >
-        返回列表
+        {{ t('Back to list', '返回列表') }}
       </button>
 
       <button
         type="button"
         class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e9f1e9] disabled:opacity-50"
         :disabled="markingAllRead || mail.loadingMail"
-        title="将当前视图未读邮件一键标为已读"
+        :title="t('Mark all unread messages in current view as read', '将当前视图未读邮件一键标为已读')"
         @click="handleMarkAllRead"
       >
-        {{ markingAllRead ? '处理中…' : unreadInCurrentView.length > 0 ? `全部已读 (${unreadInCurrentView.length})` : '全部已读' }}
+        {{ markingAllRead ? t('Working…', '处理中…') : unreadInCurrentView.length > 0 ? t(`Mark all read (${unreadInCurrentView.length})`, `全部已读 (${unreadInCurrentView.length})`) : t('Mark all read', '全部已读') }}
       </button>
 
       <button
         type="button"
         class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-        :title="compactDensity ? '切换为舒适视图' : '切换为紧凑视图'"
+        :title="compactDensity ? t('Switch to comfortable view', '切换为舒适视图') : t('Switch to compact view', '切换为紧凑视图')"
         @click="toggleCompactDensity"
       >
-        {{ compactDensity ? '舒适视图' : '紧凑视图' }}
+        {{ compactDensity ? t('Comfortable', '舒适视图') : t('Compact', '紧凑视图') }}
       </button>
 
       <button
         type="button"
         class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-        title="查看键盘快捷键 (?)"
+        :title="t('View keyboard shortcuts (?)', '查看键盘快捷键 (?)')"
         @click="showShortcutsModal = true"
       >
-        ⌨ 快捷键
+        {{ t('⌨ Shortcuts', '⌨ 快捷键') }}
       </button>
 
       <button
@@ -802,7 +803,7 @@ onBeforeUnmount(() => {
         :disabled="mail.loadingMail"
         @click="mail.loadMailList()"
       >
-        {{ mail.loadingMail ? '刷新中…' : '刷新' }}
+        {{ mail.loadingMail ? t('Refreshing…', '刷新中…') : t('Refresh', '刷新') }}
       </button>
     </div>
 
@@ -813,7 +814,7 @@ onBeforeUnmount(() => {
     >
       <label class="inline-flex cursor-pointer items-center gap-1.5 font-semibold">
         <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll">
-        已选 {{ selectedIds.length }} 封
+        {{ t(`${selectedIds.length} selected`, `已选 ${selectedIds.length} 封`) }}
       </label>
       <div class="flex flex-wrap items-center gap-1.5">
         <button
@@ -822,7 +823,7 @@ onBeforeUnmount(() => {
           :disabled="batchBusy"
           @click="runBatch('MARK_READ')"
         >
-          标为已读
+          {{ t('Mark read', '标为已读') }}
         </button>
         <button
           type="button"
@@ -830,7 +831,7 @@ onBeforeUnmount(() => {
           :disabled="batchBusy"
           @click="runBatch('MARK_UNREAD')"
         >
-          标为未读
+          {{ t('Mark unread', '标为未读') }}
         </button>
         <button
           type="button"
@@ -838,7 +839,7 @@ onBeforeUnmount(() => {
           :disabled="batchBusy"
           @click="runBatch('ARCHIVE')"
         >
-          归档
+          {{ t('Archive', '归档') }}
         </button>
         <button
           type="button"
@@ -846,7 +847,7 @@ onBeforeUnmount(() => {
           :disabled="batchBusy"
           @click="runBatch('SPAM')"
         >
-          垃圾邮件
+          {{ t('Spam', '垃圾邮件') }}
         </button>
         <div v-if="mail.selectedMailAccountId && currentFolders.length > 0" class="relative">
           <button
@@ -855,7 +856,7 @@ onBeforeUnmount(() => {
             :disabled="batchBusy"
             @click="showBatchMoveMenu = !showBatchMoveMenu"
           >
-            移动到 ▾
+            {{ t('Move to ▾', '移动到 ▾') }}
           </button>
           <div
             v-if="showBatchMoveMenu"
@@ -879,7 +880,7 @@ onBeforeUnmount(() => {
           :disabled="batchBusy"
           @click="runBatch(trashAccount ? 'PERMANENT_DELETE' : 'TRASH')"
         >
-          {{ trashAccount ? '永久删除所选' : '移入垃圾箱' }}
+          {{ trashAccount ? t('Delete forever', '永久删除所选') : t('Trash', '移入垃圾箱') }}
         </button>
       </div>
       <button
@@ -887,7 +888,7 @@ onBeforeUnmount(() => {
         class="ml-auto text-[#52635c] hover:text-[#142e2a]"
         @click="selectedIds = []"
       >
-        取消选择
+        {{ t('Clear selection', '取消选择') }}
       </button>
     </div>
 
@@ -897,20 +898,20 @@ onBeforeUnmount(() => {
       class="border-b border-[#e3c4b8] bg-[#fdf5f2] px-4 py-2 text-xs text-[#8a3a26]"
     >
       <div v-for="fail in mail.mailFailures" :key="fail.accountId">
-        <strong>{{ fail.accountName }} 读取失败：</strong>{{ fail.message }}
+        <strong>{{ t(`${fail.accountName} failed to load:`, `${fail.accountName} 读取失败：`) }}</strong>{{ fail.message }}
       </div>
     </div>
 
     <!-- Messages list -->
     <div class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7]">
       <div v-if="(mail.loadingMail && mail.mailMessages.length === 0) || (unreadLoading && unreadResults === null)" class="py-16 text-center text-sm text-[#52635c]">
-        正在加载邮件列表…
+        {{ t('Loading messages…', '正在加载邮件列表…') }}
       </div>
 
       <div v-else-if="filteredMessages.length === 0" class="py-16 text-center text-sm text-[#52635c]">
         {{ shouldQueryUnread
-          ? (activeSnoozedCount > 0 ? '收件箱没有其他未读邮件，部分未读可能在「稍后提醒」中。' : '当前收件箱没有未读邮件。')
-          : '当前文件夹下没有符合筛选条件的邮件。' }}
+          ? (activeSnoozedCount > 0 ? t('No other unread messages in Inbox. Some unread messages may be in Snoozed.', '收件箱没有其他未读邮件，部分未读可能在「稍后提醒」中。') : t('No unread messages in Inbox.', '当前收件箱没有未读邮件。'))
+          : t('No messages match the current filters in this folder.', '当前文件夹下没有符合筛选条件的邮件。') }}
       </div>
 
       <template v-else-if="threadMode">
@@ -931,13 +932,13 @@ onBeforeUnmount(() => {
                 <div class="flex items-center gap-2">
                   <span v-if="group.unreadCount > 0" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" />
                   <span class="truncate text-sm text-[#142e2a]" :class="group.unreadCount > 0 ? 'font-bold' : 'font-medium'">
-                    {{ group.latest.subject || '(无主题)' }}
+                    {{ group.latest.subject || t('(No subject)', '(无主题)') }}
                   </span>
                   <span
                     v-if="group.items.length > 1"
                     class="rounded-full bg-[#e8f3ea] px-1.5 py-0.5 text-[10px] font-bold text-[#145a46]"
                   >
-                    {{ group.items.length }} 封 {{ expandedThreads[group.key] ? '▴' : '▾' }}
+                    {{ t(`${group.items.length} msgs`, `${group.items.length} 封`) }} {{ expandedThreads[group.key] ? '▴' : '▾' }}
                   </span>
                 </div>
                 <div class="mt-0.5 truncate text-xs text-[#52635c]">
@@ -958,7 +959,7 @@ onBeforeUnmount(() => {
               @click="emit('openMessage', sub)"
             >
               <span class="truncate text-[#142e2a]" :class="sub.unread ? 'font-bold' : ''">
-                {{ formatAddress(sub.from) }} — {{ sub.subject || '(无主题)' }}
+                {{ formatAddress(sub.from) }} — {{ sub.subject || t('(No subject)', '(无主题)') }}
               </span>
               <span class="shrink-0 text-[11px] text-[#52635c]">{{ formatMailTime(sub.receivedAt) }}</span>
             </button>
@@ -992,9 +993,9 @@ onBeforeUnmount(() => {
             <div class="flex items-center gap-2">
               <span v-if="msg.unread" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" />
               <span class="truncate text-sm text-[#142e2a]" :class="msg.unread ? 'font-bold' : 'font-medium'">
-                {{ msg.subject || '(无主题)' }}
+                {{ msg.subject || t('(No subject)', '(无主题)') }}
               </span>
-              <span v-if="pinnedSet.has(msg.id)" class="text-xs text-[#145a46]" title="已置顶">📌</span>
+              <span v-if="pinnedSet.has(msg.id)" class="text-xs text-[#145a46]" :title="t('Pinned', '已置顶')">📌</span>
               <span v-if="msg.starred" class="text-xs text-[#b57c16]">★</span>
               <span v-if="msg.attachmentNames?.length" class="text-[11px] text-[#52635c]">📎</span>
               <span
@@ -1005,7 +1006,7 @@ onBeforeUnmount(() => {
               >
                 {{ lbl.name }}
               </span>
-              <span v-if="msg.inTrash" class="rounded bg-[#f3dfd3] px-1.5 py-0.5 text-[10px] text-[#8a3a26]">垃圾箱</span>
+              <span v-if="msg.inTrash" class="rounded bg-[#f3dfd3] px-1.5 py-0.5 text-[10px] text-[#8a3a26]">{{ t('Trash', '垃圾箱') }}</span>
             </div>
             <div class="mt-0.5 truncate text-xs text-[#52635c]">
               {{ formatAddress(msg.from) }} · {{ msg.accountName }}
@@ -1027,15 +1028,15 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="rounded px-1.5 py-0.5 text-[11px] text-[#145a46] hover:bg-[#e8f3ea]"
-            :title="msg.unread ? '标为已读 (U)' : '标为未读 (U)'"
+            :title="msg.unread ? t('Mark as read (U)', '标为已读 (U)') : t('Mark as unread (U)', '标为未读 (U)')"
             @click.stop="quickToggleSeen(msg)"
           >
-            {{ msg.unread ? '已读' : '未读' }}
+            {{ msg.unread ? t('Read', '已读') : t('Unread', '未读') }}
           </button>
           <button
             type="button"
             class="rounded px-1.5 py-0.5 text-[11px] text-[#805638] hover:bg-[#fdf5e8]"
-            :title="msg.starred ? '取消星标 (S)' : '添加星标 (S)'"
+            :title="msg.starred ? t('Remove star (S)', '取消星标 (S)') : t('Add star (S)', '添加星标 (S)')"
             @click.stop="quickToggleStar(msg)"
           >
             {{ msg.starred ? '★' : '☆' }}
@@ -1043,7 +1044,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="rounded px-1.5 py-0.5 text-[11px] text-[#145a46] hover:bg-[#e8f3ea]"
-            :title="pinnedSet.has(msg.id) ? '取消置顶 (P)' : '置顶 (P)'"
+            :title="pinnedSet.has(msg.id) ? t('Unpin (P)', '取消置顶 (P)') : t('Pin (P)', '置顶 (P)')"
             @click.stop="quickTogglePin(msg)"
           >
             📌
@@ -1052,19 +1053,19 @@ onBeforeUnmount(() => {
             v-if="!msg.inTrash"
             type="button"
             class="rounded px-1.5 py-0.5 text-[11px] text-[#142e2a] hover:bg-[#e9f1e9]"
-            title="归档 (E)"
+            :title="t('Archive (E)', '归档 (E)')"
             @click.stop="quickArchive(msg)"
           >
-            归档
+            {{ t('Archive', '归档') }}
           </button>
           <button
             v-if="!msg.inTrash"
             type="button"
             class="rounded px-1.5 py-0.5 text-[11px] text-[#8a3a26] hover:bg-[#fdf5f2]"
-            title="移入垃圾箱 (Delete)"
+            :title="t('Move to trash (Delete)', '移入垃圾箱 (Delete)')"
             @click.stop="quickTrash(msg)"
           >
-            删除
+            {{ t('Trash', '删除') }}
           </button>
         </div>
       </div>
@@ -1078,29 +1079,29 @@ onBeforeUnmount(() => {
       @click.stop
     >
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('open')">
-        <span>打开邮件</span><span class="text-[10px] text-[#52635c]">Enter</span>
+        <span>{{ t('Open message', '打开邮件') }}</span><span class="text-[10px] text-[#52635c]">Enter</span>
       </button>
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('seen')">
-        <span>{{ contextMenu.msg.unread ? '标为已读' : '标为未读' }}</span><span class="text-[10px] text-[#52635c]">U</span>
+        <span>{{ contextMenu.msg.unread ? t('Mark as read', '标为已读') : t('Mark as unread', '标为未读') }}</span><span class="text-[10px] text-[#52635c]">U</span>
       </button>
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('star')">
-        <span>{{ contextMenu.msg.starred ? '取消星标' : '添加星标' }}</span><span class="text-[10px] text-[#52635c]">S</span>
+        <span>{{ contextMenu.msg.starred ? t('Remove star', '取消星标') : t('Add star', '添加星标') }}</span><span class="text-[10px] text-[#52635c]">S</span>
       </button>
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('pin')">
-        <span>{{ pinnedSet.has(contextMenu.msg.id) ? '取消置顶' : '置顶邮件' }}</span><span class="text-[10px] text-[#52635c]">P</span>
+        <span>{{ pinnedSet.has(contextMenu.msg.id) ? t('Unpin', '取消置顶') : t('Pin message', '置顶邮件') }}</span><span class="text-[10px] text-[#52635c]">P</span>
       </button>
       <button type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('snooze')">
-        <span>{{ isSnoozed(contextMenu.msg.id) ? '取消稍后提醒' : '稍后提醒…' }}</span><span class="text-[10px] text-[#52635c]">B</span>
+        <span>{{ isSnoozed(contextMenu.msg.id) ? t('Cancel snooze', '取消稍后提醒') : t('Snooze…', '稍后提醒…') }}</span><span class="text-[10px] text-[#52635c]">B</span>
       </button>
       <button v-if="!contextMenu.msg.inTrash && !isArchivedMail(contextMenu.msg)" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#e8f3ea]" @click="runContextAction('archive')">
-        <span>归档</span><span class="text-[10px] text-[#52635c]">E</span>
+        <span>{{ t('Archive', '归档') }}</span><span class="text-[10px] text-[#52635c]">E</span>
       </button>
       <div class="my-1 border-t border-[#e6ede7]" />
       <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#fdf5f2] text-[#8a3a26]" @click="runContextAction('spam')">
-        <span>标记为垃圾邮件</span>
+        <span>{{ t('Mark as spam', '标记为垃圾邮件') }}</span>
       </button>
       <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#fdf5f2] text-[#8a3a26]" @click="runContextAction('trash')">
-        <span>移入垃圾箱</span><span class="text-[10px]">⌫</span>
+        <span>{{ t('Move to trash', '移入垃圾箱') }}</span><span class="text-[10px]">⌫</span>
       </button>
     </div>
 
@@ -1112,25 +1113,25 @@ onBeforeUnmount(() => {
     >
       <div class="w-full max-w-md rounded-2xl border border-[#d4ded5] bg-white p-5 shadow-2xl">
         <div class="mb-3 flex items-center justify-between">
-          <h3 class="text-base font-bold text-[#142e2a]">键盘快捷键</h3>
+          <h3 class="text-base font-bold text-[#142e2a]">{{ t('Keyboard Shortcuts', '键盘快捷键') }}</h3>
           <button
             type="button"
             class="rounded-lg border border-[#c3d3c6] px-2.5 py-1 text-xs text-[#52635c] hover:bg-[#e9f1e9]"
             @click="showShortcutsModal = false"
           >
-            关闭
+            {{ t('Close', '关闭') }}
           </button>
         </div>
         <div class="space-y-2 text-xs text-[#142e2a]">
-          <div class="flex items-center justify-between py-1"><span>下一封 / 上一封邮件</span><span class="font-mono font-semibold text-[#145a46]">↓ / ↑ 或 J / K</span></div>
-          <div class="flex items-center justify-between py-1"><span>打开选中邮件</span><span class="font-mono font-semibold text-[#145a46]">Enter</span></div>
-          <div class="flex items-center justify-between py-1"><span>归档选中邮件</span><span class="font-mono font-semibold text-[#145a46]">E</span></div>
-          <div class="flex items-center justify-between py-1"><span>添加 / 取消星标</span><span class="font-mono font-semibold text-[#145a46]">S</span></div>
-          <div class="flex items-center justify-between py-1"><span>标记已读 / 未读</span><span class="font-mono font-semibold text-[#145a46]">U</span></div>
-          <div class="flex items-center justify-between py-1"><span>移入垃圾箱</span><span class="font-mono font-semibold text-[#145a46]">Backspace / Delete</span></div>
-          <div class="flex items-center justify-between py-1"><span>聚焦搜索框</span><span class="font-mono font-semibold text-[#145a46]">/ 或 ⌘K</span></div>
-          <div class="flex items-center justify-between py-1"><span>刷新列表</span><span class="font-mono font-semibold text-[#145a46]">Shift + R</span></div>
-          <div class="flex items-center justify-between py-1"><span>打开 / 关闭此面板</span><span class="font-mono font-semibold text-[#145a46]">?</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Next / previous message', '下一封 / 上一封邮件') }}</span><span class="font-mono font-semibold text-[#145a46]">{{ t('↓ / ↑ or J / K', '↓ / ↑ 或 J / K') }}</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Open selected message', '打开选中邮件') }}</span><span class="font-mono font-semibold text-[#145a46]">Enter</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Archive selected message', '归档选中邮件') }}</span><span class="font-mono font-semibold text-[#145a46]">E</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Star / unstar', '添加 / 取消星标') }}</span><span class="font-mono font-semibold text-[#145a46]">S</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Mark read / unread', '标记已读 / 未读') }}</span><span class="font-mono font-semibold text-[#145a46]">U</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Move to trash', '移入垃圾箱') }}</span><span class="font-mono font-semibold text-[#145a46]">Backspace / Delete</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Focus search', '聚焦搜索框') }}</span><span class="font-mono font-semibold text-[#145a46]">{{ t('/ or ⌘K', '/ 或 ⌘K') }}</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Refresh list', '刷新列表') }}</span><span class="font-mono font-semibold text-[#145a46]">Shift + R</span></div>
+          <div class="flex items-center justify-between py-1"><span>{{ t('Toggle this panel', '打开 / 关闭此面板') }}</span><span class="font-mono font-semibold text-[#145a46]">?</span></div>
         </div>
       </div>
     </div>

@@ -1,6 +1,8 @@
+import { getLocale, setLocale, subscribeLocale, type AppLocale } from '~/utils/i18n'
+
 export type ThemePreference = 'system' | 'light' | 'dark'
 export type DensityPreference = 'comfortable' | 'compact'
-export type UiLocale = 'zh' | 'en'
+export type UiLocale = AppLocale
 
 const PREFS_KEY = 'mailisle_web_ui_prefs_v1'
 
@@ -13,10 +15,11 @@ interface StoredPrefs {
 
 const themeRef = ref<ThemePreference>('system')
 const densityRef = ref<DensityPreference>('comfortable')
-const localeRef = ref<UiLocale>('zh')
+const localeRef = ref<UiLocale>(getLocale())
 const desktopNotificationsRef = ref(false)
 const systemPrefersDark = ref(false)
 let initialized = false
+let localeSubscribed = false
 
 function persist() {
   if (!import.meta.client) return
@@ -34,6 +37,12 @@ function persist() {
 }
 
 export function useUiPrefs() {
+  if (!localeSubscribed) {
+    localeSubscribed = true
+    subscribeLocale((next) => {
+      localeRef.value = next
+    })
+  }
   if (import.meta.client && !initialized) {
     initialized = true
     try {
@@ -47,7 +56,10 @@ export function useUiPrefs() {
           densityRef.value = parsed.density
         }
         if (parsed.locale === 'zh' || parsed.locale === 'en') {
-          localeRef.value = parsed.locale
+          // Only adopt legacy prefs locale if new i18n key hasn't been explicitly set
+          if (!localStorage.getItem('mailisle_web_locale_v1')) {
+            setLocale(parsed.locale)
+          }
         }
         if (typeof parsed.desktopNotifications === 'boolean') {
           desktopNotificationsRef.value = parsed.desktopNotifications
@@ -82,7 +94,8 @@ export function useUiPrefs() {
   }
 
   function toggleLocale() {
-    localeRef.value = localeRef.value === 'zh' ? 'en' : 'zh'
+    const next: UiLocale = localeRef.value === 'zh' ? 'en' : 'zh'
+    setLocale(next)
     persist()
   }
 

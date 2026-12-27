@@ -11,8 +11,10 @@ definePageMeta({
   layout: false
 })
 
+const { t, isZh, toggleLocale } = useI18n()
+
 useSeoMeta({
-  title: 'Web 客户端',
+  title: () => t('Web Client', 'Web 客户端'),
   robots: 'noindex, nofollow'
 })
 
@@ -270,7 +272,7 @@ function handleComposeUndoRestore(data: RestoredComposeData) {
 }
 
 function handleCalendarRsvp(detail: MessageDetail, status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED') {
-  const statusText = status === 'ACCEPTED' ? '接受' : status === 'TENTATIVE' ? '待定' : '拒绝'
+  const statusText = status === 'ACCEPTED' ? t('Accepted', '接受') : status === 'TENTATIVE' ? t('Tentative', '待定') : t('Declined', '拒绝')
   const invite = detail.calendarInvite
   const replyTo = detail.summary.replyTo?.[0]?.email || detail.summary.from.email
   readerOpen.value = false
@@ -284,7 +286,10 @@ function handleCalendarRsvp(detail: MessageDetail, status: 'ACCEPTED' | 'TENTATI
     ccText: '',
     bccText: '',
     subject: `${statusText}: ${invite?.summary || detail.summary.subject}`,
-    bodyText: `您好，我已${statusText}会议邀请「${invite?.summary || detail.summary.subject}」${invite?.start ? `（时间：${invite.start}）` : ''}。`,
+    bodyText: t(
+      `Hello, I have responded "${statusText}" to the meeting invitation "${invite?.summary || detail.summary.subject}"${invite?.start ? ` (Time: ${invite.start})` : ''}.`,
+      `您好，我已${statusText}会议邀请「${invite?.summary || detail.summary.subject}」${invite?.start ? `（时间：${invite.start}）` : ''}。`
+    ),
     inReplyTo: detail.messageId || detail.summary.messageId || null
   }
   showComposeModal.value = true
@@ -311,7 +316,7 @@ async function openConversationEntry(entry: CachedMail) {
     const detail = await mail.fetchConversationDetail(entry.conversationId, entry.id, true)
     if (request === readerRequest) readerDetail.value = detail
   } catch (err) {
-    if (request === readerRequest) readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
+    if (request === readerRequest) readerError.value = err instanceof Error ? err.message : t('Failed to load message body', '读取邮件正文失败')
   } finally {
     if (request === readerRequest) readerLoading.value = false
   }
@@ -330,7 +335,7 @@ async function openMailSummary(summary: MessageSummary) {
     mail.detailCache[summary.id] = detail
     readerDetail.value = detail
   } catch (err) {
-    if (request === readerRequest) readerError.value = err instanceof Error ? err.message : '读取邮件正文失败'
+    if (request === readerRequest) readerError.value = err instanceof Error ? err.message : t('Failed to load message body', '读取邮件正文失败')
   } finally {
     if (request === readerRequest) readerLoading.value = false
   }
@@ -350,7 +355,7 @@ async function handleReaderToggleStar(detail: MessageDetail) {
       }
     }
   } else {
-    mail.showToast('请在对话视图中切换星标收藏', 'info')
+    mail.showToast(t('Please toggle star in conversation view', '请在对话视图中切换星标收藏'), 'info')
   }
 }
 
@@ -364,9 +369,9 @@ async function handleReaderToggleSeen(detail: MessageDetail) {
         summary: { ...readerDetail.value.summary, unread: !nextSeen }
       }
     }
-    mail.showToast(nextSeen ? '已标为已读' : '已标为未读', 'success')
+    mail.showToast(nextSeen ? t('Marked as read', '已标为已读') : t('Marked as unread', '已标为未读'), 'success')
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '更新已读状态失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to update read status', '更新已读状态失败'), 'error')
   }
 }
 
@@ -379,7 +384,7 @@ async function handleReaderTrash(detail: MessageDetail) {
       await mail.trashMail(detail.summary.id)
       readerOpen.value = false
     } catch (err) {
-      mail.showToast(err instanceof Error ? err.message : '移入垃圾箱失败', 'error')
+      mail.showToast(err instanceof Error ? err.message : t('Failed to move to trash', '移入垃圾箱失败'), 'error')
     }
   }
 }
@@ -393,7 +398,7 @@ async function handleReaderArchive(detail: MessageDetail) {
       await mail.archiveMail(detail.summary.id)
       readerOpen.value = false
     } catch (err) {
-      mail.showToast(err instanceof Error ? err.message : '归档失败', 'error')
+      mail.showToast(err instanceof Error ? err.message : t('Failed to archive', '归档失败'), 'error')
     }
   }
 }
@@ -407,7 +412,7 @@ async function handleReaderSpam(detail: MessageDetail) {
       await mail.spamMail(detail.summary.id)
       readerOpen.value = false
     } catch (err) {
-      mail.showToast(err instanceof Error ? err.message : '标记垃圾邮件失败', 'error')
+      mail.showToast(err instanceof Error ? err.message : t('Failed to mark as spam', '标记垃圾邮件失败'), 'error')
     }
   }
 }
@@ -421,7 +426,7 @@ async function handleReaderMove(detail: MessageDetail, targetFolder: string) {
       await mail.moveMail(detail.summary.id, targetFolder)
       readerOpen.value = false
     } catch (err) {
-      mail.showToast(err instanceof Error ? err.message : '移动文件夹失败', 'error')
+      mail.showToast(err instanceof Error ? err.message : t('Failed to move message', '移动文件夹失败'), 'error')
     }
   }
 }
@@ -434,7 +439,7 @@ async function handleReaderPermanentDelete(detail: MessageDetail) {
     await mail.permanentlyDeleteMail(detail.summary.id)
     if (request === readerRequest) readerOpen.value = false
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '永久删除失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to permanently delete', '永久删除失败'), 'error')
   } finally {
     deleting.value = false
   }
@@ -462,8 +467,8 @@ async function runRemoteHistorySearch(append = false) {
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d4ded5] bg-white px-3.5 py-2.5">
       <div class="flex items-center gap-3">
         <NuxtLink to="/" class="inline-flex items-center gap-2 text-[#142e2a] no-underline">
-          <img src="/assets/mailisle.png" alt="信屿" width="28" height="28" class="rounded-[24%]">
-          <span class="text-base font-bold">信屿</span>
+          <img src="/assets/mailisle.png" :alt="t('MailIsle', '信屿')" width="28" height="28" class="rounded-[24%]">
+          <span class="text-base font-bold">{{ t('MailIsle', '信屿') }}</span>
         </NuxtLink>
 
         <div class="flex rounded-lg border border-[#d4ded5] bg-[#f6f8f2] p-0.5 text-xs">
@@ -473,7 +478,7 @@ async function runRemoteHistorySearch(append = false) {
             :class="workspaceMode === 'chat' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
             @click="workspaceMode = 'chat'"
           >
-            对话
+            {{ t('Chats', '对话') }}
             <span v-if="mail.totalUnreadCount > 0" class="ml-1 rounded-full bg-black/15 px-1.5 text-[10px]">
               {{ mail.totalUnreadCount }}
             </span>
@@ -484,7 +489,7 @@ async function runRemoteHistorySearch(append = false) {
             :class="workspaceMode === 'mail' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
             @click="workspaceMode = 'mail'"
           >
-            邮件与文件夹
+            {{ t('Mail & Folders', '邮件与文件夹') }}
           </button>
         </div>
 
@@ -493,7 +498,7 @@ async function runRemoteHistorySearch(append = false) {
           :class="mail.liveMode ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#f0f3ee] text-[#52635c]'"
         >
           <span class="h-1.5 w-1.5 rounded-full" :class="mail.liveMode ? 'bg-[#145a46]' : 'bg-[#7d9187]'" />
-          {{ mail.syncing ? '同步中…' : mail.liveMode ? '实时收信' : mail.fastPolling ? '轻量轮询' : '在线' }}
+          {{ mail.syncing ? t('Syncing…', '同步中…') : mail.liveMode ? t('Live', '实时收信') : mail.fastPolling ? t('Polling', '轻量轮询') : t('Online', '在线') }}
         </span>
       </div>
 
@@ -503,7 +508,7 @@ async function runRemoteHistorySearch(append = false) {
           class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b]"
           @click="openNewCompose"
         >
-          {{ ui.t('+ 写邮件', '+ Compose') }}
+          {{ t('+ Compose', '+ 写邮件') }}
         </button>
         <button
           type="button"
@@ -511,14 +516,14 @@ async function runRemoteHistorySearch(append = false) {
           :disabled="mail.syncing"
           @click="mail.triggerBackgroundSync(true)"
         >
-          {{ mail.syncing ? ui.t('同步中…', 'Syncing…') : ui.t('同步', 'Sync') }}
+          {{ mail.syncing ? t('Syncing…', '同步中…') : t('Sync', '同步') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showScheduledModal = true"
         >
-          {{ ui.t('定时', 'Scheduled') }}
+          {{ t('Scheduled', '定时') }}
           <span v-if="mail.scheduledSends.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.scheduledSends.length }})</span>
         </button>
         <button
@@ -526,7 +531,7 @@ async function runRemoteHistorySearch(append = false) {
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showDraftsModal = true"
         >
-          {{ ui.t('同步草稿', 'Drafts') }}
+          {{ t('Drafts', '同步草稿') }}
           <span v-if="mail.drafts.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.drafts.length }})</span>
         </button>
         <button
@@ -534,26 +539,26 @@ async function runRemoteHistorySearch(append = false) {
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="hubModalTab = 'attachments'"
         >
-          {{ ui.t('附件/订阅', 'Hub') }}
+          {{ t('Hub', '附件/订阅') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showProductivityModal = true"
         >
-          {{ ui.t('标签/规则/模板', 'Tools') }}
+          {{ t('Tools', '标签/规则/模板') }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="showAccountsModal = true"
         >
-          {{ ui.t('邮箱管理', 'Accounts') }} ({{ mail.accounts.length }})
+          {{ t('Accounts', '邮箱管理') }} ({{ mail.accounts.length }})
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-[#52635c] hover:text-[#142e2a]"
-          :title="ui.t('切换主题（跟随系统/浅色/深色）', 'Cycle theme (System/Light/Dark)')"
+          :title="t('Cycle theme (System/Light/Dark)', '切换主题（跟随系统/浅色/深色）')"
           @click="ui.cycleTheme()"
         >
           {{ ui.theme.value === 'dark' ? '🌙' : ui.theme.value === 'light' ? '☀️' : '🌓' }}
@@ -561,23 +566,23 @@ async function runRemoteHistorySearch(append = false) {
         <button
           type="button"
           class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-[#52635c] hover:text-[#142e2a] sm:inline-block"
-          :title="ui.t('浏览器新邮件桌面通知', 'Browser desktop notifications')"
+          :title="t('Browser desktop notifications', '浏览器新邮件桌面通知')"
           @click="ui.toggleDesktopNotifications()"
         >
           {{ ui.desktopNotifications.value ? '🔔' : '🔕' }}
         </button>
         <button
           type="button"
-          class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a] sm:inline-block"
-          :title="ui.t('切换语言', 'Switch language')"
-          @click="ui.toggleLocale()"
+          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a]"
+          :title="t('Switch language', '切换语言')"
+          @click="toggleLocale()"
         >
-          {{ ui.locale.value === 'zh' ? 'EN' : '中' }}
+          {{ isZh ? 'EN' : '中文' }}
         </button>
         <button
           type="button"
           class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a] sm:inline-block"
-          title="键盘快捷键 (?)"
+          :title="t('Keyboard shortcuts (?)', '键盘快捷键 (?)')"
           @click="showShortcutsHelp = true"
         >
           ?
@@ -585,10 +590,10 @@ async function runRemoteHistorySearch(append = false) {
         <button
           type="button"
           class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
-          :title="`当前账号：${auth.owner?.username}`"
+          :title="t(`Signed in as: ${auth.owner?.username}`, `当前账号：${auth.owner?.username}`)"
           @click="handleLogout"
         >
-          退出 ({{ auth.owner?.username }})
+          {{ t('Sign out', '退出') }} ({{ auth.owner?.username }})
         </button>
       </div>
     </header>
@@ -599,7 +604,7 @@ async function runRemoteHistorySearch(append = false) {
       class="shrink-0 border-b border-[#e3c4b8] bg-[#fdf5f2] px-4 py-1.5 text-xs text-[#8a3a26]"
     >
       <span v-for="fail in mail.syncFailures" :key="fail.accountId" class="mr-4">
-        <strong>{{ fail.accountName }}：</strong>{{ fail.message }}
+        <strong>{{ fail.accountName }}{{ t(': ', '：') }}</strong>{{ fail.message }}
       </span>
     </div>
 
@@ -618,7 +623,7 @@ async function runRemoteHistorySearch(append = false) {
                 v-model="accountFilter"
                 class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 text-xs text-[#142e2a]"
               >
-                <option value="">全部邮箱</option>
+                <option value="">{{ t('All accounts', '全部邮箱') }}</option>
                 <option v-for="acc in mail.accounts" :key="acc.id" :value="acc.id">
                   {{ acc.name }}
                 </option>
@@ -629,16 +634,16 @@ async function runRemoteHistorySearch(append = false) {
                 :class="unreadOnly ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
                 @click="unreadOnly = !unreadOnly"
               >
-                未读
+                {{ t('Unread', '未读') }}
               </button>
               <button
                 v-if="mail.totalUnreadCount > 0"
                 type="button"
                 class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 text-xs text-[#52635c] hover:text-[#145a46]"
-                title="将全部未读标为已读"
+                :title="t('Mark all unread as read', '将全部未读标为已读')"
                 @click="mail.markAllRead(accountFilter || null)"
               >
-                全已读
+                {{ t('Read all', '全已读') }}
               </button>
             </div>
 
@@ -649,7 +654,7 @@ async function runRemoteHistorySearch(append = false) {
                 :class="triageFilter === 'ALL' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'ALL'"
               >
-                {{ ui.t('全部', 'All') }}
+                {{ t('All', '全部') }}
               </button>
               <button
                 type="button"
@@ -657,7 +662,7 @@ async function runRemoteHistorySearch(append = false) {
                 :class="triageFilter === 'PEOPLE' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'PEOPLE'"
               >
-                {{ ui.t('人际', 'People') }}
+                {{ t('People', '人际') }}
               </button>
               <button
                 type="button"
@@ -665,7 +670,7 @@ async function runRemoteHistorySearch(append = false) {
                 :class="triageFilter === 'NOTIFICATIONS' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'NOTIFICATIONS'"
               >
-                {{ ui.t('通知', 'Notify') }}
+                {{ t('Notify', '通知') }}
               </button>
               <button
                 type="button"
@@ -673,7 +678,7 @@ async function runRemoteHistorySearch(append = false) {
                 :class="triageFilter === 'SNOOZED' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'SNOOZED'"
               >
-                {{ ui.t('稍后', 'Snoozed') }}
+                {{ t('Snoozed', '稍后') }}
               </button>
               <button
                 type="button"
@@ -681,7 +686,7 @@ async function runRemoteHistorySearch(append = false) {
                 :class="triageFilter === 'MUTED' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'MUTED'"
               >
-                {{ ui.t('静音', 'Muted') }}
+                {{ t('Muted', '静音') }}
               </button>
               <button
                 type="button"
@@ -689,7 +694,7 @@ async function runRemoteHistorySearch(append = false) {
                 :class="triageFilter === 'ARCHIVED' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
                 @click="triageFilter = 'ARCHIVED'"
               >
-                {{ ui.t('已归档', 'Archived') }}
+                {{ t('Archived', '已归档') }}
               </button>
             </div>
 
@@ -698,7 +703,7 @@ async function runRemoteHistorySearch(append = false) {
                 ref="searchInputRef"
                 v-model="searchText"
                 type="search"
-                placeholder="筛选联系人 / 主题，或搜历史邮件… (/)"
+                :placeholder="t('Filter contacts / subject, or search history… (/)', '筛选联系人 / 主题，或搜历史邮件… (/)')"
                 class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
                 @keyup.enter="showHistorySearch = true; runRemoteHistorySearch(false)"
               >
@@ -709,17 +714,17 @@ async function runRemoteHistorySearch(append = false) {
                 :disabled="mail.historySearching"
                 @click="showHistorySearch = true; runRemoteHistorySearch(false)"
               >
-                {{ mail.historySearching ? '…' : '搜历史' }}
+                {{ mail.historySearching ? '…' : t('History', '搜历史') }}
               </button>
             </div>
 
             <div v-if="showHistorySearch" class="flex items-center justify-between text-[11px] text-[#52635c]">
               <label class="inline-flex items-center gap-1">
                 <input v-model="historyAttachmentOnly" type="checkbox">
-                按附件名搜索
+                {{ t('Search by attachment name', '按附件名搜索') }}
               </label>
               <button type="button" class="text-[#145a46] hover:underline" @click="showHistorySearch = false">
-                返回联系人列表
+                {{ t('Back to contacts', '返回联系人列表') }}
               </button>
             </div>
           </div>
@@ -727,13 +732,13 @@ async function runRemoteHistorySearch(append = false) {
           <!-- Remote history search results -->
           <div v-if="showHistorySearch" class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7]">
             <div v-if="mail.historyWarnings.length" class="bg-[#fbf8ee] px-3 py-2 text-[11px] text-[#6e5624]">
-              {{ mail.historyWarnings.join('；') }}
+              {{ mail.historyWarnings.join(t('; ', '；')) }}
             </div>
             <div v-if="mail.historySearching && mail.historyResults.length === 0" class="py-10 text-center text-xs text-[#52635c]">
-              正在搜索服务器历史邮件…
+              {{ t('Searching server history…', '正在搜索服务器历史邮件…') }}
             </div>
             <div v-else-if="mail.historyResults.length === 0" class="py-10 text-center text-xs text-[#52635c]">
-              未找到匹配的历史邮件。
+              {{ t('No matching history messages found.', '未找到匹配的历史邮件。') }}
             </div>
             <button
               v-for="item in mail.historyResults"
@@ -743,7 +748,7 @@ async function runRemoteHistorySearch(append = false) {
               @click="openConversationEntry(item)"
             >
               <div class="flex items-center justify-between gap-2 text-xs">
-                <span class="truncate font-semibold text-[#142e2a]">{{ item.summary.subject || '(无主题)' }}</span>
+                <span class="truncate font-semibold text-[#142e2a]">{{ item.summary.subject || t('(No subject)', '(无主题)') }}</span>
                 <span class="shrink-0 text-[11px] text-[#52635c]">{{ formatMailTime(item.summary.receivedAt) }}</span>
               </div>
               <div class="mt-0.5 truncate text-[11px] text-[#52635c]">
@@ -757,7 +762,7 @@ async function runRemoteHistorySearch(append = false) {
                 :disabled="mail.historySearching"
                 @click="runRemoteHistorySearch(true)"
               >
-                {{ mail.historySearching ? '加载中…' : '继续加载更多历史' }}
+                {{ mail.historySearching ? t('Loading…', '加载中…') : t('Load more history', '继续加载更多历史') }}
               </button>
             </div>
           </div>
@@ -765,19 +770,19 @@ async function runRemoteHistorySearch(append = false) {
           <!-- Contact conversations list -->
           <div v-else class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#edf2ee]">
             <div v-if="mail.accounts.length === 0" class="p-6 text-center">
-              <p class="text-sm font-semibold text-[#142e2a]">还没有连接邮箱</p>
-              <p class="mt-1 text-xs text-[#52635c]">连接 QQ / 163 / Gmail / Outlook 或 JMAP 邮箱后即可开始聚合阅读。</p>
+              <p class="text-sm font-semibold text-[#142e2a]">{{ t('No email accounts connected yet', '还没有连接邮箱') }}</p>
+              <p class="mt-1 text-xs text-[#52635c]">{{ t('Connect QQ, 163, Gmail, Outlook, or JMAP accounts to start reading.', '连接 QQ / 163 / Gmail / Outlook 或 JMAP 邮箱后即可开始聚合阅读。') }}</p>
               <button
                 type="button"
                 class="mt-3 rounded-lg bg-[#145a46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#104b3b]"
                 @click="showAccountsModal = true"
               >
-                立即连接邮箱
+                {{ t('Connect an account', '立即连接邮箱') }}
               </button>
             </div>
 
             <div v-else-if="filteredConversations.length === 0" class="p-6 text-center text-xs text-[#52635c]">
-              暂无符合条件的联系人对话。
+              {{ t('No matching conversations.', '暂无符合条件的联系人对话。') }}
             </div>
 
             <button
@@ -805,7 +810,7 @@ async function runRemoteHistorySearch(append = false) {
                       v-if="conv.category === 'NOTIFICATIONS'"
                       class="shrink-0 rounded bg-[#edf2ee] px-1.5 py-0.5 text-[10px] font-medium text-[#52635c]"
                     >
-                      通知
+                      {{ t('Notify', '通知') }}
                     </span>
                   </span>
                   <span class="shrink-0 text-[11px] text-[#52635c]">
@@ -814,7 +819,7 @@ async function runRemoteHistorySearch(append = false) {
                 </div>
                 <div class="mt-0.5 flex items-center justify-between gap-2">
                   <span class="truncate text-xs text-[#52635c]">
-                    {{ conv.lastOutgoing ? '我：' : '' }}{{ conv.lastSubject || '(无主题)' }}
+                    {{ conv.lastOutgoing ? t('Me: ', '我：') : '' }}{{ conv.lastSubject || t('(No subject)', '(无主题)') }}
                   </span>
                   <span
                     v-if="conversationUnreadForAccount(conv, accountFilter || null) > 0"
@@ -841,8 +846,8 @@ async function runRemoteHistorySearch(append = false) {
           />
           <div v-else class="px-6 text-center text-[#52635c]">
             <img src="/assets/mailisle.png" alt="" width="48" height="48" class="mx-auto rounded-[24%] opacity-80">
-            <p class="mt-3 text-sm font-semibold text-[#142e2a]">选择一个联系人开始阅读或回复</p>
-            <p class="mt-1 text-xs">同一个联系人的跨邮箱往来会自动汇总在一条对话中。</p>
+            <p class="mt-3 text-sm font-semibold text-[#142e2a]">{{ t('Select a contact to read or reply', '选择一个联系人开始阅读或回复') }}</p>
+            <p class="mt-1 text-xs">{{ t('Messages with the same contact across accounts are grouped into one conversation.', '同一个联系人的跨邮箱往来会自动汇总在一条对话中。') }}</p>
           </div>
         </section>
       </div>
@@ -860,21 +865,21 @@ async function runRemoteHistorySearch(append = false) {
       class="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-[#145a46] bg-[#142e2a] px-4 py-2.5 text-xs text-white shadow-2xl"
     >
       <span>
-        正在发送给 <strong>{{ mail.queuedSend.toLabel }}</strong>（{{ mail.queuedSend.secondsLeft }}s）…
+        {{ t('Sending to ', '正在发送给 ') }}<strong>{{ mail.queuedSend.toLabel }}</strong>{{ t(` (${mail.queuedSend.secondsLeft}s)…`, `（${mail.queuedSend.secondsLeft}s）…`) }}
       </span>
       <button
         type="button"
         class="rounded-lg bg-white px-2.5 py-1 font-semibold text-[#142e2a] hover:bg-[#e8f3ea]"
         @click="mail.cancelQueuedSend()"
       >
-        撤销发送
+        {{ t('Undo send', '撤销发送') }}
       </button>
       <button
         type="button"
         class="rounded-lg border border-white/30 px-2.5 py-1 font-medium text-white hover:bg-white/10"
         @click="mail.flushQueuedSendNow()"
       >
-        立即发送
+        {{ t('Send now', '立即发送') }}
       </button>
     </div>
 
@@ -892,7 +897,7 @@ async function runRemoteHistorySearch(append = false) {
     >
       {{ mail.toast.text }}
       <button v-if="mail.toast.undoToken" type="button" class="ml-3 font-bold underline underline-offset-2"
-        @click="mail.undoMove()">{{ ui.t('撤销', 'Undo') }}</button>
+        @click="mail.undoMove()">{{ t('Undo', '撤销') }}</button>
     </div>
 
     <!-- Modals -->
@@ -936,20 +941,20 @@ async function runRemoteHistorySearch(append = false) {
     >
       <div class="w-full max-w-md rounded-2xl border border-[#d4ded5] bg-white p-5 text-xs shadow-2xl">
         <div class="flex items-center justify-between border-b border-[#e6ede7] pb-3">
-          <h3 class="text-sm font-bold text-[#142e2a]">键盘快捷键</h3>
+          <h3 class="text-sm font-bold text-[#142e2a]">{{ t('Keyboard Shortcuts', '键盘快捷键') }}</h3>
           <button type="button" class="text-[#52635c] hover:text-[#142e2a]" @click="showShortcutsHelp = false">
-            关闭 (Esc)
+            {{ t('Close (Esc)', '关闭 (Esc)') }}
           </button>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-y-2 text-[#142e2a]">
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">c</kbd> 撰写新邮件</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">/</kbd> 聚焦搜索框</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">j</kbd> / <kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">k</kbd> 切换对话</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">r</kbd> 回复（阅读页）</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">a</kbd> 回复全部（阅读页）</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">f</kbd> 转发（阅读页）</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">e</kbd> 归档（阅读页）</div>
-          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">⌘/Ctrl+↵</kbd> 发送邮件</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">c</kbd> {{ t('Compose new email', '撰写新邮件') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">/</kbd> {{ t('Focus search', '聚焦搜索框') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">j</kbd> / <kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">k</kbd> {{ t('Switch conversation', '切换对话') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">r</kbd> {{ t('Reply (in reader)', '回复（阅读页）') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">a</kbd> {{ t('Reply all (in reader)', '回复全部（阅读页）') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">f</kbd> {{ t('Forward (in reader)', '转发（阅读页）') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">e</kbd> {{ t('Archive (in reader)', '归档（阅读页）') }}</div>
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">⌘/Ctrl+↵</kbd> {{ t('Send email', '发送邮件') }}</div>
         </div>
       </div>
     </div>

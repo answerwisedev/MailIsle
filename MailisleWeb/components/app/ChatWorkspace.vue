@@ -22,6 +22,7 @@ const emit = defineEmits<{
 }>()
 
 const mail = useMailStore()
+const { t } = useI18n()
 
 const replyAccountId = ref<string>(props.conversation.accountId)
 const replySubject = ref<string>(normalizeReplySubject(props.conversation.lastSubject))
@@ -50,10 +51,10 @@ function snoozeOptions(): Array<{ label: string; until: number }> {
   nextMonday.setDate(nextMonday.getDate() + daysToMon)
   nextMonday.setHours(9, 0, 0, 0)
   return [
-    { label: '1 小时后', until: now.getTime() + 3_600_000 },
-    { label: '今晚 18:00', until: tonight.getTime() },
-    { label: '明早 09:00', until: tomorrow.getTime() },
-    { label: '下周一 09:00', until: nextMonday.getTime() }
+    { label: t('In 1 hour', '1 小时后'), until: now.getTime() + 3_600_000 },
+    { label: t('Tonight 18:00', '今晚 18:00'), until: tonight.getTime() },
+    { label: t('Tomorrow 09:00', '明早 09:00'), until: tomorrow.getTime() },
+    { label: t('Next Mon 09:00', '下周一 09:00'), until: nextMonday.getTime() }
   ]
 }
 
@@ -62,7 +63,7 @@ async function applySnooze(until: number | null) {
   try {
     await mail.snoozeConversation(props.conversation.id, until)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Action failed', '操作失败'), 'error')
   }
 }
 
@@ -70,7 +71,7 @@ async function toggleArchive() {
   try {
     await mail.archiveConversation(props.conversation.id, !props.conversation.archived)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '会话归档失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to archive conversation', '会话归档失败'), 'error')
   }
 }
 
@@ -78,7 +79,7 @@ async function toggleMute() {
   try {
     await mail.muteConversation(props.conversation.id, !props.conversation.muted)
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '操作失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Action failed', '操作失败'), 'error')
   }
 }
 
@@ -186,9 +187,9 @@ function scheduleDraftSync() {
       )
       draftId.value = saved.summary.id
       draftRevision.value = saved.summary.revision
-      draftStatusText.value = '草稿已同步'
+      draftStatusText.value = t('Draft synced', '草稿已同步')
     } catch {
-      draftStatusText.value = '草稿暂存本地'
+      draftStatusText.value = t('Draft saved locally', '草稿暂存本地')
     } finally {
       draftSaving.value = false
     }
@@ -207,12 +208,12 @@ function onPickFiles(event: Event) {
 
   const combined = [...replyFiles.value, ...picked]
   if (combined.length > MAX_SEND_ATTACHMENTS) {
-    mail.showToast(`每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`, 'error')
+    mail.showToast(t(`Up to ${MAX_SEND_ATTACHMENTS} attachments per email`, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`), 'error')
     return
   }
   const totalBytes = combined.reduce((s, f) => s + f.size, 0)
   if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
-    mail.showToast('附件合计不能超过 10 MB', 'error')
+    mail.showToast(t('Total attachment size cannot exceed 10 MB', '附件合计不能超过 10 MB'), 'error')
     return
   }
   replyFiles.value = combined
@@ -228,11 +229,11 @@ async function handleSend() {
   if (sending.value) return
   const acc = selectedAccount.value
   if (!acc) {
-    mail.showToast('请先在“邮箱管理”中连接至少一个发件邮箱', 'error')
+    mail.showToast(t('Please connect at least one email account in Accounts first', '请先在“邮箱管理”中连接至少一个发件邮箱'), 'error')
     return
   }
   if (!replyBody.value.trim() && replyFiles.value.length === 0) {
-    mail.showToast('请输入正文或添加附件后再发送', 'error')
+    mail.showToast(t('Please enter a message or attach a file before sending', '请输入正文或添加附件后再发送'), 'error')
     return
   }
   if (draftTimer) clearTimeout(draftTimer)
@@ -262,7 +263,7 @@ async function handleSend() {
       accountId: acc.id,
       from: acc.email,
       to: [recipientEmail.value],
-      subject: savedSubject.trim() || '(无主题)',
+      subject: savedSubject.trim() || t('(No subject)', '(无主题)'),
       bodyText: savedBody,
       inReplyTo,
       references,
@@ -295,9 +296,9 @@ function entryOtp(entry: CachedMail): string | null {
 async function copyEntryOtp(code: string) {
   try {
     await navigator.clipboard.writeText(code)
-    mail.showToast(`已复制验证码：${code}`, 'success')
+    mail.showToast(t(`Verification code copied: ${code}`, `已复制验证码：${code}`), 'success')
   } catch {
-    mail.showToast(`验证码：${code}`, 'info')
+    mail.showToast(t(`Verification code: ${code}`, `验证码：${code}`), 'info')
   }
 }
 
@@ -313,7 +314,7 @@ function snippetText(entry: CachedMail): string {
   if (cached?.bodyText?.trim()) {
     return cached.bodyText.trim().slice(0, 420)
   }
-  return entry.summary.subject || '(点击查看邮件正文)'
+  return entry.summary.subject || t('(Click to view message body)', '(点击查看邮件正文)')
 }
 
 onBeforeUnmount(() => {
@@ -331,14 +332,14 @@ onBeforeUnmount(() => {
           class="rounded-lg border border-[#c3d3c6] px-2 py-1 text-xs font-semibold text-[#142e2a] md:hidden"
           @click="emit('back')"
         >
-          ← 返回
+          {{ t('← Back', '← 返回') }}
         </button>
         <div class="min-w-0">
           <div class="truncate text-sm font-bold text-[#142e2a]">
             {{ conversation.title }}
           </div>
           <div class="truncate text-xs text-[#52635c]">
-            {{ recipientEmail }} · 共 {{ conversation.messageCount }} 封往来
+            {{ recipientEmail }} · {{ t(`${conversation.messageCount} messages`, `共 ${conversation.messageCount} 封往来`) }}
           </div>
         </div>
       </div>
@@ -347,10 +348,10 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          title="仅整理会话列表，保留原邮件"
+          :title="t('Organizes conversation list only; original emails are kept', '仅整理会话列表，保留原邮件')"
           @click="toggleArchive"
         >
-          {{ conversation.archived ? '恢复会话' : '归档会话' }}
+          {{ conversation.archived ? t('Unarchive', '恢复会话') : t('Archive', '归档会话') }}
         </button>
         <div class="relative">
           <button
@@ -358,7 +359,7 @@ onBeforeUnmount(() => {
             class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
             @click="showSnoozeMenu = !showSnoozeMenu"
           >
-            {{ conversation.snoozedUntil ? '⏰ 已设稍后' : '⏰ 稍后' }}
+            {{ conversation.snoozedUntil ? t('⏰ Snoozed', '⏰ 已设稍后') : t('⏰ Snooze', '⏰ 稍后') }}
           </button>
           <div
             v-if="showSnoozeMenu"
@@ -379,7 +380,7 @@ onBeforeUnmount(() => {
               class="block w-full border-t border-[#e6ede7] px-3 py-1.5 text-left text-[#8a3a26] hover:bg-[#fdf5f2]"
               @click="applySnooze(null)"
             >
-              取消稍后处理
+              {{ t('Cancel snooze', '取消稍后处理') }}
             </button>
           </div>
         </div>
@@ -389,7 +390,7 @@ onBeforeUnmount(() => {
           :class="conversation.muted ? 'border-[#8a3a26] bg-[#fdf5f2] text-[#8a3a26]' : 'border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
           @click="toggleMute"
         >
-          {{ conversation.muted ? '已静音' : '静音' }}
+          {{ conversation.muted ? t('Muted', '已静音') : t('Mute', '静音') }}
         </button>
         <button
           v-if="conversation.unreadCount > 0"
@@ -397,7 +398,7 @@ onBeforeUnmount(() => {
           class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 text-xs font-medium text-[#145a46] hover:bg-[#e9f1e9]"
           @click="mail.markConversationRead(conversation.id)"
         >
-          全部标为已读
+          {{ t('Mark all read', '全部标为已读') }}
         </button>
       </div>
     </div>
@@ -413,8 +414,8 @@ onBeforeUnmount(() => {
         class="flex flex-wrap items-center justify-between gap-2 py-1"
       >
         <span>
-          <strong>待确认发送（{{ item.status }}）：</strong>
-          {{ item.subject }} — {{ item.lastError || '请先查询原请求结果，避免重复发送' }}
+          <strong>{{ t(`Pending send (${item.status}):`, `待确认发送（${item.status}）：`) }}</strong>
+          {{ item.subject }} — {{ item.lastError || t('Check the original request status first to avoid resending', '请先查询原请求结果，避免重复发送') }}
         </span>
         <div class="flex items-center gap-1.5">
           <button
@@ -422,14 +423,14 @@ onBeforeUnmount(() => {
             class="rounded bg-[#145a46] px-2.5 py-1 font-semibold text-white hover:bg-[#104b3b]"
             @click="mail.queryPendingSend(item.requestId)"
           >
-            查询原请求状态
+            {{ t('Check status', '查询原请求状态') }}
           </button>
           <button
             type="button"
             class="rounded border border-[#d7c89c] bg-white px-2 py-1 text-[#6e5624]"
             @click="mail.dismissPendingSend(item.requestId)"
           >
-            忽略
+            {{ t('Dismiss', '忽略') }}
           </button>
         </div>
       </div>
@@ -444,16 +445,16 @@ onBeforeUnmount(() => {
           :disabled="mail.loadingEarlier"
           @click="mail.loadEarlierMessages(conversation.id)"
         >
-          {{ mail.loadingEarlier ? '正在加载更早记录…' : '加载更早邮件' }}
+          {{ mail.loadingEarlier ? t('Loading earlier messages…', '正在加载更早记录…') : t('Load earlier messages', '加载更早邮件') }}
         </button>
       </div>
 
       <div v-if="mail.loadingTimeline && entries.length === 0" class="py-12 text-center text-sm text-[#52635c]">
-        正在加载对话记录…
+        {{ t('Loading conversation…', '正在加载对话记录…') }}
       </div>
 
       <div v-else-if="entries.length === 0" class="py-12 text-center text-sm text-[#52635c]">
-        暂无往来邮件，可以在下方直接发送第一封消息。
+        {{ t('No messages yet. Send the first message below.', '暂无往来邮件，可以在下方直接发送第一封消息。') }}
       </div>
 
       <div v-else class="space-y-3">
@@ -479,7 +480,7 @@ onBeforeUnmount(() => {
             >
               <div v-if="!row.repeatSubject && row.entry.summary.subject" class="mb-1 flex items-center gap-1.5 text-xs font-bold text-[#142e2a]">
                 <span class="truncate">{{ row.entry.summary.subject }}</span>
-                <span v-if="row.entry.summary.unread && !row.entry.outgoing" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" title="未读" />
+                <span v-if="row.entry.summary.unread && !row.entry.outgoing" class="h-2 w-2 shrink-0 rounded-full bg-[#a84b34]" :title="t('Unread', '未读')" />
               </div>
 
               <div class="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#1d3b36]">
@@ -492,7 +493,7 @@ onBeforeUnmount(() => {
                   class="inline-flex items-center gap-1.5 rounded-lg border border-[#b9d8c4] bg-[#eef8f1] px-2.5 py-1 text-xs font-semibold text-[#145a46] hover:bg-[#def0e4]"
                   @click="copyEntryOtp(entryOtp(row.entry)!)"
                 >
-                  <span>复制验证码</span>
+                  <span>{{ t('Copy code', '复制验证码') }}</span>
                   <span class="font-mono tracking-wider">{{ entryOtp(row.entry) }}</span>
                 </button>
               </div>
@@ -521,16 +522,16 @@ onBeforeUnmount(() => {
                     class="font-medium text-[#145a46] hover:underline"
                     @click="emit('openMessage', row.entry)"
                   >
-                    阅读原文
+                    {{ t('Read full', '阅读原文') }}
                   </button>
-                  <span v-if="isArchivedMail(row.entry.summary)">已归档</span>
+                  <span v-if="isArchivedMail(row.entry.summary)">{{ t('Archived', '已归档') }}</span>
                   <button
                     v-else
                     type="button"
                     class="hover:text-[#142e2a]"
                     @click="mail.archiveConversationMessage(conversation.id, row.entry.id)"
                   >
-                    归档
+                    {{ t('Archive', '归档') }}
                   </button>
                   <button
                     type="button"
@@ -544,7 +545,7 @@ onBeforeUnmount(() => {
                     class="text-[#8a3a26] hover:underline"
                     @click="mail.trashConversationMessage(conversation.id, row.entry.id)"
                   >
-                    移入垃圾箱
+                    {{ t('Trash', '移入垃圾箱') }}
                   </button>
                 </div>
               </div>
@@ -557,7 +558,7 @@ onBeforeUnmount(() => {
     <!-- Bottom chat composer -->
     <div class="border-t border-[#d4ded5] bg-white px-4 py-3">
       <div class="mb-2 flex flex-wrap items-center gap-2 text-xs">
-        <label class="text-[#52635c]">发件邮箱：</label>
+        <label class="text-[#52635c]">{{ t('From:', '发件邮箱：') }}</label>
         <select
           v-model="replyAccountId"
           class="rounded-lg border border-[#c3d3c6] bg-[#f6f8f2] px-2 py-1 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
@@ -570,11 +571,11 @@ onBeforeUnmount(() => {
         <input
           v-model="replySubject"
           type="text"
-          placeholder="邮件主题"
+          :placeholder="t('Subject', '邮件主题')"
           class="min-w-[10rem] flex-1 rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1 text-xs text-[#142e2a] focus:border-[#145a46] focus:bg-white focus:outline-none"
         >
 
-        <span v-if="draftSaving" class="text-[11px] text-[#52635c]">同步草稿中…</span>
+        <span v-if="draftSaving" class="text-[11px] text-[#52635c]">{{ t('Syncing draft…', '同步草稿中…') }}</span>
         <span v-else-if="draftStatusText" class="text-[11px] text-[#145a46]">{{ draftStatusText }}</span>
       </div>
 
@@ -593,7 +594,7 @@ onBeforeUnmount(() => {
         <textarea
           v-model="replyBody"
           rows="3"
-          placeholder="输入回复内容…（⌘/Ctrl + Enter 发送，Enter 换行）"
+          :placeholder="t('Write a reply… (⌘/Ctrl + Enter to send, Enter for new line)', '输入回复内容…（⌘/Ctrl + Enter 发送，Enter 换行）')"
           class="min-h-[4.25rem] flex-1 resize-y rounded-xl border border-[#b9cabd] bg-[#f6f8f2] px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:bg-white focus:outline-none"
           @keydown="onKeydown"
         />
@@ -604,7 +605,7 @@ onBeforeUnmount(() => {
             class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 text-xs font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
             @click="fileInputRef?.click()"
           >
-            + 附件
+            {{ t('+ Attach', '+ 附件') }}
           </button>
           <button
             type="button"
@@ -612,7 +613,7 @@ onBeforeUnmount(() => {
             :disabled="sending"
             @click="handleSend"
           >
-            {{ sending ? '发送中…' : '发送' }}
+            {{ sending ? t('Sending…', '发送中…') : t('Send', '发送') }}
           </button>
         </div>
       </div>

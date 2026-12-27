@@ -1,3 +1,4 @@
+import { getLocale, tr } from './i18n.ts'
 import type { MailAddress, MessageDetail, MessageSummary } from '../types/mailisle'
 
 export function isArchivedMail(message: MessageSummary): boolean {
@@ -22,7 +23,11 @@ export function formatMailTime(timestampMs: number, nowMs = Date.now()): string 
   const sameYear = date.getFullYear() === now.getFullYear()
   const mo = date.getMonth() + 1
   const dd = date.getDate()
-  if (sameYear) return `${mo}月${dd}日 ${hh}:${mm}`
+  if (sameYear) {
+    return getLocale() === 'zh'
+      ? `${mo}月${dd}日 ${hh}:${mm}`
+      : `${date.toLocaleString('en-US', { month: 'short' })} ${dd}, ${hh}:${mm}`
+  }
   return `${date.getFullYear()}/${mo}/${dd}`
 }
 
@@ -33,12 +38,16 @@ export function formatDayDivider(timestampMs: number, nowMs = Date.now()): strin
   const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
   const diffDays = Math.round((dayStart(now) - dayStart(date)) / 86_400_000)
 
-  if (diffDays === 0) return '今天'
-  if (diffDays === 1) return '昨天'
+  if (diffDays === 0) return tr('Today', '今天')
+  if (diffDays === 1) return tr('Yesterday', '昨天')
   if (date.getFullYear() === now.getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日`
+    return getLocale() === 'zh'
+      ? `${date.getMonth() + 1}月${date.getDate()}日`
+      : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+  return getLocale() === 'zh'
+    ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+    : date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
 export function formatBytes(bytes: number): string {
@@ -72,14 +81,14 @@ export function parseEmailList(input: string): string[] {
 
 export function normalizeReplySubject(subject: string): string {
   const trimmed = (subject || '').trim()
-  if (!trimmed) return 'Re: (无主题)'
+  if (!trimmed) return tr('Re: (No subject)', 'Re: (无主题)')
   if (/^(re|回复)\s*[:：]/i.test(trimmed)) return trimmed
   return `Re: ${trimmed}`
 }
 
 export function normalizeForwardSubject(subject: string): string {
   const trimmed = (subject || '').trim()
-  if (!trimmed) return 'Fwd: (无主题)'
+  if (!trimmed) return tr('Fwd: (No subject)', 'Fwd: (无主题)')
   if (/^(fwd?|fw|转发)\s*[:：]/i.test(trimmed)) return trimmed
   return `Fwd: ${trimmed}`
 }
@@ -114,30 +123,34 @@ export function buildReplyAllRecipients(
 
 export function buildQuotedReplyBody(detail: MessageDetail): string {
   const sender = formatAddress(detail.summary.from) || detail.summary.from?.email || ''
-  const dateStr = detail.summary.receivedAt ? new Date(detail.summary.receivedAt).toLocaleString('zh-CN') : ''
+  const loc = getLocale() === 'zh' ? 'zh-CN' : 'en-US'
+  const dateStr = detail.summary.receivedAt ? new Date(detail.summary.receivedAt).toLocaleString(loc) : ''
   const original = (detail.bodyText || '').trim()
   if (!original) return ''
   const quoted = original
     .split(/\r?\n/)
     .map(line => `> ${line}`)
     .join('\n')
-  return `\n\n在 ${dateStr}，${sender} 写道：\n${quoted}`
+  return getLocale() === 'zh'
+    ? `\n\n在 ${dateStr}，${sender} 写道：\n${quoted}`
+    : `\n\nOn ${dateStr}, ${sender} wrote:\n${quoted}`
 }
 
 export function buildForwardBody(detail: MessageDetail): string {
   const sender = formatAddress(detail.summary.from)
-  const dateStr = detail.summary.receivedAt ? new Date(detail.summary.receivedAt).toLocaleString('zh-CN') : ''
+  const loc = getLocale() === 'zh' ? 'zh-CN' : 'en-US'
+  const dateStr = detail.summary.receivedAt ? new Date(detail.summary.receivedAt).toLocaleString(loc) : ''
   const toLine = (detail.to || []).map(formatAddress).filter(Boolean).join(', ')
   const ccLine = (detail.cc || []).map(formatAddress).filter(Boolean).join(', ')
   const lines = [
     '',
     '',
-    '---------- 转发邮件 ----------',
-    `发件人：${sender}`,
-    `日期：${dateStr}`,
-    `主题：${detail.summary.subject || '(无主题)'}`,
-    ...(toLine ? [`收件人：${toLine}`] : []),
-    ...(ccLine ? [`抄送：${ccLine}`] : []),
+    tr('---------- Forwarded message ----------', '---------- 转发邮件 ----------'),
+    `${tr('From: ', '发件人：')}${sender}`,
+    `${tr('Date: ', '日期：')}${dateStr}`,
+    `${tr('Subject: ', '主题：')}${detail.summary.subject || tr('(No subject)', '(无主题)')}`,
+    ...(toLine ? [`${tr('To: ', '收件人：')}${toLine}`] : []),
+    ...(ccLine ? [`${tr('Cc: ', '抄送：')}${ccLine}`] : []),
     '',
     (detail.bodyText || '').trim()
   ]

@@ -1,3 +1,5 @@
+import { tr } from './i18n.ts'
+
 export interface SanitizeHtmlOptions {
   allowExternalImages?: boolean
   cidMap?: Record<string, string>
@@ -66,7 +68,7 @@ export function sanitizeMailHtml(rawHtml: string, options: SanitizeHtmlOptions =
     if (/^cid:/i.test(rawSrc)) {
       const resolved = cidLookup[normalizeCid(rawSrc)]
       if (!resolved) {
-        return '<span class="mail-inline-missing">[内嵌图片加载中]</span>'
+        return `<span class="mail-inline-missing">[${tr('Loading inline image…', '内嵌图片加载中')}]</span>`
       }
       const nextAttrs = attrs.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `src="${escapeAttr(resolved)}"`)
       return `<img${nextAttrs} loading="lazy">`

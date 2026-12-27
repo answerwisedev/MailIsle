@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
+import { setLocale } from '../utils/i18n.ts'
 import { createMailisleApiClient, MailisleApiError } from '../composables/useMailisleApi.ts'
 import {
   applyRecipientSuggestion,
@@ -91,9 +92,12 @@ test('format utilities parse addresses, normalize reply subjects, and detect att
   assert.deepEqual(replyAll.cc, ['carol@example.com'])
 
   const fwdBody = buildForwardBody(sampleDetail)
-  assert.match(fwdBody, /---------- 转发邮件 ----------/)
+  assert.match(fwdBody, /---------- Forwarded message ----------/)
   assert.match(fwdBody, /Q4 Plan/)
   assert.match(fwdBody, /Let us review the Q4 plan\./)
+  setLocale('zh')
+  assert.match(buildForwardBody(sampleDetail), /---------- 转发邮件 ----------/)
+  setLocale('en')
 
   assert.equal(composeBodyWithSignature('Hi', 'Best,\nAnswer'), 'Hi\n\n-- \nBest,\nAnswer')
   assert.equal(composeBodyWithSignature('Hi', ''), 'Hi')

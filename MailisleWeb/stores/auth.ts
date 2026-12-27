@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { createMailisleApiClient, MailisleApiError, type MailisleApiClient } from '~/composables/useMailisleApi'
 import type { AuthView, Owner, SystemCapabilities } from '~/types/mailisle'
+import { tr } from '~/utils/i18n'
 
 const SESSION_KEY = 'mailisle_web_session_v1'
 const API_BASE_KEY = 'mailisle_web_api_base_v1'
@@ -128,7 +129,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
       }
     } catch (err) {
       initialized.value = null
-      statusError.value = err instanceof Error ? err.message : '暂时无法连接到 MailIsle 后端'
+      statusError.value = err instanceof Error ? err.message : tr('Unable to connect to MailIsle server', '暂时无法连接到 MailIsle 后端')
     } finally {
       checking.value = false
     }

@@ -11,7 +11,7 @@ const emit = defineEmits<{
 }>()
 
 const mail = useMailStore()
-const ui = useUiPrefs()
+const { t } = useI18n()
 const auth = useAuthStore()
 
 const tab = ref<'attachments' | 'subscriptions'>(props.initialTab)
@@ -53,7 +53,7 @@ async function loadData() {
       })
     }
   } catch (e: any) {
-    error.value = e?.message || ui.t('加载失败', 'Failed to load')
+    error.value = e?.message || t('Failed to load', '加载失败')
   } finally {
     loading.value = false
   }
@@ -103,7 +103,7 @@ async function downloadAttachment(item: AttachmentHubItem) {
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 5000)
   } catch (e: any) {
-    error.value = e?.message || ui.t('下载失败', 'Download failed')
+    error.value = e?.message || t('Download failed', '下载失败')
   } finally {
     busyKey.value = null
   }
@@ -120,15 +120,17 @@ async function handleUnsubscribe(item: SubscriptionItem) {
     })
     notice.value = res.message
   } catch (e: any) {
-    error.value = e?.message || ui.t('退订失败', 'Unsubscribe failed')
+    error.value = e?.message || t('Unsubscribe failed', '退订失败')
   } finally {
     busyKey.value = null
   }
 }
 
 async function handleCleanup(item: SubscriptionItem, action: 'ARCHIVE' | 'TRASH') {
-  const label = action === 'TRASH' ? ui.t('移入垃圾箱', 'move to Trash') : ui.t('归档', 'archive')
-  if (!window.confirm(ui.t(`确定要将 ${item.senderName} 的 ${item.messageCount} 封邮件全部${label}吗？`, `${label} ${item.messageCount} messages from ${item.senderName}?`))) {
+  const prompt = action === 'TRASH'
+    ? t(`Move to Trash all ${item.messageCount} messages from ${item.senderName}?`, `确定要将 ${item.senderName} 的 ${item.messageCount} 封邮件全部移入垃圾箱吗？`)
+    : t(`Archive all ${item.messageCount} messages from ${item.senderName}?`, `确定要将 ${item.senderName} 的 ${item.messageCount} 封邮件全部归档吗？`)
+  if (!window.confirm(prompt)) {
     return
   }
   busyKey.value = `clean:${item.senderEmail}`
@@ -140,23 +142,23 @@ async function handleCleanup(item: SubscriptionItem, action: 'ARCHIVE' | 'TRASH'
       action,
       accountId: mail.selectedAccountId
     })
-    notice.value = ui.t(`已清理 ${res.succeeded.length} 封邮件`, `Cleaned up ${res.succeeded.length} messages`)
+    notice.value = t(`Cleaned up ${res.succeeded.length} messages`, `已清理 ${res.succeeded.length} 封邮件`)
     await mail.loadMailList(true)
     await loadData()
   } catch (e: any) {
-    error.value = e?.message || ui.t('批量清理失败', 'Cleanup failed')
+    error.value = e?.message || t('Cleanup failed', '批量清理失败')
   } finally {
     busyKey.value = null
   }
 }
 
 const fileTypes = computed(() => [
-  { code: 'all', label: ui.t('全部', 'All') },
-  { code: 'image', label: ui.t('图片', 'Images') },
+  { code: 'all', label: t('All', '全部') },
+  { code: 'image', label: t('Images', '图片') },
   { code: 'pdf', label: 'PDF' },
-  { code: 'document', label: ui.t('文档', 'Docs') },
-  { code: 'archive', label: ui.t('压缩包', 'Archives') },
-  { code: 'other', label: ui.t('其他', 'Other') }
+  { code: 'document', label: t('Docs', '文档') },
+  { code: 'archive', label: t('Archives', '压缩包') },
+  { code: 'other', label: t('Other', '其他') }
 ])
 </script>
 
@@ -176,7 +178,7 @@ const fileTypes = computed(() => [
               : 'text-[#4e6058] hover:bg-[#edf4ee] dark:text-[#b4c4bc] dark:hover:bg-[#1e2d28]'"
             @click="tab = 'attachments'"
           >
-            📎 {{ ui.t('附件中心', 'Attachments') }}
+            📎 {{ t('Attachments', '附件中心') }}
           </button>
           <button
             type="button"
@@ -186,7 +188,7 @@ const fileTypes = computed(() => [
               : 'text-[#4e6058] hover:bg-[#edf4ee] dark:text-[#b4c4bc] dark:hover:bg-[#1e2d28]'"
             @click="tab = 'subscriptions'"
           >
-            📰 {{ ui.t('订阅管理', 'Subscriptions') }}
+            📰 {{ t('Subscriptions', '订阅管理') }}
           </button>
         </div>
         <div class="flex items-center gap-2">
@@ -196,7 +198,7 @@ const fileTypes = computed(() => [
             :disabled="loading"
             @click="loadData"
           >
-            {{ ui.t('刷新', 'Refresh') }}
+            {{ t('Refresh', '刷新') }}
           </button>
           <button
             type="button"
@@ -214,8 +216,8 @@ const fileTypes = computed(() => [
           type="search"
           class="w-full rounded-xl border border-[#cfdcd2] bg-[#f8faf7] px-3.5 py-2 text-sm text-[#142e2a] outline-none focus:border-[#145a46] dark:border-[#2a3b35] dark:bg-[#192622] dark:text-[#e8f0ec]"
           :placeholder="tab === 'attachments'
-            ? ui.t('按文件名、主题或发件人搜索附件…', 'Search attachments by filename, subject, or sender…')
-            : ui.t('按发件人、域名或主题筛选订阅源…', 'Filter subscriptions by sender, domain, or subject…')"
+            ? t('Search attachments by filename, subject, or sender…', '按文件名、主题或发件人搜索附件…')
+            : t('Filter subscriptions by sender, domain, or subject…', '按发件人、域名或主题筛选订阅源…')"
           @input="scheduleLoad"
         >
         <div v-if="tab === 'attachments'" class="flex flex-wrap gap-1.5">
@@ -236,9 +238,9 @@ const fileTypes = computed(() => [
           </button>
         </div>
         <div v-else class="text-xs text-[#5b6d65] dark:text-[#9ab0a6]">
-          {{ ui.t(
-            `共识别 ${subscriptionsPage.totalSenders} 个订阅/通知发件源 · ${subscriptionsPage.totalMessages} 封邮件`,
-            `${subscriptionsPage.totalSenders} subscription senders · ${subscriptionsPage.totalMessages} messages`
+          {{ t(
+            `${subscriptionsPage.totalSenders} subscription senders · ${subscriptionsPage.totalMessages} messages`,
+            `共识别 ${subscriptionsPage.totalSenders} 个订阅/通知发件源 · ${subscriptionsPage.totalMessages} 封邮件`
           ) }}
         </div>
         <p v-if="notice" class="rounded-lg bg-[#e8f5ee] px-3 py-1.5 text-xs text-[#145a46] dark:bg-[#163126] dark:text-[#86d4b3]">
@@ -251,12 +253,12 @@ const fileTypes = computed(() => [
 
       <div class="flex-1 overflow-y-auto px-5 py-3">
         <div v-if="loading" class="py-12 text-center text-sm text-[#60736b]">
-          {{ ui.t('加载中…', 'Loading…') }}
+          {{ t('Loading…', '加载中…') }}
         </div>
 
         <template v-else-if="tab === 'attachments'">
           <div v-if="attachmentsPage.items.length === 0" class="py-12 text-center text-sm text-[#60736b]">
-            {{ ui.t('暂无匹配的附件', 'No matching attachments') }}
+            {{ t('No matching attachments', '暂无匹配的附件') }}
           </div>
           <div v-else class="divide-y divide-[#eef3ef] dark:divide-[#21302b]">
             <div
@@ -269,7 +271,7 @@ const fileTypes = computed(() => [
                   {{ item.name }}
                 </p>
                 <p class="truncate text-xs text-[#60736b] dark:text-[#98aea4]">
-                  {{ item.from.name || item.from.email }} · {{ item.subject || ui.t('(无主题)', '(No subject)') }}
+                  {{ item.from.name || item.from.email }} · {{ item.subject || t('(No subject)', '(无主题)') }}
                   <span v-if="item.size > 0"> · {{ formatSize(item.size) }}</span>
                 </p>
               </div>
@@ -279,7 +281,7 @@ const fileTypes = computed(() => [
                   class="rounded-lg border border-[#cfdcd2] px-2.5 py-1 text-xs text-[#29423a] hover:bg-[#edf4ee] dark:border-[#2a3b35] dark:text-[#c7d7cf]"
                   @click="emit('openMessageId', item.messageId); emit('close')"
                 >
-                  {{ ui.t('原邮件', 'Open') }}
+                  {{ t('Open', '原邮件') }}
                 </button>
                 <button
                   type="button"
@@ -287,7 +289,7 @@ const fileTypes = computed(() => [
                   :disabled="busyKey === `${item.downloadMessageId}:${item.part}`"
                   @click="downloadAttachment(item)"
                 >
-                  {{ item.needsDetail ? ui.t('打开下载', 'Open') : ui.t('下载', 'Download') }}
+                  {{ item.needsDetail ? t('Open', '打开下载') : t('Download', '下载') }}
                 </button>
               </div>
             </div>
@@ -296,7 +298,7 @@ const fileTypes = computed(() => [
 
         <template v-else>
           <div v-if="subscriptionsPage.items.length === 0" class="py-12 text-center text-sm text-[#60736b]">
-            {{ ui.t('暂未识别到订阅或自动通知邮件', 'No newsletters or automated senders found') }}
+            {{ t('No newsletters or automated senders found', '暂未识别到订阅或自动通知邮件') }}
           </div>
           <div v-else class="divide-y divide-[#eef3ef] dark:divide-[#21302b]">
             <div
@@ -308,10 +310,10 @@ const fileTypes = computed(() => [
                 <div class="flex items-center gap-2">
                   <span class="truncate text-sm font-semibold text-[#142e2a] dark:text-[#e8f0ec]">{{ item.senderName }}</span>
                   <span class="rounded-full bg-[#e8f5ee] px-2 py-0.5 text-[11px] font-semibold text-[#145a46] dark:bg-[#19352a] dark:text-[#86d4b3]">
-                    {{ ui.t(`${item.messageCount} 封`, `${item.messageCount}`) }}
+                    {{ t(`${item.messageCount}`, `${item.messageCount} 封`) }}
                   </span>
                   <span v-if="item.unreadCount > 0" class="text-[11px] text-amber-600">
-                    {{ ui.t(`${item.unreadCount} 未读`, `${item.unreadCount} unread`) }}
+                    {{ t(`${item.unreadCount} unread`, `${item.unreadCount} 未读`) }}
                   </span>
                 </div>
                 <p class="truncate text-xs text-[#60736b] dark:text-[#98aea4]">{{ item.senderEmail }}</p>
@@ -325,7 +327,7 @@ const fileTypes = computed(() => [
                   :disabled="busyKey === `unsub:${item.senderEmail}`"
                   @click="handleUnsubscribe(item)"
                 >
-                  {{ item.oneClickUnsubscribe ? ui.t('一键退订', '1-Click Unsub') : ui.t('退订', 'Unsubscribe') }}
+                  {{ item.oneClickUnsubscribe ? t('1-Click Unsub', '一键退订') : t('Unsubscribe', '退订') }}
                 </button>
                 <button
                   type="button"
@@ -333,7 +335,7 @@ const fileTypes = computed(() => [
                   :disabled="busyKey === `clean:${item.senderEmail}`"
                   @click="handleCleanup(item, 'ARCHIVE')"
                 >
-                  {{ ui.t('全部归档', 'Archive All') }}
+                  {{ t('Archive All', '全部归档') }}
                 </button>
                 <button
                   type="button"
@@ -341,7 +343,7 @@ const fileTypes = computed(() => [
                   :disabled="busyKey === `clean:${item.senderEmail}`"
                   @click="handleCleanup(item, 'TRASH')"
                 >
-                  {{ ui.t('批量删除', 'Trash All') }}
+                  {{ t('Trash All', '批量删除') }}
                 </button>
               </div>
             </div>

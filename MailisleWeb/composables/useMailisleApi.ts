@@ -1,3 +1,4 @@
+import { tr } from '../utils/i18n.ts'
 import type {
   AccountInput,
   AccountView,
@@ -138,22 +139,22 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       }
 
       if (!res.ok) {
-        const msg = parsed?.msg || `请求失败（HTTP ${res.status}）`
+        const msg = parsed?.msg || tr(`Request failed (HTTP ${res.status})`, `请求失败（HTTP ${res.status}）`)
         throw new MailisleApiError(res.status, msg, parsed?.code ?? res.status)
       }
       if (!parsed) {
-        throw new MailisleApiError(res.status, '服务端返回了无法解析的响应')
+        throw new MailisleApiError(res.status, tr('Server returned an unreadable response', '服务端返回了无法解析的响应'))
       }
       if (parsed.code !== 0) {
-        throw new MailisleApiError(res.status, parsed.msg || '操作未成功', parsed.code)
+        throw new MailisleApiError(res.status, parsed.msg || tr('Operation did not succeed', '操作未成功'), parsed.code)
       }
       return parsed.data
     } catch (err) {
       if (err instanceof MailisleApiError) throw err
       if (err instanceof DOMException && err.name === 'AbortError') {
-        throw new MailisleApiError(0, signal?.aborted ? '请求已取消' : '请求超时，请检查网络连接')
+        throw new MailisleApiError(0, signal?.aborted ? tr('Request cancelled', '请求已取消') : tr('Request timed out. Please check your network connection.', '请求超时，请检查网络连接'))
       }
-      throw new MailisleApiError(0, err instanceof Error ? err.message : '网络连接失败')
+      throw new MailisleApiError(0, err instanceof Error ? err.message : tr('Network connection failed', '网络连接失败'))
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onExternalAbort)
@@ -168,10 +169,10 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     const res = await fetch(resolveUrl(path), { headers, signal })
     if (res.status === 401) {
       cfg.onUnauthorized?.()
-      throw new MailisleApiError(401, '登录已过期，请重新登录')
+      throw new MailisleApiError(401, tr('Session expired. Please sign in again.', '登录已过期，请重新登录'))
     }
     if (!res.ok) {
-      throw new MailisleApiError(res.status, `附件加载失败（HTTP ${res.status}）`)
+      throw new MailisleApiError(res.status, tr(`Failed to load attachment (HTTP ${res.status})`, `附件加载失败（HTTP ${res.status}）`))
     }
     return await res.blob()
   }
@@ -522,11 +523,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     // Send (non-idempotent safe: caller supplies stable UUID requestId)
     sendMail: (input: SendInput, files: File[] = []) => {
       if (files.length > MAX_SEND_ATTACHMENTS) {
-        return Promise.reject(new MailisleApiError(413, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`))
+        return Promise.reject(new MailisleApiError(413, tr(`Up to ${MAX_SEND_ATTACHMENTS} attachments per message`, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`)))
       }
       const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
       if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
-        return Promise.reject(new MailisleApiError(413, '附件合计不能超过 10 MB'))
+        return Promise.reject(new MailisleApiError(413, tr('Total attachment size cannot exceed 10 MB', '附件合计不能超过 10 MB')))
       }
       if (files.length === 0) {
         return request<SendResult>('/api/v1/send', {
@@ -553,11 +554,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
     listScheduledSends: () => request<ScheduledSendView[]>('/api/v1/scheduled-sends'),
     scheduleSend: (message: SendInput, sendAt: number, files: File[] = []) => {
       if (files.length > MAX_SEND_ATTACHMENTS) {
-        return Promise.reject(new MailisleApiError(413, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`))
+        return Promise.reject(new MailisleApiError(413, tr(`Up to ${MAX_SEND_ATTACHMENTS} attachments per message`, `每封邮件最多 ${MAX_SEND_ATTACHMENTS} 个附件`)))
       }
       const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
       if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
-        return Promise.reject(new MailisleApiError(413, '附件合计不能超过 10 MB'))
+        return Promise.reject(new MailisleApiError(413, tr('Total attachment size cannot exceed 10 MB', '附件合计不能超过 10 MB')))
       }
       const payload = { message, sendAt }
       if (files.length === 0) {

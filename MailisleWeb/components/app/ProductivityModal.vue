@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import MailStoragePanel from './MailStoragePanel.vue'
-import { useUiPrefs } from '~/composables/useUiPrefs'
 import { useMailStore } from '~/stores/mail'
 
 const emit = defineEmits<{
@@ -8,7 +7,7 @@ const emit = defineEmits<{
 }>()
 
 const mail = useMailStore()
-const ui = useUiPrefs()
+const { t } = useI18n()
 
 const tab = ref<'labels' | 'rules' | 'templates' | 'storage'>('labels')
 const busy = ref(false)
@@ -53,7 +52,7 @@ async function submitLabel() {
     await mail.createLabel({ name: labelName.value.trim(), color: labelColor.value })
     labelName.value = ''
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '创建标签失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to create label', '创建标签失败'), 'error')
   } finally {
     busy.value = false
   }
@@ -87,7 +86,7 @@ async function submitRule() {
     ruleMoveFolder.value = ''
     ruleLabelId.value = ''
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '创建规则失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to create rule', '创建规则失败'), 'error')
   } finally {
     busy.value = false
   }
@@ -99,7 +98,7 @@ async function handleRunRules() {
   try {
     await mail.runRulesNow()
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '执行规则失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to run rules', '执行规则失败'), 'error')
   } finally {
     runningRules.value = false
   }
@@ -120,7 +119,7 @@ async function submitTemplate() {
     tplSubject.value = ''
     tplBody.value = ''
   } catch (err) {
-    mail.showToast(err instanceof Error ? err.message : '保存模板失败', 'error')
+    mail.showToast(err instanceof Error ? err.message : t('Failed to save template', '保存模板失败'), 'error')
   } finally {
     busy.value = false
   }
@@ -133,7 +132,7 @@ async function submitTemplate() {
       <div class="flex items-center justify-between border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-3.5">
         <div class="flex items-center gap-2">
           <h2 class="text-base font-bold text-[#142e2a]">
-            {{ ui.t('效率工具：标签 · 规则 · 模板', 'Productivity: Labels · Rules · Templates') }}
+            {{ t('Productivity: Labels · Rules · Templates', '效率工具：标签 · 规则 · 模板') }}
           </h2>
         </div>
         <button
@@ -141,7 +140,7 @@ async function submitTemplate() {
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('close')"
         >
-          {{ ui.t('关闭', 'Close') }}
+          {{ t('Close', '关闭') }}
         </button>
       </div>
 
@@ -153,7 +152,7 @@ async function submitTemplate() {
           :class="tab === 'labels' ? 'border-[#145a46] text-[#145a46]' : 'border-transparent text-[#52635c]'"
           @click="tab = 'labels'"
         >
-          {{ ui.t('彩色标签', 'Labels') }} ({{ mail.labels.length }})
+          {{ t('Labels', '彩色标签') }} ({{ mail.labels.length }})
         </button>
         <button
           type="button"
@@ -161,7 +160,7 @@ async function submitTemplate() {
           :class="tab === 'rules' ? 'border-[#145a46] text-[#145a46]' : 'border-transparent text-[#52635c]'"
           @click="tab = 'rules'"
         >
-          {{ ui.t('自动规则', 'Rules') }} ({{ mail.rules.length }})
+          {{ t('Rules', '自动规则') }} ({{ mail.rules.length }})
         </button>
         <button
           type="button"
@@ -169,23 +168,23 @@ async function submitTemplate() {
           :class="tab === 'templates' ? 'border-[#145a46] text-[#145a46]' : 'border-transparent text-[#52635c]'"
           @click="tab = 'templates'"
         >
-          {{ ui.t('回复模板', 'Templates') }} ({{ mail.templates.length }})
+          {{ t('Templates', '回复模板') }} ({{ mail.templates.length }})
         </button>
         <button type="button" class="border-b-2 px-3 py-2 transition"
           :class="tab === 'storage' ? 'border-[#145a46] text-[#145a46]' : 'border-transparent text-[#52635c]'"
-          @click="tab = 'storage'">{{ ui.t('服务器缓存', 'Server cache') }}</button>
+          @click="tab = 'storage'">{{ t('Server cache', '服务器缓存') }}</button>
       </div>
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
         <!-- LABELS TAB -->
         <template v-if="tab === 'labels'">
           <div class="space-y-2 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3.5">
-            <div class="font-semibold text-[#142e2a]">{{ ui.t('新建跨邮箱标签', 'Create Cross-Mailbox Label') }}</div>
+            <div class="font-semibold text-[#142e2a]">{{ t('Create Cross-Mailbox Label', '新建跨邮箱标签') }}</div>
             <div class="flex flex-wrap items-center gap-2">
               <input
                 v-model="labelName"
                 type="text"
-                :placeholder="ui.t('例如：待办 / 报销 / VIP', 'e.g., Todo / Finance / VIP')"
+                :placeholder="t('e.g., Todo / Finance / VIP', '例如：待办 / 报销 / VIP')"
                 class="min-w-[10rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5"
               >
               <div class="flex items-center gap-1">
@@ -204,13 +203,13 @@ async function submitTemplate() {
                 :disabled="busy || !labelName.trim()"
                 @click="submitLabel"
               >
-                {{ ui.t('添加标签', 'Add') }}
+                {{ t('Add', '添加标签') }}
               </button>
             </div>
           </div>
 
           <div v-if="mail.labels.length === 0" class="py-6 text-center text-[#52635c]">
-            {{ ui.t('还没有创建标签。', 'No labels created yet.') }}
+            {{ t('No labels created yet.', '还没有创建标签。') }}
           </div>
           <div v-else class="flex flex-wrap gap-2">
             <div
@@ -229,7 +228,7 @@ async function submitTemplate() {
         <template v-else-if="tab === 'rules'">
           <div class="space-y-2.5 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3.5">
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-[#142e2a]">{{ ui.t('新建自动分拣规则', 'Create Mail Rule') }}</span>
+              <span class="font-semibold text-[#142e2a]">{{ t('Create Mail Rule', '新建自动分拣规则') }}</span>
               <button
                 v-if="mail.rules.length > 0"
                 type="button"
@@ -237,27 +236,27 @@ async function submitTemplate() {
                 :disabled="runningRules"
                 @click="handleRunRules"
               >
-                {{ runningRules ? ui.t('执行中…', 'Running…') : ui.t('立即对收件箱运行全部规则', 'Run Rules Now') }}
+                {{ runningRules ? t('Running…', '执行中…') : t('Run Rules Now', '立即对收件箱运行全部规则') }}
               </button>
             </div>
-            <p>{{ ui.t('新来信在通知前自动处理。正文条件会下载邮件。手动执行检查最近 200 封收件箱邮件。','New mail is filtered before alerts. Body filters download content. Manual runs check the latest 200 inbox messages.') }}</p>
+            <p>{{ t('New mail is filtered before alerts. Body filters download content. Manual runs check the latest 200 inbox messages.', '新来信在通知前自动处理。正文条件会下载邮件。手动执行检查最近 200 封收件箱邮件。') }}</p>
             <div class="grid gap-2 sm:grid-cols-2">
-              <input v-model="ruleMatchBody" type="text" maxlength="200" :placeholder="ui.t('正文包含（可选）', 'Body contains')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
-              <input v-model="ruleName" type="text" :placeholder="ui.t('规则名称', 'Rule name')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
-              <input v-model="ruleMatchFrom" type="text" :placeholder="ui.t('发件人包含（可选）', 'From contains')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
-              <input v-model="ruleMatchSubject" type="text" :placeholder="ui.t('主题包含（可选）', 'Subject contains')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="ruleMatchBody" type="text" maxlength="200" :placeholder="t('Body contains', '正文包含（可选）')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="ruleName" type="text" :placeholder="t('Rule name', '规则名称')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="ruleMatchFrom" type="text" :placeholder="t('From contains', '发件人包含（可选）')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="ruleMatchSubject" type="text" :placeholder="t('Subject contains', '主题包含（可选）')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
             </div>
             <div class="flex flex-wrap items-center gap-3 text-[#142e2a]">
-              <label class="inline-flex items-center gap-1"><input v-model="ruleMatchAttachment" type="checkbox"> {{ ui.t('仅含附件', 'Has attachment') }}</label>
-              <label class="inline-flex items-center gap-1"><input v-model="ruleMarkRead" type="checkbox"> {{ ui.t('标为已读', 'Mark read') }}</label>
-              <label class="inline-flex items-center gap-1"><input v-model="ruleArchive" :disabled="ruleSpam || ruleTrash || !!ruleMoveFolder.trim()" type="checkbox"> {{ ui.t('自动归档', 'Archive') }}</label>
-              <label class="inline-flex items-center gap-1"><input v-model="ruleTrash" :disabled="ruleSpam || ruleArchive || !!ruleMoveFolder.trim()" type="checkbox"> {{ ui.t('移入垃圾箱', 'Trash') }}</label>
-              <label class="inline-flex items-center gap-1"><input v-model="ruleSpam" :disabled="ruleTrash || ruleArchive || !!ruleMoveFolder.trim()" type="checkbox"> {{ ui.t('标垃圾邮件', 'Mark spam') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleMatchAttachment" type="checkbox"> {{ t('Has attachment', '仅含附件') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleMarkRead" type="checkbox"> {{ t('Mark read', '标为已读') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleArchive" :disabled="ruleSpam || ruleTrash || !!ruleMoveFolder.trim()" type="checkbox"> {{ t('Archive', '自动归档') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleTrash" :disabled="ruleSpam || ruleArchive || !!ruleMoveFolder.trim()" type="checkbox"> {{ t('Trash', '移入垃圾箱') }}</label>
+              <label class="inline-flex items-center gap-1"><input v-model="ruleSpam" :disabled="ruleTrash || ruleArchive || !!ruleMoveFolder.trim()" type="checkbox"> {{ t('Mark spam', '标垃圾邮件') }}</label>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <input v-model="ruleMoveFolder" :disabled="ruleSpam || ruleTrash || ruleArchive" type="text" :placeholder="ui.t('移动到文件夹（可选）', 'Move to folder')" class="min-w-[10rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="ruleMoveFolder" :disabled="ruleSpam || ruleTrash || ruleArchive" type="text" :placeholder="t('Move to folder', '移动到文件夹（可选）')" class="min-w-[10rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
               <select v-model="ruleLabelId" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
-                <option value="">{{ ui.t('附加标签（可选）', 'Apply label (optional)') }}</option>
+                <option value="">{{ t('Apply label (optional)', '附加标签（可选）') }}</option>
                 <option v-for="l in mail.labels" :key="l.id" :value="l.id">{{ l.name }}</option>
               </select>
               <button
@@ -266,29 +265,29 @@ async function submitTemplate() {
                 :disabled="busy || !ruleName.trim()"
                 @click="submitRule"
               >
-                {{ ui.t('保存规则', 'Save Rule') }}
+                {{ t('Save Rule', '保存规则') }}
               </button>
             </div>
           </div>
 
           <div v-if="mail.rules.length === 0" class="py-6 text-center text-[#52635c]">
-            {{ ui.t('还没有自动规则。', 'No rules yet.') }}
+            {{ t('No rules yet.', '还没有自动规则。') }}
           </div>
           <div v-else class="divide-y divide-[#e6ede7] rounded-xl border border-[#d4ded5]">
             <div v-for="rule in mail.rules" :key="rule.id" class="flex items-center justify-between gap-3 px-3.5 py-2.5">
               <div class="min-w-0">
                 <div class="font-semibold text-[#142e2a]">{{ rule.name }}</div>
                 <div class="text-[11px] text-[#52635c]">
-                  <span v-if="rule.matchFrom">发件人:{{ rule.matchFrom }} · </span>
-                  <span v-if="rule.matchSubject">主题:{{ rule.matchSubject }} · </span>
-                  <span v-if="rule.matchBody">正文含“{{ rule.matchBody }}” · </span>
-                  <span v-if="rule.matchHasAttachment">含附件 · </span>
-                  <span v-if="rule.actionTrash">移入垃圾箱 </span>
-                  <span v-if="rule.actionLabelId">添加标签 </span>
-                  <span v-if="rule.actionMarkRead">标已读 </span>
-                  <span v-if="rule.actionArchive">归档 </span>
-                  <span v-if="rule.actionSpam">垃圾邮件 </span>
-                  <span v-if="rule.actionMoveFolder">移至 {{ rule.actionMoveFolder }} </span>
+                  <span v-if="rule.matchFrom">{{ t('From:', '发件人:') }}{{ rule.matchFrom }} · </span>
+                  <span v-if="rule.matchSubject">{{ t('Subject:', '主题:') }}{{ rule.matchSubject }} · </span>
+                  <span v-if="rule.matchBody">{{ t(`Body contains "${rule.matchBody}"`, `正文含“${rule.matchBody}”`) }} · </span>
+                  <span v-if="rule.matchHasAttachment">{{ t('Has attachment', '含附件') }} · </span>
+                  <span v-if="rule.actionTrash">{{ t('Move to Trash', '移入垃圾箱') }} </span>
+                  <span v-if="rule.actionLabelId">{{ t('Apply label', '添加标签') }} </span>
+                  <span v-if="rule.actionMarkRead">{{ t('Mark read', '标已读') }} </span>
+                  <span v-if="rule.actionArchive">{{ t('Archive', '归档') }} </span>
+                  <span v-if="rule.actionSpam">{{ t('Mark spam', '垃圾邮件') }} </span>
+                  <span v-if="rule.actionMoveFolder">{{ t('Move to ', '移至 ') }}{{ rule.actionMoveFolder }} </span>
                 </div>
               </div>
               <div class="flex shrink-0 items-center gap-2">
@@ -298,10 +297,10 @@ async function submitTemplate() {
                   :class="rule.enabled ? 'border-[#145a46] text-[#145a46]' : 'border-[#c3d3c6] text-[#52635c]'"
                   @click="mail.toggleRule(rule)"
                 >
-                  {{ rule.enabled ? ui.t('已启用', 'On') : ui.t('已停用', 'Off') }}
+                  {{ rule.enabled ? t('On', '已启用') : t('Off', '已停用') }}
                 </button>
                 <button type="button" class="text-[#8a3a26] hover:underline" @click="mail.deleteRule(rule.id)">
-                  {{ ui.t('删除', 'Delete') }}
+                  {{ t('Delete', '删除') }}
                 </button>
               </div>
             </div>
@@ -312,16 +311,16 @@ async function submitTemplate() {
         <MailStoragePanel v-else-if="tab === 'storage'" />
         <template v-else>
           <div class="space-y-2 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3.5">
-            <div class="font-semibold text-[#142e2a]">{{ ui.t('新建常用回复模板', 'Create Reply Template') }}</div>
+            <div class="font-semibold text-[#142e2a]">{{ t('Create Reply Template', '新建常用回复模板') }}</div>
             <div class="grid gap-2 sm:grid-cols-3">
-              <input v-model="tplName" type="text" :placeholder="ui.t('模板名称', 'Template name')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
-              <input v-model="tplShortcut" type="text" :placeholder="ui.t('快捷指令（如 ack）', 'Shortcut (e.g. ack)')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
-              <input v-model="tplSubject" type="text" :placeholder="ui.t('默认主题（可选）', 'Subject (optional)')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="tplName" type="text" :placeholder="t('Template name', '模板名称')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="tplShortcut" type="text" :placeholder="t('Shortcut (e.g. ack)', '快捷指令（如 ack）')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
+              <input v-model="tplSubject" type="text" :placeholder="t('Subject (optional)', '默认主题（可选）')" class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5">
             </div>
             <textarea
               v-model="tplBody"
               rows="3"
-              :placeholder="ui.t('输入模板正文… 写信时可一键插入或输入 /快捷指令 展开', 'Template body…')"
+              :placeholder="t('Template body…', '输入模板正文… 写信时可一键插入或输入 /快捷指令 展开')"
               class="w-full rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5"
             />
             <div class="text-right">
@@ -331,13 +330,13 @@ async function submitTemplate() {
                 :disabled="busy || !tplName.trim() || !tplBody.trim()"
                 @click="submitTemplate"
               >
-                {{ ui.t('保存模板', 'Save Template') }}
+                {{ t('Save Template', '保存模板') }}
               </button>
             </div>
           </div>
 
           <div v-if="mail.templates.length === 0" class="py-6 text-center text-[#52635c]">
-            {{ ui.t('还没有保存模板。', 'No templates saved yet.') }}
+            {{ t('No templates saved yet.', '还没有保存模板。') }}
           </div>
           <div v-else class="divide-y divide-[#e6ede7] rounded-xl border border-[#d4ded5]">
             <div v-for="tpl in mail.templates" :key="tpl.id" class="flex items-start justify-between gap-3 px-3.5 py-2.5">
@@ -349,7 +348,7 @@ async function submitTemplate() {
                 <div class="mt-0.5 line-clamp-2 text-[11px] text-[#52635c]">{{ tpl.bodyText }}</div>
               </div>
               <button type="button" class="shrink-0 text-[#8a3a26] hover:underline" @click="mail.deleteTemplate(tpl.id)">
-                {{ ui.t('删除', 'Delete') }}
+                {{ t('Delete', '删除') }}
               </button>
             </div>
           </div>
