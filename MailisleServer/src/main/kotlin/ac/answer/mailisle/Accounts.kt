@@ -115,7 +115,8 @@ class EndpointPolicy(private val properties: MailProperties) {
     }
     fun check(endpoint: Endpoint, allowedHosts: List<String> = properties.allowedMailHosts, setting: String = "allowed-mail-hosts") {
         val normalized = normalize(endpoint)
-        if (normalized.host !in allowedHosts.map { it.lowercase() })
+        val allowAll = allowedHosts.any { it.trim() == "*" }
+        if (!allowAll && normalized.host !in allowedHosts.map { it.trim().lowercase() })
             throw ApiException(400, "该主机尚未允许连接，请在后端 $setting 配置中加入它")
         if (!properties.allowPrivateMailHosts) {
             val addresses = try { InetAddress.getAllByName(normalized.host) } catch (_: Exception) { throw ApiException(400, "无法解析邮件服务器地址") }
