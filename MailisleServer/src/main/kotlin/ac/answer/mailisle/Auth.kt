@@ -45,9 +45,16 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         ensureColumn(jdbc, "app_owner", "recovery_hash", "VARCHAR(64)")
         ensureColumn(jdbc, "app_session", "reauth_until", "BIGINT")
         // Before this column existed, every owner with a linked identity had a random, unknown password.
-        jdbc.update("""UPDATE app_owner SET password_set=CASE WHEN EXISTS
-            (SELECT 1 FROM app_owner_identity i WHERE i.owner_id=app_owner.id) THEN FALSE ELSE TRUE END
-            WHERE password_set IS NULL""")
+        // Avoid cross-table SQL joins here so MySQL databases with mixed table collations upgrade cleanly.
+        val pendingOwners = jdbc.queryForList("SELECT id FROM app_owner WHERE password_set IS NULL", String::class.java)
+        if (pendingOwners.isNotEmpty()) {
+            val socialOwnerIds = jdbc.queryForList(
+                "SELECT DISTINCT owner_id FROM app_owner_identity", String::class.java,
+            ).toSet()
+            for (ownerId in pendingOwners) {
+                jdbc.update("UPDATE app_owner SET password_set=? WHERE id=?", ownerId !in socialOwnerIds, ownerId)
+            }
+        }
     }
 
     fun initialized(): Boolean = jdbc.queryForObject("SELECT COUNT(*) FROM app_owner", Long::class.java)!! > 0

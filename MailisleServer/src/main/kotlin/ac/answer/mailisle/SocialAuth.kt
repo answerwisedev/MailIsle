@@ -400,11 +400,18 @@ class SocialAuthService(
         return mapper.readTree(payloadBytes)
     }
 
-    private fun findOwner(provider: String, subject: String): Owner? = jdbc.query(
-        "SELECT o.id, o.username FROM app_owner_identity i JOIN app_owner o ON o.id = i.owner_id WHERE i.provider=? AND i.subject=?",
-        { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
-        provider, subject,
-    ).firstOrNull()
+    private fun findOwner(provider: String, subject: String): Owner? {
+        val ownerId = jdbc.query(
+            "SELECT owner_id FROM app_owner_identity WHERE provider=? AND subject=?",
+            { rs, _ -> rs.getString("owner_id") },
+            provider, subject,
+        ).firstOrNull() ?: return null
+        return jdbc.query(
+            "SELECT id, username FROM app_owner WHERE id=?",
+            { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
+            ownerId,
+        ).firstOrNull()
+    }
 
     private fun resolveOrCreateOwner(provider: String, subject: String, email: String?): Owner {
         findOwner(provider, subject)?.let { return it }
