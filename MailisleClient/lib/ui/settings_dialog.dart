@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -23,9 +27,103 @@ class SettingsDialog extends StatefulWidget {
   State<SettingsDialog> createState() => _SettingsDialogState();
 }
 
+const _currentAppVersion = '1.0.3';
+
+bool _isNewerVersion(String latestTag, String current) {
+  List<int> parse(String raw) => raw
+      .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
+      .split('+')[0]
+      .split('-')[0]
+      .split('.')
+      .map((p) => int.tryParse(p) ?? 0)
+      .toList();
+  final a = parse(latestTag);
+  final b = parse(current);
+  final maxLen = a.length > b.length ? a.length : b.length;
+  for (var i = 0; i < maxLen; i++) {
+    final av = i < a.length ? a[i] : 0;
+    final bv = i < b.length ? b[i] : 0;
+    if (av != bv) return av > bv;
+  }
+  return false;
+}
+
 class _SettingsDialogState extends State<SettingsDialog> {
   final _capabilitiesAbort = Completer<void>();
   late final Future<dynamic> _capabilities;
+  bool _checkingUpdate = false;
+  String? _updateStatus;
+  String? _updateDownloadUrl;
+
+  bool get _isDesktop =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux);
+
+  Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
+    final lc = context.read<AppState>().localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    setState(() {
+      _checkingUpdate = true;
+      _updateStatus = null;
+      _updateDownloadUrl = null;
+    });
+    try {
+      final res = await http
+          .get(
+            Uri.parse(
+              'https://api.github.com/repos/answerwisedev/MailIsle/releases/latest',
+            ),
+            headers: const {'Accept': 'application/vnd.github+json'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      if (res.statusCode != 200) {
+        setState(
+          () => _updateStatus = t(
+            '检查更新失败（HTTP ${res.statusCode}）',
+            'Update check failed (HTTP ${res.statusCode})',
+          ),
+        );
+        return;
+      }
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final tag = (data['tag_name'] as String? ?? '').trim();
+      final htmlUrl =
+          (data['html_url'] as String? ??
+                  'https://github.com/answerwisedev/MailIsle/releases/latest')
+              .trim();
+      if (tag.isNotEmpty && _isNewerVersion(tag, _currentAppVersion)) {
+        setState(() {
+          _updateStatus = t(
+            '发现新版本 $tag（当前 v$_currentAppVersion）',
+            'New version $tag available (current v$_currentAppVersion)',
+          );
+          _updateDownloadUrl = htmlUrl;
+        });
+      } else {
+        setState(
+          () => _updateStatus = t(
+            '当前已是最新版本（v$_currentAppVersion）',
+            'Up to date (v$_currentAppVersion)',
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _updateStatus = t(
+            '暂时无法连接 GitHub 检查更新',
+            'Unable to reach GitHub to check for updates',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
 
   @override
   void initState() {
@@ -519,8 +617,26 @@ class _SettingsDialogState extends State<SettingsDialog> {
               ),
               const SizedBox(height: 18),
               Wrap(
-                spacing: 12,
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  TextButton(
+                    onPressed: () => _openUrl(
+                      'mailto:support@mailisle.com?subject=MailIsle%20Feedback%20(v$_currentAppVersion)',
+                    ),
+                    child: Text(t('发送反馈', 'Send Feedback')),
+                  ),
+                  TextButton(
+                    onPressed: () => _openUrl(
+                      'https://github.com/answerwisedev/MailIsle/issues/new',
+                    ),
+                    child: const Text('GitHub Issues'),
+                  ),
+                  TextButton(
+                    onPressed: () => _openUrl('https://mailisle.com/support'),
+                    child: Text(t('技术支持', 'Support')),
+                  ),
                   TextButton(
                     onPressed: () => _openUrl('https://mailisle.com/privacy'),
                     child: Text(t('隐私政策', 'Privacy Policy')),
@@ -529,12 +645,36 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     onPressed: () => _openUrl('https://mailisle.com/terms'),
                     child: Text(t('服务条款', 'Terms of Service')),
                   ),
-                  TextButton(
-                    onPressed: () => _openUrl('https://mailisle.com/support'),
-                    child: Text(t('技术支持', 'Support')),
-                  ),
+                  if (_isDesktop)
+                    TextButton(
+                      onPressed: _checkingUpdate ? null : _checkForUpdates,
+                      child: Text(
+                        _checkingUpdate
+                            ? t('检查更新中…', 'Checking…')
+                            : t('检查更新', 'Check for Updates'),
+                      ),
+                    ),
                 ],
               ),
+              if (_updateStatus != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        _updateStatus!,
+                        style: const TextStyle(fontSize: 12, color: muted),
+                      ),
+                      if (_updateDownloadUrl != null)
+                        TextButton(
+                          onPressed: () => _openUrl(_updateDownloadUrl!),
+                          child: Text(t('前往下载', 'Download')),
+                        ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 12),
               const Divider(),
               const SizedBox(height: 16),

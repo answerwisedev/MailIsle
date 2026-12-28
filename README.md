@@ -85,9 +85,9 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
 | :--- | :--- | :--- |
 | **iOS & macOS** | Flutter | Live on the [App Store](https://apps.apple.com/app/id6846308443) — APNs push notifications, macOS native banners & Dock badge, swipe gestures, dark/light themes |
 | **Android** | Flutter | Live on [Google Play](https://play.google.com/store/apps/details?id=ac.answer.mailisle) & [GitHub Release APK](https://github.com/answerwisedev/MailIsle/releases/latest) — FCM push support, swipe-to-archive with Undo, Material 3 adaptive UI |
-| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Draggable 3-pane desktop workspace, full keyboard shortcuts, right-click menus |
+| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Windows `.exe` installer & portable `.zip`, Linux `.tar.gz`, draggable 3-pane workspace, full keyboard shortcuts |
 | **HarmonyOS** | Flutter | Native HMS Push Kit integration & shared cross-platform UI |
-| **Web (`/app`)** | Nuxt 3 | SSR landing & legal pages + full CSR webmail client with clipboard paste & drag-drop |
+| **Web (`/app`)** | Nuxt 3 | SSR landing & legal pages + full English/Chinese CSR webmail client with Google & Apple Sign-In, dark mode, and drag-drop |
 
 | Protocol / Provider | Support |
 | :--- | :--- |
@@ -143,6 +143,24 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
 
 - **Web Client**: `http://127.0.0.1:3000`
 - **Backend API**: `http://127.0.0.1:8086`
+
+<details>
+<summary><b>Production HTTPS Reverse Proxy (Caddy) &amp; Optional Google/Apple Sign-In</b></summary>
+
+<br />
+
+```caddy
+mail.example.com {
+  reverse_proxy 127.0.0.1:3000
+}
+api.mail.example.com {
+  reverse_proxy 127.0.0.1:8086
+}
+```
+
+To enable **Sign in with Google** and **Sign in with Apple** on your self-hosted gateway, set the `MAILISLE_AUTH_SOCIAL_GOOGLE_*` and `MAILISLE_AUTH_SOCIAL_APPLE_*` variables documented in [`deploy/application-local.properties.example`](deploy/application-local.properties.example).
+
+</details>
 
 > For production HTTPS, MySQL, and custom Docker builds, see **[docs/cnb-deployment.md](docs/cnb-deployment.md)**.
 
@@ -242,6 +260,6 @@ scripts/          Dev launchers & cross-project verification scripts
 
 ## 🤝 Contributing & License
 
-Contributions, bug reports, and feature ideas are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Contributions, bug reports, and feature ideas are welcome! Open an issue on [GitHub Issues](https://github.com/answerwisedev/MailIsle/issues) or email [support@mailisle.com](mailto:support@mailisle.com). Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 Licensed under the **[Apache-2.0 License](LICENSE)** · [Third-Party Notices](third-party/README.md).

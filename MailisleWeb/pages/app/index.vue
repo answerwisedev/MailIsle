@@ -966,6 +966,31 @@ async function runRemoteHistorySearch(append = false) {
           <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">e</kbd> {{ t('Archive (in reader)', '归档（阅读页）') }}</div>
           <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">⌘/Ctrl+↵</kbd> {{ t('Send email', '发送邮件') }}</div>
         </div>
+        <div class="mt-4 border-t border-[#e6ede7] pt-3">
+          <div class="mb-2 text-xs font-bold text-[#142e2a]">{{ t('Support & Feedback', '帮助与反馈') }}</div>
+          <div class="flex flex-wrap gap-2">
+            <a
+              href="mailto:support@mailisle.com?subject=MailIsle%20Web%20Feedback"
+              class="rounded-lg border border-[#b9cabd] bg-[#f6f8f2] px-2.5 py-1.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
+            >
+              {{ t('Email support@mailisle.com', '发邮件给 support@mailisle.com') }}
+            </a>
+            <a
+              href="https://github.com/answerwisedev/MailIsle/issues/new"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+            >
+              {{ t('Report Issue on GitHub ↗', '在 GitHub 提交反馈 ↗') }}
+            </a>
+            <NuxtLink
+              to="/support"
+              class="rounded-lg border border-[#d4ded5] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:text-[#142e2a]"
+            >
+              {{ t('Help & Docs', '帮助文档') }}
+            </NuxtLink>
+          </div>
+        </div>
       </div>
     </div>
 
