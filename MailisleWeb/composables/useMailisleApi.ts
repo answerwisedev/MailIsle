@@ -1,4 +1,4 @@
-import { tr } from '../utils/i18n.ts'
+import { getLocale, tr } from '../utils/i18n.ts'
 import type {
   AccountInput,
   AccountView,
@@ -97,7 +97,8 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
   ): Promise<T> {
     const { method = 'GET', body, formData, auth = true, signal, timeoutMs = 30_000 } = options
     const headers: Record<string, string> = {
-      Accept: 'application/json'
+      Accept: 'application/json',
+      'Accept-Language': getLocale() === 'zh' ? 'zh-CN' : 'en'
     }
     if (auth) {
       const token = cfg.getToken()
@@ -162,7 +163,9 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
   }
 
   async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
-    const headers: Record<string, string> = {}
+    const headers: Record<string, string> = {
+      'Accept-Language': getLocale() === 'zh' ? 'zh-CN' : 'en'
+    }
     const token = cfg.getToken()
     if (token) headers.Authorization = `Bearer ${token}`
 

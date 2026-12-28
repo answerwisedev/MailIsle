@@ -77,6 +77,7 @@ class ApiClient {
       Uri.parse('$baseUrl/api/v1$path').replace(queryParameters: query);
   Map<String, String> get headers => {
     'Content-Type': 'application/json',
+    'Accept-Language': activeLocaleCode == 'en' ? 'en' : 'zh-CN',
     if (token != null) 'Authorization': 'Bearer $token',
   };
 
