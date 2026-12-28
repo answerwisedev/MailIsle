@@ -2,11 +2,103 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../models.dart';
 import 'theme.dart';
 import 'oauth_dialog.dart';
+
+typedef _ProviderHelp = ({String tip, String? url, String? linkLabel});
+
+_ProviderHelp? _providerAppPasswordHelp(String providerId, String email) {
+  final id = providerId.toLowerCase();
+  final domain = email.contains('@')
+      ? email.split('@').last.trim().toLowerCase()
+      : '';
+  if (id.contains('gmail') || domain == 'gmail.com' || domain == 'googlemail.com') {
+    return (
+      tip: trLocale(
+        'Gmail 推荐使用「浏览器安全授权」；若使用密码连接，需先开启两步验证并生成 16 位应用专用密码。',
+        'Gmail works best with Secure Browser OAuth. For password login, enable 2-Step Verification and generate a 16-character App Password.',
+      ),
+      url: 'https://myaccount.google.com/apppasswords',
+      linkLabel: trLocale('获取 Google 应用专用密码', 'Open Google App Passwords'),
+    );
+  }
+  if (id.contains('icloud') || domain == 'icloud.com' || domain == 'me.com' || domain == 'mac.com') {
+    return (
+      tip: trLocale(
+        'iCloud 邮箱必须使用 Apple 账户里生成的「App 专用密码」，不能填 Apple ID 登录密码。',
+        'iCloud Mail requires an App-Specific Password from your Apple Account (not your regular Apple ID password).',
+      ),
+      url: 'https://account.apple.com/account/manage',
+      linkLabel: trLocale('前往 Apple 账户生成专用密码', 'Open Apple Account'),
+    );
+  }
+  if (id == 'qq' || domain == 'qq.com' || domain == 'foxmail.com') {
+    return (
+      tip: trLocale(
+        'QQ / Foxmail 需先在网页版「设置 → 账号」开启 IMAP/SMTP 服务，并填写生成的 16 位客户端授权码（非 QQ 密码）。',
+        'Enable IMAP/SMTP in QQ Mail Settings → Account, then enter the 16-character authorization code (not your QQ password).',
+      ),
+      url: 'https://mail.qq.com',
+      linkLabel: trLocale('打开 QQ 邮箱设置', 'Open QQ Mail'),
+    );
+  }
+  if (id.contains('163') || id.contains('126') || domain == '163.com' || domain == '126.com' || domain == 'yeah.net') {
+    return (
+      tip: trLocale(
+        '网易邮箱需在网页版「设置 → POP3/SMTP/IMAP」开启 IMAP/SMTP，并填写新增的客户端授权密码。',
+        'Enable IMAP/SMTP in NetEase Webmail → Settings → POP3/SMTP/IMAP and use the generated client authorization password.',
+      ),
+      url: 'https://mail.163.com',
+      linkLabel: trLocale('打开网易邮箱设置', 'Open NetEase Mail'),
+    );
+  }
+  if (id.contains('outlook') || domain == 'outlook.com' || domain == 'hotmail.com' || domain == 'live.com') {
+    return (
+      tip: trLocale(
+        'Outlook / Microsoft 365 多数已停用普通密码登录，请直接使用下方「浏览器安全授权」。',
+        'Most Outlook / Microsoft 365 accounts block basic password login. Use Secure Browser OAuth below.',
+      ),
+      url: null,
+      linkLabel: null,
+    );
+  }
+  if (id.contains('fastmail') || domain == 'fastmail.com' || domain == 'fastmail.fm') {
+    return (
+      tip: trLocale(
+        'Fastmail 请在「Settings → Privacy & Security → Integrations」创建 App Password 或 JMAP API Token。',
+        'Create an App Password or JMAP API Token in Fastmail Settings → Privacy & Security → Integrations.',
+      ),
+      url: 'https://app.fastmail.com/settings/security/tokens',
+      linkLabel: trLocale('前往 Fastmail 令牌设置', 'Open Fastmail Tokens'),
+    );
+  }
+  if (id.contains('yahoo') || domain == 'yahoo.com') {
+    return (
+      tip: trLocale(
+        'Yahoo 邮箱需在账户安全页生成 App Password 后填写。',
+        'Yahoo Mail requires an App Password generated in Account Security.',
+      ),
+      url: 'https://login.yahoo.com/myaccount/security/app-password',
+      linkLabel: trLocale('获取 Yahoo 应用密码', 'Open Yahoo App Passwords'),
+    );
+  }
+  return null;
+}
+
+bool _looksLikeAuthError(String error) {
+  final lower = error.toLowerCase();
+  return lower.contains('授权') ||
+      lower.contains('密码') ||
+      lower.contains('auth') ||
+      lower.contains('password') ||
+      lower.contains('credential') ||
+      lower.contains('535') ||
+      lower.contains('login');
+}
 
 Future<void> showAccountDialog(BuildContext context, {MailAccount? account}) =>
     showDialog<void>(
@@ -806,6 +898,67 @@ class _AccountDialogState extends State<AccountDialog> {
                                   ),
                                 ),
                               ),
+                            if (_providerAppPasswordHelp(
+                                  _provider,
+                                  _email.text.trim(),
+                                )
+                                case final help?)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHighest
+                                        .withValues(alpha: 0.45),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        help.tip,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          height: 1.45,
+                                        ),
+                                      ),
+                                      if (help.url != null &&
+                                          help.linkLabel != null) ...[
+                                        const SizedBox(height: 4),
+                                        InkWell(
+                                          onTap: () => launchUrl(
+                                            Uri.parse(help.url!),
+                                            mode:
+                                                LaunchMode.externalApplication,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(
+                                                Icons.open_in_new,
+                                                size: 13,
+                                                color: accent,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                help.linkLabel!,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: accent,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
                             const SizedBox(height: 10),
                             TextButton.icon(
                               onPressed: _busy ? null : _oauth,
@@ -877,12 +1030,31 @@ class _AccountDialogState extends State<AccountDialog> {
                   if (_error != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        _error!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _error!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                          if (_looksLikeAuthError(_error!))
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                trLocale(
+                                  '排障提示：请确认已在邮箱网页端开启 IMAP/SMTP 服务，并填写「应用专用密码 / 授权码」（不要填网页登录密码）。',
+                                  'Tip: Make sure IMAP/SMTP is enabled in webmail and enter an App Password / authorization code (not your regular login password).',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: muted,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   const SizedBox(height: 16),

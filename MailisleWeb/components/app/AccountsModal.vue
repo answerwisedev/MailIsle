@@ -48,6 +48,90 @@ const oauthStatusText = ref('')
 const oauthRunning = ref(false)
 let oauthCancelled = false
 
+const providerGuide = computed<{ tip: string; url?: string; linkLabel?: string } | null>(() => {
+  const id = (formProviderId.value || '').toLowerCase()
+  const email = (formEmail.value || '').trim().toLowerCase()
+  const domain = email.includes('@') ? email.split('@').pop() || '' : ''
+  if (id.includes('gmail') || domain === 'gmail.com' || domain === 'googlemail.com') {
+    return {
+      tip: t(
+        'Gmail works best with the OAuth2 tab. For password login, enable 2-Step Verification and generate a 16-character App Password.',
+        'Gmail 推荐使用「浏览器 OAuth 授权」标签；若用密码接入，需先开启两步验证并生成 16 位应用专用密码。'
+      ),
+      url: 'https://myaccount.google.com/apppasswords',
+      linkLabel: t('Open Google App Passwords', '获取 Google 应用专用密码')
+    }
+  }
+  if (id.includes('icloud') || domain === 'icloud.com' || domain === 'me.com' || domain === 'mac.com') {
+    return {
+      tip: t(
+        'iCloud Mail requires an App-Specific Password generated in your Apple Account (not your Apple ID login password).',
+        'iCloud 邮箱必须填写 Apple 账户生成的「App 专用密码」（不能填 Apple ID 登录密码）。'
+      ),
+      url: 'https://account.apple.com/account/manage',
+      linkLabel: t('Open Apple Account', '前往 Apple 账户生成专用密码')
+    }
+  }
+  if (id === 'qq' || domain === 'qq.com' || domain === 'foxmail.com') {
+    return {
+      tip: t(
+        'Enable IMAP/SMTP in QQ Mail Settings → Account, then enter the 16-character authorization code (not your QQ password).',
+        '请先在 QQ 邮箱网页版「设置 → 账号」开启 IMAP/SMTP，并填写 16 位客户端授权码（非 QQ 登录密码）。'
+      ),
+      url: 'https://mail.qq.com',
+      linkLabel: t('Open QQ Mail', '打开 QQ 邮箱设置')
+    }
+  }
+  if (id.includes('163') || id.includes('126') || domain === '163.com' || domain === '126.com' || domain === 'yeah.net') {
+    return {
+      tip: t(
+        'Enable IMAP/SMTP in NetEase Webmail → Settings → POP3/SMTP/IMAP and use the generated client authorization password.',
+        '请在网易邮箱网页版「设置 → POP3/SMTP/IMAP」开启服务，并填写生成的客户端授权密码。'
+      ),
+      url: 'https://mail.163.com',
+      linkLabel: t('Open NetEase Mail', '打开网易邮箱设置')
+    }
+  }
+  if (id.includes('outlook') || domain === 'outlook.com' || domain === 'hotmail.com' || domain === 'live.com') {
+    return {
+      tip: t(
+        'Most Outlook / Microsoft 365 accounts block basic password login. Switch to the OAuth2 tab for one-click authorization.',
+        '多数 Outlook / Microsoft 365 账号已停用普通密码登录，建议切换至「浏览器 OAuth 授权」一键连接。'
+      )
+    }
+  }
+  if (id.includes('fastmail') || domain === 'fastmail.com' || domain === 'fastmail.fm') {
+    return {
+      tip: t(
+        'Create an App Password or JMAP API Token in Fastmail Settings → Privacy & Security → Integrations.',
+        '请在 Fastmail「Settings → Privacy & Security → Integrations」创建 App Password 或 JMAP API Token。'
+      ),
+      url: 'https://app.fastmail.com/settings/security/tokens',
+      linkLabel: t('Open Fastmail Tokens', '前往 Fastmail 令牌设置')
+    }
+  }
+  if (id.includes('yahoo') || domain === 'yahoo.com') {
+    return {
+      tip: t(
+        'Yahoo Mail requires an App Password generated in Account Security.',
+        'Yahoo 邮箱需在账户安全页生成 App Password 后填写。'
+      ),
+      url: 'https://login.yahoo.com/myaccount/security/app-password',
+      linkLabel: t('Open Yahoo App Passwords', '获取 Yahoo 应用密码')
+    }
+  }
+  return null
+})
+
+function formatSaveError(err: unknown): string {
+  const base = err instanceof Error ? err.message : t('Failed to save mailbox', '保存邮箱失败')
+  const lower = base.toLowerCase()
+  if (lower.includes('授权') || lower.includes('密码') || lower.includes('auth') || lower.includes('password') || lower.includes('credential') || lower.includes('535')) {
+    return `${base} — ${t('Tip: Make sure IMAP/SMTP is enabled in webmail and use an App Password / authorization code (not your regular login password).', '排障提示：请确认已在网页端开启 IMAP/SMTP，并填写「应用专用密码 / 授权码」（非网页登录密码）。')}`
+  }
+  return base
+}
+
 function resetManualForm() {
   editingAccountId.value = null
   formName.value = ''
@@ -191,7 +275,7 @@ async function handleSaveManual() {
     resetManualForm()
     activeTab.value = 'list'
   } catch (err) {
-    feedback.value = { kind: 'error', text: err instanceof Error ? err.message : t('Failed to save mailbox', '保存邮箱失败') }
+    feedback.value = { kind: 'error', text: formatSaveError(err) }
   } finally {
     saving.value = false
   }
@@ -647,6 +731,19 @@ onBeforeUnmount(() => {
                 class="mt-1 w-full rounded-lg border border-[#b9cabd] px-2.5 py-1.5 text-sm"
               >
             </div>
+          </div>
+
+          <div v-if="providerGuide" class="rounded-xl border border-[#d4ded5] bg-[#f6f8f2] px-3 py-2.5 text-xs text-[#52635c] space-y-1">
+            <div>{{ providerGuide.tip }}</div>
+            <a
+              v-if="providerGuide.url && providerGuide.linkLabel"
+              :href="providerGuide.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 font-semibold text-[#145a46] hover:underline"
+            >
+              <span>{{ providerGuide.linkLabel }} ↗</span>
+            </a>
           </div>
 
           <div>
