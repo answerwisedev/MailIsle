@@ -18,6 +18,7 @@ import 'storage/client_storage.dart';
 part 'app_state_outbox.dart';
 part 'app_state_prefs.dart';
 part 'app_state_productivity.dart';
+part 'app_state_security.dart';
 
 typedef _AccountRead = ({Object? result, String? etag});
 typedef _StartupRefresh = ({Future<void> cache, Future<_AccountRead> accounts});
@@ -83,6 +84,7 @@ class AppState extends ChangeNotifier {
       authenticated = false,
       initialized = true,
       allowRegistration = false,
+      passwordRecovery = false,
       refreshing = false,
       offline = false;
   String serverUrl = defaultServerUrl(),
@@ -477,6 +479,7 @@ class AppState extends ChangeNotifier {
         final status = await _serverStatus(api);
         initialized = status.initialized;
         allowRegistration = status.allowRegistration;
+        passwordRecovery = status.passwordRecovery;
         socialProviders = status.socialProviders;
       }
     } catch (e) {
@@ -490,6 +493,7 @@ class AppState extends ChangeNotifier {
             final status = await _serverStatus(api);
             initialized = status.initialized;
             allowRegistration = status.allowRegistration;
+            passwordRecovery = status.passwordRecovery;
             socialProviders = status.socialProviders;
           } catch (_) {
             // Keep the original session error if the setup status is unavailable.
@@ -503,7 +507,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<
-    ({bool initialized, bool allowRegistration, List<String> socialProviders})
+    ({
+      bool initialized,
+      bool allowRegistration,
+      bool passwordRecovery,
+      List<String> socialProviders,
+    })
   >
   _serverStatus(ApiClient client) async {
     if (_verifiedLoginServer == client.baseUrl) _verifiedLoginServer = null;
@@ -518,6 +527,7 @@ class AppState extends ChangeNotifier {
     return (
       initialized: ready,
       allowRegistration: canRegister,
+      passwordRecovery: status['passwordRecovery'] == true,
       socialProviders: List<String>.unmodifiable(social),
     );
   }
@@ -544,6 +554,7 @@ class AppState extends ChangeNotifier {
         if (authenticated || serverUrl != currentServer) return;
         initialized = status.initialized;
         allowRegistration = status.allowRegistration;
+        passwordRecovery = status.passwordRecovery;
         socialProviders = status.socialProviders;
         offline = false;
         notifyListeners();
@@ -561,6 +572,7 @@ class AppState extends ChangeNotifier {
     final ({
       bool initialized,
       bool allowRegistration,
+      bool passwordRecovery,
       List<String> socialProviders,
     })
     statusOnServer;
@@ -581,6 +593,7 @@ class AppState extends ChangeNotifier {
     serverUrl = normalized;
     initialized = statusOnServer.initialized;
     allowRegistration = statusOnServer.allowRegistration;
+    passwordRecovery = statusOnServer.passwordRecovery;
     socialProviders = statusOnServer.socialProviders;
     await storage.setPreference('serverUrl', serverUrl);
     error = null;

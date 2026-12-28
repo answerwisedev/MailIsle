@@ -22,6 +22,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
   const owner = ref<Owner | null>(null)
   const initialized = ref<boolean | null>(null)
   const allowRegistration = ref<boolean>(false)
+  const passwordRecovery = ref<boolean>(false)
   const socialProviders = ref<string[]>([])
   const capabilities = ref<SystemCapabilities | null>(null)
   const checking = ref<boolean>(false)
@@ -112,6 +113,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
       const status = await api.getStatus()
       initialized.value = status.initialized
       allowRegistration.value = Boolean(status.allowRegistration)
+      passwordRecovery.value = Boolean(status.passwordRecovery)
       socialProviders.value = Array.isArray(status.socialProviders)
         ? status.socialProviders.map((p) => String(p).toLowerCase())
         : []
@@ -156,6 +158,12 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     capabilities.value = await api.getCapabilities().catch(() => null)
   }
 
+  async function recover(username: string, recoveryCode: string, newPassword: string): Promise<void> {
+    const view = await api.recoverAccount(username.trim(), recoveryCode.trim(), newPassword)
+    persistSession({ token: view.token, expiresAt: view.expiresAt, owner: view.owner })
+    capabilities.value = await api.getCapabilities().catch(() => null)
+  }
+
   async function completeSocialAuth(view: AuthView): Promise<void> {
     persistSession({ token: view.token, expiresAt: view.expiresAt, owner: view.owner })
     initialized.value = true
@@ -182,6 +190,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     owner,
     initialized,
     allowRegistration,
+    passwordRecovery,
     socialProviders,
     capabilities,
     checking,
@@ -192,6 +201,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     hydrate,
     login,
     register,
+    recover,
     completeSocialAuth,
     setup,
     logout,

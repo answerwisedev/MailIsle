@@ -36,6 +36,9 @@ data class TranslateProperties(
     val maxChunkChars: Int = 2_000,
     val timeoutMs: Long = 20_000,
     val googleEndpoint: String = "https://translate.googleapis.com/translate_a/single",
+    /** Provider calls each user may trigger; cached results are free and 0 means unlimited. */
+    val requestsPerMinute: Int = 30,
+    val requestsPerDay: Int = 500,
 )
 
 data class TranslateInput(
@@ -114,7 +117,9 @@ class MailTranslateService(
     /** True only when a translation service is configured, so clients can rely on the capability. */
     fun isEnabled(): Boolean = properties.enabled && resolveProvider() != NO_PROVIDER
 
-    fun translate(input: TranslateInput): TranslateResult {
+    private val limiter = OwnerRateLimiter(properties.requestsPerMinute, properties.requestsPerDay)
+
+    fun translate(input: TranslateInput, ownerId: String): TranslateResult {
         if (!properties.enabled) throw ApiException(501, "此服务未启用邮件翻译功能")
         val targetLang = SUPPORTED_TARGET_LANGS[input.targetLang.trim().lowercase()]
             ?: throw ApiException(400, "暂不支持的目标语言：${input.targetLang}")
@@ -135,6 +140,7 @@ class MailTranslateService(
         synchronized(cache) {
             cache[cacheKey]?.let { return it.copy(cached = true) }
         }
+        if (!limiter.allow(ownerId)) throw ApiException(429, "翻译请求过于频繁，请稍后再试")
 
         val result = if (rawHtml != null) {
             translateHtmlEmail(activeProvider, rawSubject, rawHtml, bodyText, targetLang, sourceLang)
@@ -697,7 +703,6 @@ class MailTranslateService(
 class TranslateController(private val translateService: MailTranslateService) {
     @PostMapping
     fun translate(@Valid @RequestBody input: TranslateInput, request: HttpServletRequest): ApiResponse<TranslateResult> {
-        owner(request)
-        return ApiResponse(data = translateService.translate(input))
+        return ApiResponse(data = translateService.translate(input, owner(request).id))
     }
 }

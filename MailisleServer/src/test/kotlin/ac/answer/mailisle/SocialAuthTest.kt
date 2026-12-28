@@ -15,6 +15,7 @@ import java.nio.file.Path
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 
 class SocialAuthTest {
 
@@ -167,5 +168,108 @@ class SocialAuthTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    /** A Google double whose signed-in user can be switched between flows. */
+    private class GoogleFixture(val jdbc: JdbcTemplate, val auth: AuthService, val service: SocialAuthService, val subject: AtomicReference<String>) {
+        fun finish(started: SocialAuthStartView): Pair<Boolean, String> {
+            val state = URLDecoder.decode(started.authorizeUrl.substringAfter("state=").substringBefore("&"), StandardCharsets.UTF_8)
+            return service.handleCallback("google", state, "code", null)
+        }
+        fun signIn(): AuthView {
+            val started = service.start("google", "127.0.0.1")
+            assertThat(finish(started).first).isTrue()
+            return service.poll(started.flowId).auth!!
+        }
+    }
+
+    private fun withGoogle(dir: Path, allowRegistration: Boolean = true, block: GoogleFixture.() -> Unit) {
+        val subject = AtomicReference("sub-1")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/token") { ex ->
+            val token = fakeJwt(mapOf("iss" to "https://accounts.google.com", "aud" to "client", "sub" to subject.get(),
+                "email" to "${subject.get()}@example.test", "exp" to System.currentTimeMillis() / 1000L + 3600L))
+            val body = mapper.writeValueAsBytes(mapOf("id_token" to token))
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val jdbc = initJdbc(dir)
+            val mail = MailProperties(dataDirectory = dir.toString(), allowRegistration = allowRegistration)
+            val auth = AuthService(jdbc, mail)
+            val social = SocialAuthProperties(google = GoogleSocialProperties(clientId = "client", clientSecret = "secret",
+                redirectUri = "https://example.test/callback", tokenUrl = "http://127.0.0.1:${server.address.port}/token"))
+            GoogleFixture(jdbc, auth, SocialAuthService(jdbc, social, mail, auth, SecretVault(mail, jdbc), mapper), subject).block()
+        } finally { server.stop(0) }
+    }
+    private fun assertStatus(status: Int, action: () -> Unit) {
+        assertThatThrownBy { action() }.isInstanceOfSatisfying(ApiException::class.java) { assertThat(it.status).isEqualTo(status) }
+    }
+
+    @Test
+    fun `social account can be deleted only after verifying its linked identity again`(@TempDir dir: Path) = withGoogle(dir) {
+        val session = signIn()
+        val owner = session.owner.id
+        assertThat(auth.security(owner)).isEqualTo(AccountSecurity(false, false, listOf("google")))
+        assertStatus(403) { auth.deleteAccount(owner, "", session.token) }
+        assertStatus(403) { auth.deleteAccount(owner, "guess", session.token) }
+        assertStatus(400) { service.startReauthentication("apple", "127.0.0.1", owner, session.token) }
+
+        // Another Google user neither verifies this account nor creates a new one.
+        subject.set("sub-2")
+        val mismatch = service.startReauthentication("google", "127.0.0.1", owner, session.token)
+        assertThat(finish(mismatch).first).isFalse()
+        assertThat(service.poll(mismatch.flowId).status).isEqualTo("FAILED")
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM app_owner", Long::class.java)).isEqualTo(1)
+        assertStatus(403) { auth.deleteAccount(owner, "", session.token) }
+
+        subject.set("sub-1")
+        val otherSession = signIn()
+        val verified = service.startReauthentication("google", "127.0.0.1", owner, session.token)
+        assertThat(finish(verified).first).isTrue()
+        assertThat(service.poll(verified.flowId)).isEqualTo(SocialAuthPollView("COMPLETED"))
+        // Verification belongs to the session that asked for it.
+        assertStatus(403) { auth.deleteAccount(owner, "", otherSession.token) }
+        auth.deleteAccount(owner, "", session.token)
+        assertThat(auth.validate(session.token)).isNull()
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM app_owner_identity", Long::class.java)).isZero()
+    }
+
+    @Test
+    fun `verified social account can set its first password once per verification`(@TempDir dir: Path) = withGoogle(dir) {
+        val session = signIn()
+        val owner = session.owner.id
+        val input = ChangePasswordInput(newPassword = "FirstPassword1")
+        assertStatus(403) { auth.changePassword(owner, input, session.token) }
+        finish(service.startReauthentication("google", "127.0.0.1", owner, session.token))
+        auth.changePassword(owner, input, session.token)
+        assertThat(auth.security(owner).hasPassword).isTrue()
+        assertThat(auth.login(LoginInput(session.owner.username, "FirstPassword1"), "127.0.0.1").owner.id).isEqualTo(owner)
+        assertStatus(403) { auth.changePassword(owner, input, session.token) }
+        // An expired verification no longer counts.
+        jdbc.update("UPDATE app_session SET reauth_until=1")
+        assertStatus(403) { auth.deleteAccount(owner, "", session.token) }
+    }
+
+    @Test
+    fun `social sign-in cannot claim a private server before setup`(@TempDir dir: Path) = withGoogle(dir, allowRegistration = false) {
+        val started = service.start("google", "127.0.0.1")
+        assertThat(finish(started).first).isFalse()
+        assertThat(service.poll(started.flowId).status).isEqualTo("FAILED")
+        assertThat(auth.initialized()).isFalse()
+        val setupToken = dir.resolve("setup-token").toFile().readText()
+        assertThat(auth.setup(SetupInput("admin", "AdminPassword1", setupToken)).owner.username).isEqualTo("admin")
+    }
+
+    @Test
+    fun `upgrade marks existing social accounts as having no usable password`(@TempDir dir: Path) = withGoogle(dir) {
+        val social = signIn().owner.id
+        val local = auth.register(RegisterInput("local-user", "LocalPassword1"), "127.0.0.1").owner.id
+        for (column in listOf("password_set", "recovery_hash")) jdbc.execute("ALTER TABLE app_owner DROP COLUMN $column")
+        jdbc.execute("ALTER TABLE app_session DROP COLUMN reauth_until")
+        val upgraded = AuthService(jdbc, MailProperties(dataDirectory = dir.toString(), allowRegistration = true))
+        assertThat(upgraded.security(social).hasPassword).isFalse()
+        assertThat(upgraded.security(local).hasPassword).isTrue()
     }
 }

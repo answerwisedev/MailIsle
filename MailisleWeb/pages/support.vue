@@ -41,9 +41,9 @@ useHead({
       </p>
       <p>
         1. Open MailIsle and sign in to your account.<br>
-        2. Open <strong>Settings (设置)</strong>.<br>
-        3. Scroll to the bottom and click <strong>Delete Account (注销账户)</strong>.<br>
-        4. Enter your MailIsle account password to confirm.
+        2. In the apps, open <strong>Settings (设置)</strong>, scroll to the bottom and tap <strong>Delete Account (注销账户)</strong>. On the web, open <strong>Account Security (账户安全)</strong>.<br>
+        3. Confirm with your MailIsle password, or verify with Apple or Google if you sign in that way.<br>
+        4. Click <strong>Delete Permanently (确认永久注销)</strong>.
       </p>
       <p>
         <strong>What gets deleted immediately:</strong> Your MailIsle account record, all active sessions, connected mailbox credentials and OAuth tokens, synced drafts and attachments, cached email headers/bodies, labels, automation rules, templates, push tokens, and custom webhooks. Messages stored on your external email providers (Gmail, Outlook, etc.) are never modified or deleted. Encrypted server disaster-recovery backups rotate out within 14 days.

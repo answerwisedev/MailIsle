@@ -65,6 +65,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
         "allowRegistration" to auth.allowRegistration(),
+        "passwordRecovery" to true,
         "socialProviders" to (socialAuth?.configuredProviders() ?: emptyList<String>()),
     ))
     @GetMapping("/system/capabilities") fun capabilities() = ApiResponse(data = mapOf(
@@ -127,15 +128,31 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
             put("id", current.id)
             put("username", current.username)
             if (expiresAt != null) put("expiresAt", expiresAt)
+            val security = auth.security(current.id)
+            put("hasPassword", security.hasPassword)
+            put("hasRecoveryCode", security.hasRecoveryCode)
+            put("identityProviders", security.identityProviders)
         })
+    }
+    @PostMapping("/auth/password") fun changePassword(@Valid @RequestBody input: ChangePasswordInput, request: HttpServletRequest): ApiResponse<Boolean> {
+        auth.changePassword(owner(request).id, input, bearer(request))
+        return ApiResponse(data = true)
+    }
+    @PostMapping("/auth/recovery-code") fun recoveryCode(@Valid @RequestBody input: RecoveryCodeInput, request: HttpServletRequest) =
+        ApiResponse(data = auth.createRecoveryCode(owner(request).id, input.password, bearer(request)))
+    @PostMapping("/auth/recover") fun recover(@Valid @RequestBody input: RecoverAccountInput, request: HttpServletRequest) =
+        ApiResponse(data = auth.recover(input, request.remoteAddr))
+    @PostMapping("/auth/reauth/social") fun reauthenticate(@RequestBody input: SocialAuthStartInput, request: HttpServletRequest): ApiResponse<SocialAuthStartView> {
+        val social = socialAuth ?: throw ApiException(501, "此服务未启用该第三方登录方式")
+        return ApiResponse(data = social.startReauthentication(input.provider, request.remoteAddr, owner(request).id, bearer(request)))
     }
     @PostMapping("/auth/logout") fun logout(request: HttpServletRequest): ApiResponse<Boolean> { auth.logout(bearer(request)); return ApiResponse(data = true) }
     @DeleteMapping("/auth/account") fun deleteAccount(@Valid @RequestBody input: DeleteAccountInput, request: HttpServletRequest): ApiResponse<Boolean> {
-        auth.deleteAccount(owner(request).id, input.password)
+        auth.deleteAccount(owner(request).id, input.password, bearer(request))
         return ApiResponse(data = true)
     }
     @PostMapping("/auth/account/delete") fun deleteAccountPost(@Valid @RequestBody input: DeleteAccountInput, request: HttpServletRequest): ApiResponse<Boolean> {
-        auth.deleteAccount(owner(request).id, input.password)
+        auth.deleteAccount(owner(request).id, input.password, bearer(request))
         return ApiResponse(data = true)
     }
 }

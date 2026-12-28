@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api_client.dart';
 import '../app_state.dart';
+import 'account_security_dialog.dart';
 import 'theme.dart';
 
 class AuthScreen extends StatefulWidget {
@@ -506,6 +507,18 @@ class _AuthScreenState extends State<AuthScreen> {
                                       : t('登录', 'Sign In'),
                                 ),
                         ),
+                        if (!isSetup && !isRegister && state.passwordRecovery)
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => showDialog<void>(
+                                    context: context,
+                                    builder: (_) => RecoverAccountDialog(
+                                      username: _username.text,
+                                    ),
+                                  ),
+                            child: Text(t('忘记密码？', 'Forgot password?')),
+                          ),
                         if (!isSetup && state.socialProviders.isNotEmpty) ...[
                           const SizedBox(height: 18),
                           Row(

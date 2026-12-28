@@ -34,6 +34,7 @@ const showShortcutsHelp = ref(false)
 
 // Modals
 const showAccountsModal = ref(false)
+const showSecurityModal = ref(false)
 const showDraftsModal = ref(false)
 const showScheduledModal = ref(false)
 const showProductivityModal = ref(false)
@@ -140,6 +141,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
       showDraftsModal.value = false
     } else if (showAccountsModal.value) {
       showAccountsModal.value = false
+    } else if (showSecurityModal.value) {
+      showSecurityModal.value = false
     }
     return
   }
@@ -166,7 +169,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     }
     return
   }
-  if (showComposeModal.value || showAccountsModal.value || showDraftsModal.value) return
+  if (showComposeModal.value || showAccountsModal.value || showSecurityModal.value || showDraftsModal.value) return
 
   if (e.key === 'c') {
     e.preventDefault()
@@ -590,6 +593,13 @@ async function runRemoteHistorySearch(append = false) {
         <button
           type="button"
           class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
+          @click="showSecurityModal = true"
+        >
+          {{ t('Account Security', '账户安全') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
           :title="t(`Signed in as: ${auth.owner?.username}`, `当前账号：${auth.owner?.username}`)"
           @click="handleLogout"
         >
@@ -962,6 +972,11 @@ async function runRemoteHistorySearch(append = false) {
     <AppAccountsModal
       v-if="showAccountsModal"
       @close="showAccountsModal = false"
+    />
+
+    <AppSecurityModal
+      v-if="showSecurityModal"
+      @close="showSecurityModal = false"
     />
 
     <AppDraftsModal

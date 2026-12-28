@@ -3,12 +3,15 @@ CREATE TABLE IF NOT EXISTS app_owner (
     singleton_slot INTEGER UNIQUE,
     username VARCHAR(100) NOT NULL UNIQUE,
     password_hash VARCHAR(100) NOT NULL,
-    created_at BIGINT NOT NULL
+    created_at BIGINT NOT NULL,
+    password_set BOOLEAN,
+    recovery_hash VARCHAR(64)
 );
 CREATE TABLE IF NOT EXISTS app_session (
     token_hash VARCHAR(64) PRIMARY KEY,
     owner_id VARCHAR(36) NOT NULL,
-    expires_at BIGINT NOT NULL
+    expires_at BIGINT NOT NULL,
+    reauth_until BIGINT
 );
 CREATE TABLE IF NOT EXISTS mail_account (
     id VARCHAR(36) PRIMARY KEY,
@@ -373,5 +376,6 @@ CREATE TABLE IF NOT EXISTS social_auth_flow (
     flow_status VARCHAR(30) NOT NULL,
     auth_json_cipher TEXT,
     error_message VARCHAR(300),
-    expires_at BIGINT NOT NULL
+    expires_at BIGINT NOT NULL,
+    reauth_session VARCHAR(64)
 );

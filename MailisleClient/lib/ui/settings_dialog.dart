@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../models.dart';
 import 'account_dialog.dart';
+import 'account_security_dialog.dart';
 import 'mail_check_dialog.dart';
 import 'mail_storage_dialog.dart';
 import 'productivity_dialog.dart';
@@ -83,98 +84,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Future<void> _deleteOwnerAccount() async {
-    final state = context.read<AppState>();
-    final lc = state.localeCode;
-    String t(String zh, String en) => trCode(lc, zh, en);
-    final passwordController = TextEditingController();
-    var busy = false;
-    String? errorText;
-
-    final deleted = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setLocalState) => AlertDialog(
-          title: Text(t('永久注销账户？', 'Permanently delete account?')),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  t(
-                    '此操作不可撤销。将立即永久删除你在当前服务器的信屿账号、所有邮箱连接凭据、云端缓存、草稿、标签、规则与推送令牌，并清空本机缓存。原邮箱服务商中的邮件不会受到影响。',
-                    'This action cannot be undone. Your MailIsle account, encrypted mailbox credentials, cached mail, drafts, labels, rules, and push tokens will be permanently deleted. Messages on your external email providers remain untouched.',
-                  ),
-                  style: const TextStyle(fontSize: 13),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: passwordController,
-                  enabled: !busy,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: t('输入当前信屿密码以确认', 'Enter your password to confirm'),
-                    errorText: errorText,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.pop(dialogContext, false),
-              child: Text(t('取消', 'Cancel')),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFB33A2B),
-              ),
-              onPressed: busy
-                  ? null
-                  : () async {
-                      if (passwordController.text.isEmpty) {
-                        setLocalState(
-                          () => errorText = t('请输入密码', 'Password is required'),
-                        );
-                        return;
-                      }
-                      setLocalState(() {
-                        busy = true;
-                        errorText = null;
-                      });
-                      try {
-                        await state.deleteAccount(passwordController.text);
-                        if (dialogContext.mounted) {
-                          Navigator.pop(dialogContext, true);
-                        }
-                      } catch (e) {
-                        setLocalState(() {
-                          busy = false;
-                          errorText = e.toString();
-                        });
-                      }
-                    },
-              child: busy
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : Text(t('确认永久注销', 'Delete Permanently')),
-            ),
-          ],
-        ),
-      ),
-    );
-    passwordController.dispose();
-    if (deleted == true && mounted) {
-      Navigator.pop(context);
-    }
+    final deleted = await showAccountSecurity(context, deleting: true);
+    if (deleted && mounted) Navigator.pop(context);
   }
 
   Future<void> _showScheduledSends() async {
@@ -637,9 +548,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     t('登录账户：$username', 'Signed in as $username'),
                     style: const TextStyle(color: muted),
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 4,
                     children: [
+                      TextButton(
+                        onPressed: () => showAccountSecurity(context),
+                        child: Text(t('账户安全', 'Account Security')),
+                      ),
                       TextButton(
                         style: TextButton.styleFrom(
                           foregroundColor: const Color(0xFFB33A2B),
@@ -647,7 +562,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         onPressed: _deleteOwnerAccount,
                         child: Text(t('注销账户', 'Delete Account')),
                       ),
-                      const SizedBox(width: 4),
                       TextButton(
                         onPressed: () async {
                           Navigator.pop(context);

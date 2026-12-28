@@ -8,12 +8,13 @@ export interface SystemStatus {
   initialized: boolean
   allowRegistration?: boolean
   socialProviders?: string[]
+  passwordRecovery?: boolean
 }
 
 export interface SocialAuthStartView {
   flowId: string
   provider: string
-  authorizationUrl: string
+  authorizeUrl: string
   expiresAt: number
 }
 
@@ -77,6 +78,15 @@ export interface SystemCapabilities {
 export interface Owner {
   id: string
   username: string
+}
+
+/** How the signed-in account proves its identity before a sensitive change. */
+export interface AccountSecurity {
+  /** False on servers released before password changes and recovery codes. */
+  supported: boolean
+  hasPassword: boolean
+  hasRecoveryCode: boolean
+  identityProviders: string[]
 }
 
 export interface AuthView {

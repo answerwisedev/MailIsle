@@ -1,5 +1,6 @@
 import { getLocale, tr } from '../utils/i18n.ts'
 import type {
+  AccountSecurity,
   AccountInput,
   AccountView,
   AiReplyDraftResult,
@@ -215,6 +216,37 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       }),
     me: () => request<Owner>('/api/v1/auth/me'),
     logout: () => request<boolean>('/api/v1/auth/logout', { method: 'POST' }),
+    accountSecurity: async (): Promise<AccountSecurity> => {
+      const me = await request<Owner & Partial<AccountSecurity>>('/api/v1/auth/me')
+      return {
+        supported: me.hasPassword !== undefined,
+        hasPassword: me.hasPassword ?? true,
+        hasRecoveryCode: me.hasRecoveryCode ?? false,
+        identityProviders: me.identityProviders ?? []
+      }
+    },
+    /** Confirms this session's owner with a linked provider; poll the flow with pollSocialAuth. */
+    startReauthentication: (provider: string) =>
+      request<SocialAuthStartView>('/api/v1/auth/reauth/social', {
+        method: 'POST',
+        body: { provider }
+      }),
+    changePassword: (currentPassword: string, newPassword: string) =>
+      request<boolean>('/api/v1/auth/password', {
+        method: 'POST',
+        body: { currentPassword, newPassword }
+      }),
+    createRecoveryCode: (password: string) =>
+      request<{ recoveryCode: string }>('/api/v1/auth/recovery-code', {
+        method: 'POST',
+        body: { password }
+      }),
+    recoverAccount: (username: string, recoveryCode: string, newPassword: string) =>
+      request<AuthView>('/api/v1/auth/recover', {
+        method: 'POST',
+        auth: false,
+        body: { username, recoveryCode, newPassword }
+      }),
     deleteOwnerAccount: (password: string) =>
       request<boolean>('/api/v1/auth/account/delete', {
         method: 'POST',

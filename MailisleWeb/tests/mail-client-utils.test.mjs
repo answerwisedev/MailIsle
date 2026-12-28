@@ -368,3 +368,52 @@ test('per-account badges distribute a shared contact once and exclude archived c
   assert.equal(conversationUnreadForAccount(split, 'c'), 0)
   assert.equal(conversationUnreadForAccount(old, 'a'), 1)
 })
+
+test('account security calls match the server contract and keep the session after a wrong password', async () => {
+  const seen = []
+  const replies = {
+    '/api/v1/auth/social/start': [200, { flowId: 'f', provider: 'google', authorizeUrl: 'https://accounts.example.test/a', expiresAt: 1 }],
+    '/api/v1/auth/reauth/social': [200, { flowId: 'r', provider: 'google', authorizeUrl: 'https://accounts.example.test/r', expiresAt: 1 }],
+    '/api/v1/auth/me': [200, { id: 'o', username: 'alice', hasPassword: false, hasRecoveryCode: true, identityProviders: ['google'] }],
+    '/api/v1/auth/recover': [200, { token: 't', expiresAt: 1, owner: { id: 'o', username: 'alice' } }],
+    '/api/v1/auth/account/delete': [403, null]
+  }
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    seen.push([req.url, req.headers.authorization, raw ? JSON.parse(raw) : null])
+    const [status, data] = replies[req.url]
+    res.writeHead(status, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ code: status === 200 ? 0 : status, data, msg: '' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  let signedOut = false
+  const api = createMailisleApiClient({
+    getBaseUrl: () => `http://127.0.0.1:${server.address().port}`,
+    getToken: () => 'session',
+    onUnauthorized: () => { signedOut = true }
+  })
+  try {
+    assert.equal((await api.startSocialAuth('google')).authorizeUrl, 'https://accounts.example.test/a')
+    assert.equal((await api.startReauthentication('google')).authorizeUrl, 'https://accounts.example.test/r')
+    assert.deepEqual(await api.accountSecurity(), {
+      supported: true, hasPassword: false, hasRecoveryCode: true, identityProviders: ['google']
+    })
+    replies['/api/v1/auth/me'] = [200, { id: 'o', username: 'alice' }]
+    assert.deepEqual(await api.accountSecurity(), {
+      supported: false, hasPassword: true, hasRecoveryCode: false, identityProviders: []
+    })
+    await api.recoverAccount('alice', 'CODE', 'new-password')
+    await assert.rejects(api.deleteOwnerAccount('wrong'), err => err instanceof MailisleApiError && err.status === 403)
+    assert.equal(signedOut, false)
+    // Public calls carry no session; re-authentication must be bound to one.
+    const authorization = Object.fromEntries(seen.map(([url, header]) => [url, header]))
+    assert.equal(authorization['/api/v1/auth/recover'], undefined)
+    assert.equal(authorization['/api/v1/auth/reauth/social'], 'Bearer session')
+    assert.deepEqual(seen.find(([url]) => url.endsWith('/recover'))[2], {
+      username: 'alice', recoveryCode: 'CODE', newPassword: 'new-password'
+    })
+  } finally {
+    server.close()
+  }
+})

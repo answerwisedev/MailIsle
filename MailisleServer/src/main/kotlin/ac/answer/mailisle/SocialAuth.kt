@@ -81,12 +81,26 @@ class SocialAuthService(
         .followRedirects(HttpClient.Redirect.NORMAL)
         .build()
 
+    init {
+        ensureColumn(jdbc, "social_auth_flow", "reauth_session", "VARCHAR(64)")
+    }
+
     fun configuredProviders(): List<String> = buildList {
         if (properties.apple.isConfigured()) add("apple")
         if (properties.google.isConfigured()) add("google")
     }
 
-    fun start(rawProvider: String, address: String): SocialAuthStartView {
+    fun start(rawProvider: String, address: String): SocialAuthStartView = begin(rawProvider, address, null)
+
+    /** Proves an already linked identity for one session. It never creates or switches accounts. */
+    fun startReauthentication(rawProvider: String, address: String, ownerId: String, token: String?): SocialAuthStartView {
+        if (rawProvider.trim().lowercase(Locale.ROOT) !in auth.security(ownerId).identityProviders) {
+            throw ApiException(400, "此账户未绑定该第三方登录方式")
+        }
+        return begin(rawProvider, address, sha256(token.orEmpty()))
+    }
+
+    private fun begin(rawProvider: String, address: String, reauthSession: String?): SocialAuthStartView {
         val provider = rawProvider.trim().lowercase(Locale.ROOT)
         if (provider !in configuredProviders()) {
             throw ApiException(501, "此服务未启用该第三方登录方式")
@@ -110,8 +124,8 @@ class SocialAuthService(
         val expiresAt = now + SOCIAL_FLOW_TTL_MS
 
         jdbc.update(
-            "INSERT INTO social_auth_flow(id,state_hash,provider,verifier_cipher,flow_status,auth_json_cipher,error_message,expires_at) VALUES(?,?,?,?,?,?,?,?)",
-            flowId, sha256(state), provider, vault.encrypt(verifier), "PENDING", null, null, expiresAt,
+            "INSERT INTO social_auth_flow(id,state_hash,provider,verifier_cipher,flow_status,auth_json_cipher,error_message,expires_at,reauth_session) VALUES(?,?,?,?,?,?,?,?,?)",
+            flowId, sha256(state), provider, vault.encrypt(verifier), "PENDING", null, null, expiresAt, reauthSession,
         )
 
         val authorizeUrl = when (provider) {
@@ -151,7 +165,7 @@ class SocialAuthService(
         if (state.isNullOrBlank()) return false to "缺少登录状态参数，请重新发起登录。"
         val now = System.currentTimeMillis()
         val rows = jdbc.queryForList(
-            "SELECT id,provider,verifier_cipher,flow_status,expires_at FROM social_auth_flow WHERE state_hash=?",
+            "SELECT id,provider,verifier_cipher,flow_status,expires_at,reauth_session FROM social_auth_flow WHERE state_hash=?",
             sha256(state),
         )
         val row = rows.firstOrNull() ?: return false to "登录会话已失效，请返回应用重试。"
@@ -174,6 +188,15 @@ class SocialAuthService(
                 "google" -> exchangeGoogle(code, verifier)
                 "apple" -> exchangeApple(code)
                 else -> throw ApiException(400, "不支持的登录方式")
+            }
+            val reauthSession = row["reauth_session"] as String?
+            if (reauthSession != null) {
+                val linked = findOwner(provider, identity.subject)
+                if (linked == null || !auth.markReauthenticated(reauthSession, linked.id)) {
+                    throw ApiException(403, "所选账号与当前信屿账户不一致，请重试")
+                }
+                jdbc.update("UPDATE social_auth_flow SET flow_status=?, error_message=NULL WHERE id=?", "VERIFIED", flowId)
+                return true to "身份验证成功！你可以关闭此窗口并返回 MailIsle。"
             }
             val owner = resolveOrCreateOwner(provider, identity.subject, identity.email)
             val authView = auth.issueSession(owner)
@@ -210,6 +233,10 @@ class SocialAuthService(
         }
         return when (status) {
             "PENDING" -> SocialAuthPollView("PENDING")
+            "VERIFIED" -> {
+                jdbc.update("DELETE FROM social_auth_flow WHERE id=?", flowId)
+                SocialAuthPollView("COMPLETED")
+            }
             "COMPLETED" -> {
                 val cipher = row["auth_json_cipher"] as String?
                 jdbc.update("DELETE FROM social_auth_flow WHERE id=?", flowId)
@@ -373,16 +400,18 @@ class SocialAuthService(
         return mapper.readTree(payloadBytes)
     }
 
-    private fun resolveOrCreateOwner(provider: String, subject: String, email: String?): Owner {
-        val existing = jdbc.query(
-            "SELECT o.id, o.username FROM app_owner_identity i JOIN app_owner o ON o.id = i.owner_id WHERE i.provider=? AND i.subject=?",
-            { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
-            provider, subject,
-        ).firstOrNull()
-        if (existing != null) return existing
+    private fun findOwner(provider: String, subject: String): Owner? = jdbc.query(
+        "SELECT o.id, o.username FROM app_owner_identity i JOIN app_owner o ON o.id = i.owner_id WHERE i.provider=? AND i.subject=?",
+        { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
+        provider, subject,
+    ).firstOrNull()
 
-        if (auth.initialized() && !mailProperties.allowRegistration) {
-            throw ApiException(403, "此服务未开放公开注册")
+    private fun resolveOrCreateOwner(provider: String, subject: String, email: String?): Owner {
+        findOwner(provider, subject)?.let { return it }
+
+        if (!mailProperties.allowRegistration) {
+            // Otherwise the first visitor could claim a new private server without its setup token.
+            throw ApiException(403, if (auth.initialized()) "此服务未开放公开注册" else "请先使用初始化口令完成首次设置")
         }
 
         val now = System.currentTimeMillis()
@@ -401,7 +430,7 @@ class SocialAuthService(
 
         val owner = Owner(UUID.randomUUID().toString(), candidate)
         jdbc.update(
-            "INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at) VALUES(?,NULL,?,?,?)",
+            "INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at,password_set) VALUES(?,NULL,?,?,?,FALSE)",
             owner.id, owner.username, encoder.encode(randomToken()), now,
         )
         jdbc.update(

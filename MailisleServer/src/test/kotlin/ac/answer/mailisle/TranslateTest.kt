@@ -41,7 +41,7 @@ class TranslateTest {
                 mapper,
             )
 
-            val first = service.translate(TranslateInput(subject = "Hello world", text = "First paragraph.", targetLang = "zh-CN"))
+            val first = service.translate(TranslateInput(subject = "Hello world", text = "First paragraph.", targetLang = "zh-CN"), "owner")
             assertThat(first.translatedSubject).isEqualTo("你好世界")
             assertThat(first.translatedText).isEqualTo("这是正文第一段。")
             assertThat(first.detectedSourceLang).isEqualTo("en")
@@ -50,7 +50,7 @@ class TranslateTest {
             assertThat(hits.get()).isEqualTo(2)
 
             // Second identical request hits LRU cache (0 upstream calls)
-            val second = service.translate(TranslateInput(subject = "Hello world", text = "First paragraph.", targetLang = "zh-CN"))
+            val second = service.translate(TranslateInput(subject = "Hello world", text = "First paragraph.", targetLang = "zh-CN"), "owner")
             assertThat(second.cached).isTrue()
             assertThat(second.translatedText).isEqualTo("这是正文第一段。")
             assertThat(hits.get()).isEqualTo(2)
@@ -97,7 +97,7 @@ class TranslateTest {
                 mapper,
             )
             assertThat(service.resolveProvider()).isEqualTo("openai")
-            val result = service.translate(TranslateInput(subject = "議事録", text = "明日の午後3時に会議します。", targetLang = "zh"))
+            val result = service.translate(TranslateInput(subject = "議事録", text = "明日の午後3時に会議します。", targetLang = "zh"), "owner")
             assertThat(result.detectedSourceLang).isEqualTo("ja")
             assertThat(result.translatedSubject).isEqualTo("会议纪要")
             assertThat(result.translatedText).isEqualTo("明天下午三点开会。")
@@ -173,6 +173,7 @@ class TranslateTest {
                     text = "We have launched the unified translation gateway.",
                     targetLang = "zh-CN",
                 ),
+                "owner",
             )
             assertThat(result.provider).isEqualTo("gateway")
             assertThat(result.translatedSubject).isEqualTo("版本发布说明")
@@ -211,7 +212,7 @@ class TranslateTest {
                 TranslateProperties(provider = "gateway", apiUrl = "http://127.0.0.1:${server.address.port}",
                     apiKey = "ak_test", taskCode = task),
                 mapper,
-            ).translate(TranslateInput(text = text, targetLang = target))
+            ).translate(TranslateInput(text = text, targetLang = target), "owner")
 
             assertThatThrownBy { translate("Hello") }.isInstanceOf(ApiException::class.java)
             assertThat(translate("Hello").translatedText).isEqualTo("译文")
@@ -291,6 +292,7 @@ class TranslateTest {
                     html = rawHtml,
                     targetLang = "zh-CN",
                 ),
+                "owner",
             )
             assertThat(result.translatedSubject).isEqualTo("欢迎使用信屿")
             assertThat(result.translatedHtml).isNotNull()
@@ -311,7 +313,7 @@ class TranslateTest {
         val service = MailTranslateService(TranslateProperties(enabled = true), mapper)
         assertThat(service.resolveProvider()).isEqualTo("none")
         assertThat(service.isEnabled()).isFalse()
-        assertThatThrownBy { service.translate(TranslateInput(text = "Hello", targetLang = "zh-CN")) }
+        assertThatThrownBy { service.translate(TranslateInput(text = "Hello", targetLang = "zh-CN"), "owner") }
             .isInstanceOfSatisfying(ApiException::class.java) { assertThat(it.status).isEqualTo(501) }
         // Google's keyless endpoint stays available as an explicit operator choice.
         val google = MailTranslateService(TranslateProperties(enabled = true, provider = "google"), mapper)
@@ -323,10 +325,10 @@ class TranslateTest {
     fun `validates target language and empty input`() {
         val service = MailTranslateService(TranslateProperties(enabled = true), mapper)
         assertThatThrownBy {
-            service.translate(TranslateInput(text = "Hello", targetLang = "klingon"))
+            service.translate(TranslateInput(text = "Hello", targetLang = "klingon"), "owner")
         }.isInstanceOf(ApiException::class.java)
         assertThatThrownBy {
-            service.translate(TranslateInput(subject = "   ", text = "   ", targetLang = "en"))
+            service.translate(TranslateInput(subject = "   ", text = "   ", targetLang = "en"), "owner")
         }.isInstanceOf(ApiException::class.java)
     }
 }

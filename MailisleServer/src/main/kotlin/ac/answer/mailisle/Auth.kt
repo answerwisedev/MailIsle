@@ -19,6 +19,10 @@ private const val LOGIN_WINDOW_MS = 60_000L
 private const val LOGIN_ATTEMPTS_PER_ADDRESS = 10
 private const val LOGIN_FAILURES_PER_USERNAME = 20
 private const val REGISTER_ATTEMPTS_PER_ADDRESS = 5
+private const val REAUTH_WINDOW_MS = 10 * 60_000L
+// Crockford base32: no I, L, O or U, so a handwritten code stays readable. 20 symbols carry 100 bits.
+private const val RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+private const val RECOVERY_SYMBOLS = 20
 private val USERNAME_PATTERN = Regex("^[A-Za-z0-9._@-]{3,100}$")
 
 @Service
@@ -37,6 +41,13 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         runCatching {
             jdbc.execute("ALTER TABLE app_owner MODIFY COLUMN singleton_slot INTEGER NULL")
         }
+        ensureColumn(jdbc, "app_owner", "password_set", "BOOLEAN")
+        ensureColumn(jdbc, "app_owner", "recovery_hash", "VARCHAR(64)")
+        ensureColumn(jdbc, "app_session", "reauth_until", "BIGINT")
+        // Before this column existed, every owner with a linked identity had a random, unknown password.
+        jdbc.update("""UPDATE app_owner SET password_set=CASE WHEN EXISTS
+            (SELECT 1 FROM app_owner_identity i WHERE i.owner_id=app_owner.id) THEN FALSE ELSE TRUE END
+            WHERE password_set IS NULL""")
     }
 
     fun initialized(): Boolean = jdbc.queryForObject("SELECT COUNT(*) FROM app_owner", Long::class.java)!! > 0
@@ -50,7 +61,7 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         if (input.username.trim().length !in 3..100) throw ApiException(400, "用户名需要 3–100 个有效字符")
         val owner = Owner(UUID.randomUUID().toString(), input.username.trim())
         try {
-            jdbc.update("INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at) VALUES(?,1,?,?,?)",
+            jdbc.update("INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at,password_set) VALUES(?,1,?,?,?,TRUE)",
                 owner.id, owner.username, encoder.encode(input.password), System.currentTimeMillis())
         } catch (_: org.springframework.dao.DuplicateKeyException) { throw ApiException(409, "已经初始化，请登录") }
         return createSession(owner)
@@ -80,7 +91,7 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         val owner = Owner(UUID.randomUUID().toString(), username)
         try {
             jdbc.update(
-                "INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at) VALUES(?,NULL,?,?,?)",
+                "INSERT INTO app_owner(id,singleton_slot,username,password_hash,created_at,password_set) VALUES(?,NULL,?,?,?,TRUE)",
                 owner.id, owner.username, encoder.encode(input.password), now,
             )
         } catch (_: org.springframework.dao.DuplicateKeyException) {
@@ -90,10 +101,8 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
     }
 
     @Transactional
-    fun deleteAccount(ownerId: String, password: String) {
-        val rows = jdbc.queryForList("SELECT password_hash FROM app_owner WHERE id=?", ownerId)
-        val hash = rows.firstOrNull()?.get("password_hash") as String? ?: throw ApiException(404, "账户不存在")
-        if (!encoder.matches(password, hash)) throw ApiException(401, "密码不正确，无法注销账户")
+    fun deleteAccount(ownerId: String, password: String, token: String?) {
+        confirmIdentity(ownerId, password, token, "密码不正确，无法注销账户")
         jdbc.update("DELETE FROM mobile_push_event WHERE session_hash IN (SELECT token_hash FROM app_session WHERE owner_id=?)", ownerId)
         jdbc.update("DELETE FROM mobile_push_device WHERE session_hash IN (SELECT token_hash FROM app_session WHERE owner_id=?)", ownerId)
         jdbc.update("DELETE FROM push_webhook_event WHERE owner_id=?", ownerId)
@@ -121,26 +130,130 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         jdbc.update("DELETE FROM app_owner WHERE id=?", ownerId)
     }
 
-    fun login(input: LoginInput, address: String): AuthView {
+    fun security(ownerId: String): AccountSecurity {
+        val (hasPassword, hasRecoveryCode) = jdbc.query(
+            "SELECT password_set,recovery_hash FROM app_owner WHERE id=?",
+            { rs, _ -> passwordSet(rs) to (rs.getString("recovery_hash") != null) }, ownerId,
+        ).firstOrNull() ?: throw ApiException(404, "账户不存在")
+        val providers = jdbc.queryForList(
+            "SELECT DISTINCT provider FROM app_owner_identity WHERE owner_id=? ORDER BY provider", String::class.java, ownerId)
+        return AccountSecurity(hasPassword, hasRecoveryCode, providers)
+    }
+
+    /** Replaces the password, or sets the first one, and signs out every other session. */
+    @Transactional
+    fun changePassword(ownerId: String, input: ChangePasswordInput, token: String?) {
+        requireNewPassword(input.newPassword)
+        confirmIdentity(ownerId, input.currentPassword, token, "当前密码不正确")
+        jdbc.update("UPDATE app_owner SET password_hash=?,password_set=TRUE WHERE id=?", encoder.encode(input.newPassword), ownerId)
+        val current = sha256(token.orEmpty())
+        jdbc.update("DELETE FROM app_session WHERE owner_id=? AND token_hash<>?", ownerId, current)
+        jdbc.update("UPDATE app_session SET reauth_until=NULL WHERE token_hash=?", current)
+    }
+
+    /** Returns a new one-time code. Only its hash is stored, and any earlier code stops working. */
+    @Transactional
+    fun createRecoveryCode(ownerId: String, password: String, token: String?): RecoveryCodeView {
+        confirmIdentity(ownerId, password, token, "当前密码不正确")
+        val code = CharArray(RECOVERY_SYMBOLS) { RECOVERY_ALPHABET[secureRandom.nextInt(RECOVERY_ALPHABET.length)] }.concatToString()
+        jdbc.update("UPDATE app_owner SET recovery_hash=? WHERE id=?", sha256(code), ownerId)
+        return RecoveryCodeView(code.chunked(4).joinToString("-"))
+    }
+
+    /** Signs in with a recovery code, sets a new password, consumes the code and revokes all sessions. */
+    @Transactional
+    fun recover(input: RecoverAccountInput, address: String): AuthView {
+        requireNewPassword(input.newPassword)
         val now = System.currentTimeMillis()
+        limitAddress(address, now)
+        val username = input.username.trim()
+        // Counted apart from password failures so neither form can block the other.
+        val key = "recover:" + username.lowercase(java.util.Locale.ROOT)
+        limitFailures(key, now)
+        val hash = sha256(normalizeRecoveryCode(input.recoveryCode))
+        val row = jdbc.queryForList("SELECT id,username,recovery_hash FROM app_owner WHERE username=?", username).firstOrNull()
+        val stored = row?.get("recovery_hash") as String?
+        val accepted = stored != null && MessageDigest.isEqual(stored.toByteArray(), hash.toByteArray()) &&
+            // The conditional update lets only one of several concurrent requests spend the code.
+            jdbc.update("UPDATE app_owner SET password_hash=?,password_set=TRUE,recovery_hash=NULL WHERE id=? AND recovery_hash=?",
+                encoder.encode(input.newPassword), row!!["id"], hash) == 1
+        if (!accepted) {
+            recordFailure(key, now)
+            throw ApiException(401, "用户名或恢复码不正确")
+        }
+        attempts.remove(address)
+        failures.remove(key)
+        val owner = Owner(row!!["id"] as String, row["username"] as String)
+        jdbc.update("DELETE FROM app_session WHERE owner_id=?", owner.id)
+        return createSession(owner)
+    }
+
+    /** Records that this session just proved a linked identity; expires soon and never outlives the session. */
+    internal fun markReauthenticated(sessionHash: String, ownerId: String): Boolean =
+        jdbc.update("UPDATE app_session SET reauth_until=? WHERE token_hash=? AND owner_id=?",
+            System.currentTimeMillis() + REAUTH_WINDOW_MS, sessionHash, ownerId) == 1
+
+    /** A bearer token alone must not be enough to delete the account or change how it signs in. */
+    private fun confirmIdentity(ownerId: String, password: String, token: String?, wrongPassword: String) {
+        val now = System.currentTimeMillis()
+        val (hash, hasPassword) = jdbc.query("SELECT password_hash,password_set FROM app_owner WHERE id=?",
+            { rs, _ -> rs.getString("password_hash") to passwordSet(rs) }, ownerId).firstOrNull()
+            ?: throw ApiException(404, "账户不存在")
+        val verified = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM app_session WHERE token_hash=? AND owner_id=? AND reauth_until>?",
+            Long::class.java, sha256(token.orEmpty()), ownerId, now)!! > 0
+        if (verified) return
+        if (!hasPassword) throw ApiException(403, "请先通过绑定的 Apple 或 Google 账号重新验证身份")
+        val key = "confirm:$ownerId"
+        limitFailures(key, now)
+        // 403, not 401: the session is still valid, and clients sign out on 401.
+        if (!encoder.matches(password, hash)) {
+            recordFailure(key, now)
+            throw ApiException(403, wrongPassword)
+        }
+        failures.remove(key)
+    }
+
+    private fun passwordSet(rs: java.sql.ResultSet): Boolean = rs.getBoolean("password_set") || rs.wasNull()
+
+    private fun requireNewPassword(password: String) {
+        if (password.length < 8) throw ApiException(400, "密码至少需要 8 个字符")
+        if (password.toByteArray().size > 72) throw ApiException(400, "密码的 UTF-8 长度不能超过 72 字节")
+    }
+
+    private fun normalizeRecoveryCode(raw: String): String = raw.uppercase(java.util.Locale.ROOT)
+        .filter { it.isLetterOrDigit() }.replace('O', '0').replace('I', '1').replace('L', '1')
+
+    private fun limitAddress(address: String, now: Long) {
         val attempt = attempts.compute(address) { _, old ->
             if (old == null || now - old.first > LOGIN_WINDOW_MS) now to 1 else old.first to old.second + 1
         }!!
         if (attempt.second > LOGIN_ATTEMPTS_PER_ADDRESS) throw ApiException(429, "登录尝试过多，请一分钟后重试")
         prune(attempts, now)
+    }
+    private fun limitFailures(key: String, now: Long) {
+        val failed = failures[key]?.takeIf { now - it.first <= LOGIN_WINDOW_MS }?.second ?: 0
+        if (failed >= LOGIN_FAILURES_PER_USERNAME) throw ApiException(429, "登录尝试过多，请一分钟后重试")
+    }
+    private fun recordFailure(key: String, now: Long) {
+        failures.compute(key) { _, old ->
+            if (old == null || now - old.first > LOGIN_WINDOW_MS) now to 1 else old.first to old.second + 1
+        }
+        prune(failures, now)
+    }
+
+    fun login(input: LoginInput, address: String): AuthView {
+        val now = System.currentTimeMillis()
+        limitAddress(address, now)
         // Addresses come from proxy headers; also bound failures per username so rotating them cannot brute-force.
         val username = input.username.trim()
         val account = username.lowercase(java.util.Locale.ROOT)
-        val failed = failures[account]?.takeIf { now - it.first <= LOGIN_WINDOW_MS }?.second ?: 0
-        if (failed >= LOGIN_FAILURES_PER_USERNAME) throw ApiException(429, "登录尝试过多，请一分钟后重试")
+        limitFailures(account, now)
         val rows = jdbc.queryForList("SELECT id,username,password_hash FROM app_owner WHERE username=?", username)
         val hash = rows.firstOrNull()?.get("password_hash") as String?
         // Compare a real hash even for unknown users to avoid a cheap username oracle.
         if (!encoder.matches(input.password, hash ?: dummyHash)) {
-            failures.compute(account) { _, old ->
-                if (old == null || now - old.first > LOGIN_WINDOW_MS) now to 1 else old.first to old.second + 1
-            }
-            prune(failures, now)
+            recordFailure(account, now)
             throw ApiException(401, "用户名或密码不正确")
         }
         attempts.remove(address)

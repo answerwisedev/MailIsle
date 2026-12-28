@@ -22,7 +22,17 @@ data class RegisterInput(
     @field:Size(min = 3, max = 100) val username: String,
     @field:Size(min = 8, max = 72) val password: String,
 )
-data class DeleteAccountInput(@field:NotBlank val password: String)
+/** The password may be omitted after a recent re-authentication with a linked sign-in provider. */
+data class DeleteAccountInput(val password: String = "")
+data class ChangePasswordInput(val currentPassword: String = "", @field:Size(min = 8, max = 72) val newPassword: String)
+data class RecoveryCodeInput(val password: String = "")
+data class RecoverAccountInput(
+    @field:Size(min = 1, max = 100) val username: String,
+    @field:Size(min = 1, max = 100) val recoveryCode: String,
+    @field:Size(min = 8, max = 72) val newPassword: String,
+)
+data class RecoveryCodeView(val recoveryCode: String)
+data class AccountSecurity(val hasPassword: Boolean, val hasRecoveryCode: Boolean, val identityProviders: List<String>)
 data class AuthView(val token: String, val expiresAt: Long, val owner: Owner)
 
 enum class MailProtocol { IMAP_SMTP, JMAP }

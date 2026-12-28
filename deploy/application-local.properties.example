@@ -40,6 +40,12 @@ mailisle.allowed-jmap-hosts=api.fastmail.com
 # Or opt in to Google's undocumented keyless endpoint, which has no service terms:
 # mailisle.translate.provider=google
 
+# Provider calls each user may trigger for translation and AI. Cached results are free; 0 means unlimited.
+# mailisle.translate.requests-per-minute=30
+# mailisle.translate.requests-per-day=500
+# mailisle.ai.requests-per-minute=10
+# mailisle.ai.requests-per-day=200
+
 # Optional social sign-in (Google + Apple Sign-In for MailIsle app accounts).
 # When enabled on iOS/macOS alongside Google Sign-In, also configure Sign in with Apple
 # to satisfy App Store Review Guideline 4.8.

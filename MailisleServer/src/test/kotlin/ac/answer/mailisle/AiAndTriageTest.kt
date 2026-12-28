@@ -66,6 +66,7 @@ class AiAndTriageTest {
                     text = "We are launching v2.0 on Friday 14:00. Please finish QA by Thursday 18:00.",
                     language = "zh-CN",
                 ),
+                "owner",
             )
             assertThat(first.summary).contains("周五上线排期")
             assertThat(first.keyPoints).hasSize(2)
@@ -81,6 +82,7 @@ class AiAndTriageTest {
                     text = "We are launching v2.0 on Friday 14:00. Please finish QA by Thursday 18:00.",
                     language = "zh-CN",
                 ),
+                "owner",
             )
             assertThat(second.cached).isTrue()
             assertThat(hits.get()).isEqualTo(1)
@@ -94,6 +96,7 @@ class AiAndTriageTest {
                     tone = "POLITE_CONFIRM",
                     language = "zh-CN",
                 ),
+                "owner",
             )
             assertThat(draft.draftText).contains("准时参会")
             assertThat(hits.get()).isEqualTo(2)

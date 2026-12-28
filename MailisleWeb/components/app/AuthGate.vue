@@ -7,7 +7,9 @@ const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const setupToken = ref('')
+const recoveryCode = ref('')
 const registerMode = ref(false)
+const recoverMode = ref(false)
 const showServerConfig = ref(false)
 const serverUrlInput = ref(auth.apiBase)
 const submitting = ref(false)
@@ -22,7 +24,8 @@ watch(() => auth.apiBase, (val) => {
 
 const isSetupMode = computed(() => auth.initialized === false && !auth.allowRegistration)
 const canRegister = computed(() => auth.allowRegistration)
-const isRegisterMode = computed(() => canRegister.value && (registerMode.value || auth.initialized === false))
+const isRecoverMode = computed(() => recoverMode.value && auth.passwordRecovery && !isSetupMode.value)
+const isRegisterMode = computed(() => !isRecoverMode.value && canRegister.value && (registerMode.value || auth.initialized === false))
 const visibleSocialProviders = computed(() =>
   isSetupMode.value ? [] : auth.socialProviders.filter((p) => p === 'apple' || p === 'google')
 )
@@ -50,12 +53,12 @@ async function startSocialSignIn(provider: string) {
   try {
     const started = await auth.api.startSocialAuth(provider)
     socialPopup = window.open(
-      started.authorizationUrl,
+      started.authorizeUrl,
       'mailisle_social_auth',
       'width=520,height=680,menubar=no,toolbar=no,location=yes,status=no'
     )
     if (!socialPopup) {
-      socialPopup = window.open(started.authorizationUrl, '_blank', 'noopener,noreferrer')
+      socialPopup = window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer')
     }
     for (let attempt = 0; attempt < 200; attempt++) {
       if (socialCancelled) return
@@ -106,7 +109,11 @@ async function handleSubmit() {
     errorMsg.value = 'Please enter both username and password.'
     return
   }
-  if (isRegisterMode.value) {
+  if (isRecoverMode.value && !recoveryCode.value.trim()) {
+    errorMsg.value = 'Please enter your recovery code.'
+    return
+  }
+  if (isRegisterMode.value || isRecoverMode.value) {
     if (password.value.length < 8) {
       errorMsg.value = 'Password must be at least 8 characters.'
       return
@@ -122,7 +129,9 @@ async function handleSubmit() {
   }
   submitting.value = true
   try {
-    if (isRegisterMode.value) {
+    if (isRecoverMode.value) {
+      await auth.recover(username.value, recoveryCode.value, password.value)
+    } else if (isRegisterMode.value) {
       await auth.register(username.value, password.value)
     } else if (isSetupMode.value) {
       await auth.setup(username.value, password.value, setupToken.value)
@@ -132,6 +141,7 @@ async function handleSubmit() {
     password.value = ''
     confirmPassword.value = ''
     setupToken.value = ''
+    recoveryCode.value = ''
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : 'Request failed. Please try again.'
   } finally {
@@ -206,7 +216,7 @@ async function handleSubmit() {
             type="button"
             class="rounded-lg py-1.5 transition"
             :class="!isRegisterMode ? 'bg-white text-[#142e2a] shadow-sm' : 'text-[#52635c] hover:text-[#142e2a]'"
-            @click="registerMode = false; errorMsg = null"
+            @click="registerMode = false; recoverMode = false; errorMsg = null"
           >
             Sign In
           </button>
@@ -214,7 +224,7 @@ async function handleSubmit() {
             type="button"
             class="rounded-lg py-1.5 transition"
             :class="isRegisterMode ? 'bg-white text-[#142e2a] shadow-sm' : 'text-[#52635c] hover:text-[#142e2a]'"
-            @click="registerMode = true; errorMsg = null"
+            @click="registerMode = true; recoverMode = false; errorMsg = null"
           >
             Sign Up
           </button>
@@ -222,11 +232,13 @@ async function handleSubmit() {
 
         <div>
           <h1 class="text-xl font-bold text-[#142e2a]">
-            {{ isRegisterMode ? 'Create MailIsle Account' : isSetupMode ? 'Initialize Admin Account' : 'Sign In to MailIsle' }}
+            {{ isRecoverMode ? 'Reset Your Password' : isRegisterMode ? 'Create MailIsle Account' : isSetupMode ? 'Initialize Admin Account' : 'Sign In to MailIsle' }}
           </h1>
           <p class="mt-1 text-xs text-[#52635c]">
             {{
-              isRegisterMode
+              isRecoverMode
+                ? 'Use the recovery code you saved from Account Security. All devices are signed out after a reset.'
+                : isRegisterMode
                 ? `Create an account on ${auth.apiBase} to sync mailboxes and drafts across devices.`
                 : isSetupMode
                   ? 'This self-hosted instance is not initialized yet. Enter the token from /app/data/setup-token.'
@@ -248,20 +260,33 @@ async function handleSubmit() {
           >
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-[#142e2a]" for="login-password">Password</label>
+        <div v-if="isRecoverMode">
+          <label class="block text-xs font-semibold text-[#142e2a]" for="recovery-code">Recovery Code</label>
           <input
-            id="login-password"
-            v-model="password"
-            type="password"
-            :autocomplete="isSetupMode || isRegisterMode ? 'new-password' : 'current-password'"
+            id="recovery-code"
+            v-model="recoveryCode"
+            type="text"
+            autocomplete="off"
             required
-            :placeholder="isRegisterMode ? 'At least 8 characters' : 'Enter your password'"
+            placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
             class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           >
         </div>
 
-        <div v-if="isRegisterMode">
+        <div>
+          <label class="block text-xs font-semibold text-[#142e2a]" for="login-password">{{ isRecoverMode ? 'New Password' : 'Password' }}</label>
+          <input
+            id="login-password"
+            v-model="password"
+            type="password"
+            :autocomplete="isSetupMode || isRegisterMode || isRecoverMode ? 'new-password' : 'current-password'"
+            required
+            :placeholder="isRegisterMode || isRecoverMode ? 'At least 8 characters' : 'Enter your password'"
+            class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+          >
+        </div>
+
+        <div v-if="isRegisterMode || isRecoverMode">
           <label class="block text-xs font-semibold text-[#142e2a]" for="confirm-password">Confirm Password</label>
           <input
             id="confirm-password"
@@ -295,7 +320,16 @@ async function handleSubmit() {
           class="w-full rounded-lg bg-[#145a46] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#104b3b] disabled:opacity-60"
           :disabled="submitting || Boolean(socialPending)"
         >
-          {{ submitting ? 'Working…' : isRegisterMode ? 'Create Account & Sign In' : isSetupMode ? 'Initialize & Sign In' : 'Sign In' }}
+          {{ submitting ? 'Working…' : isRecoverMode ? 'Reset Password & Sign In' : isRegisterMode ? 'Create Account & Sign In' : isSetupMode ? 'Initialize & Sign In' : 'Sign In' }}
+        </button>
+
+        <button
+          v-if="auth.passwordRecovery && !isSetupMode && !isRegisterMode"
+          type="button"
+          class="block w-full text-center text-xs font-semibold text-[#145a46] hover:underline"
+          @click="recoverMode = !recoverMode; errorMsg = null"
+        >
+          {{ isRecoverMode ? 'Back to Sign In' : 'Forgot password?' }}
         </button>
 
         <template v-if="visibleSocialProviders.length > 0">

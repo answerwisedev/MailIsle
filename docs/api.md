@@ -8,7 +8,13 @@
 | GET `/system/status` | 是否完成首次初始化 | 是 |
 | POST `/auth/setup` | 用 setupToken 创建首个管理账户 | 是 |
 | POST `/auth/login` | 登录并建立会话 | 是 |
-| GET `/auth/me` | 当前用户 | 否 |
+| POST `/auth/register` | 注册账户，需开启 `mailisle.allow-registration` | 是 |
+| POST `/auth/recover` | 用一次性恢复码重设密码并登录 | 是 |
+| GET `/auth/me` | 当前用户，含 `hasPassword`、`hasRecoveryCode`、`identityProviders` | 否 |
+| POST `/auth/password` | 修改或首次设置密码，并撤销其他会话 | 否 |
+| POST `/auth/recovery-code` | 生成新的恢复码，旧码立即失效 | 否 |
+| POST `/auth/reauth/social` | 用已绑定的 Apple / Google 重新验证当前会话 | 否 |
+| POST `/auth/account/delete` | 永久注销账户 | 否 |
 | POST `/auth/logout` | 撤销当前会话 | 否 |
 | GET `/system/capabilities` | 实际实现能力 | 否 |
 | GET `/providers` | 邮箱端点预设及授权提示 | 否 |
@@ -51,6 +57,25 @@
 | POST `/send` | 提交一次发送请求（支持 `bodyText` + 可选安全 `bodyHtml`） | 否 |
 | GET `/send/{requestId}` | 查询已持久化的提交状态 | 否 |
 | GET / POST / DELETE `/scheduled-sends` | 查询、创建（JSON/multipart）或取消尚未发出的定时邮件 | 否 |
+
+## 账户安全
+
+修改密码、生成恢复码和注销账户都要再次确认身份，只有 Bearer 令牌不够。可以提交当前密码，也可以先完成一次第三方重新验证：
+
+1. `POST /auth/reauth/social`，输入 `{ "provider": "apple" | "google" }`，返回 `{ flowId, authorizeUrl, expiresAt }`。
+2. 在浏览器打开 `authorizeUrl`，再轮询 `GET /auth/social/flows/{flowId}`。`COMPLETED` 表示当前会话已验证，不返回新令牌。
+3. 验证在 10 分钟内有效，只对发起它的会话生效。修改密码后立即失效。
+
+通过 Apple / Google 创建的账户没有可用密码（`hasPassword=false`），必须走第三方验证。选错第三方账号会失败，不会新建账户。
+
+- `/auth/password`：`{ currentPassword?, newPassword }`。
+- `/auth/recovery-code`：`{ password? }`，返回 `{ recoveryCode }`。明文只返回这一次，服务端仅保存哈希。
+- `/auth/recover`：`{ username, recoveryCode, newPassword }`。成功后恢复码作废，全部旧会话被撤销。
+- `/auth/account/delete`：`{ password? }`。
+
+确认密码错误返回 403，会话仍然有效；401 只表示登录失败或会话过期。
+
+`/translate` 和 `/ai/*` 按用户限流，超出返回 429。命中缓存的翻译和摘要不计次数。
 
 ## 邮箱配置识别
 
