@@ -1,14 +1,29 @@
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
   private var tokenReply: FlutterResult?
+  private var filePickerReply: FlutterResult?
   private var registrationID = UUID()
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let filePickerChannel = FlutterMethodChannel(
+      name: "ac.answer.mailisle/ios_file_picker",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    filePickerChannel.setMethodCallHandler { [weak self] call, reply in
+      guard call.method == "pickFiles", let self else {
+        reply(FlutterMethodNotImplemented)
+        return
+      }
+      self.presentFilePicker(reply)
+    }
     guard Bundle.main.object(forInfoDictionaryKey: "MailIsleMobilePush") as? String == "YES" else {
       return
     }
@@ -71,5 +86,63 @@ import UserNotifications
     let reply = tokenReply
     tokenReply = nil
     reply?(value)
+  }
+
+  private func presentFilePicker(_ reply: @escaping FlutterResult) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else {
+        reply([String]())
+        return
+      }
+      if self.filePickerReply != nil {
+        reply(FlutterError(code: "busy", message: "File picker is already open", details: nil))
+        return
+      }
+      guard let presenter = self.topViewController() else {
+        reply(FlutterError(code: "unavailable", message: "No active view controller available", details: nil))
+        return
+      }
+      self.filePickerReply = reply
+      let picker = UIDocumentPickerViewController(
+        forOpeningContentTypes: [.item],
+        asCopy: true
+      )
+      picker.allowsMultipleSelection = true
+      picker.delegate = self
+      picker.presentationController?.delegate = self
+      presenter.present(picker, animated: true, completion: nil)
+    }
+  }
+
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let activeScene =
+      scenes.first(where: { $0.activationState == .foregroundActive })
+      ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+      ?? scenes.first
+    let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first
+    var current = window?.rootViewController
+    while let presented = current?.presentedViewController {
+      current = presented
+    }
+    return current
+  }
+
+  private func completeFilePicker(_ value: Any?) {
+    let reply = filePickerReply
+    filePickerReply = nil
+    reply?(value)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    completeFilePicker(urls.map { $0.path })
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    completeFilePicker([String]())
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    completeFilePicker([String]())
   }
 }

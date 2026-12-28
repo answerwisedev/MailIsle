@@ -1,16 +1,33 @@
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../api_client.dart';
 import '../draft_attachment.dart';
 import '../mail_media.dart';
 
+const _iosFilePickerChannel = MethodChannel(
+  'ac.answer.mailisle/ios_file_picker',
+);
+
+Future<List<XFile>> defaultChooseAttachmentFiles() async {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+    final paths =
+        await _iosFilePickerChannel.invokeListMethod<String>('pickFiles') ??
+        const <String>[];
+    return [for (final path in paths) if (path.isNotEmpty) XFile(path)];
+  }
+  return openFiles();
+}
+
 Future<List<DraftAttachment>> pickDraftAttachments(
   List<DraftAttachment> current, {
-  Future<List<XFile>> Function() chooseFiles = openFiles,
+  Future<List<XFile>> Function() chooseFiles = defaultChooseAttachmentFiles,
 }) async {
   final selected = await chooseFiles();
   if (selected.isEmpty) return current;
