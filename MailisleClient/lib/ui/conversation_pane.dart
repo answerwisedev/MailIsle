@@ -290,7 +290,7 @@ class _ChatPaneState extends State<ChatPane> {
           _subject.text = initialSubject;
           _body.text = initialBody;
         }
-        setState(() => _error = '草稿读取失败：$e');
+        setState(() => _error = trLocale('草稿读取失败：$e', 'Failed to load draft: $e'));
       }
     } finally {
       if (active()) {
@@ -643,14 +643,14 @@ class _ChatPaneState extends State<ChatPane> {
               onPressed: _loadEarlier,
               child: Text(
                 _pagedTimeline && _historyCursor == null && !_cachedHistoryDone
-                    ? '加载更多邮件'
-                    : '加载更早邮件',
+                    ? trLocale('加载更多邮件', 'Load more messages')
+                    : trLocale('加载更早邮件', 'Load earlier messages'),
               ),
             )
           else
-            const Text(
-              '已到收件箱和已发送邮件的起点',
-              style: TextStyle(color: muted, fontSize: 11),
+            Text(
+              trLocale('已到收件箱和已发送邮件的起点', 'Reached the beginning of inbox and sent messages'),
+              style: const TextStyle(color: muted, fontSize: 11),
             ),
         ],
       ),
@@ -731,7 +731,7 @@ class _ChatPaneState extends State<ChatPane> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = '发件邮箱切换失败：$e';
+          _error = trLocale('发件邮箱切换失败：$e', 'Failed to switch sender mailbox: $e');
           _restoring = false;
         });
       }
@@ -749,7 +749,9 @@ class _ChatPaneState extends State<ChatPane> {
     _saveTimer?.cancel();
     unawaited(
       _persist(waitForLookup: false).catchError((Object e) {
-        if (mounted) setState(() => _error = '草稿保存失败：$e');
+        if (mounted) {
+          setState(() => _error = trLocale('草稿保存失败：$e', 'Failed to save draft: $e'));
+        }
       }),
     );
   }
@@ -828,14 +830,22 @@ class _ChatPaneState extends State<ChatPane> {
       return;
     }
     if (_body.text.length > 200000 || _subject.text.length > 998) {
-      setState(() => _error = '正文或主题过长，请缩短后发送');
+      setState(
+        () => _error = trLocale(
+          '正文或主题过长，请缩短后发送',
+          'Body or subject is too long. Please shorten before sending',
+        ),
+      );
       return;
     }
     if (_state.account(_accountId)?.identities.any((i) => i.email == _from) !=
         true) {
       setState(() {
         _mailOptions = true;
-        _error = '发信身份已变更，请重新选择发件人';
+        _error = trLocale(
+          '发信身份已变更，请重新选择发件人',
+          'Sender identity changed. Please select a sender again',
+        );
       });
       return;
     }
@@ -874,7 +884,9 @@ class _ChatPaneState extends State<ChatPane> {
           !identical(_state.api, client) ||
           client.token != token ||
           _state.account(_accountId) == null) {
-        throw const ApiFailure('登录状态或发件邮箱已改变');
+        throw ApiFailure(
+          trLocale('登录状态或发件邮箱已改变', 'Sign-in status or sender mailbox changed'),
+        );
       }
       submitted = true;
       await _finish(await client.sendMail(_submitted!, _attachments));
@@ -948,18 +960,21 @@ class _ChatPaneState extends State<ChatPane> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('移入垃圾箱？'),
+          title: Text(trLocale('移入垃圾箱？', 'Move to Trash?')),
           content: Text(
-            '这封邮件会从 ${entry.summary.accountEmail} 移入垃圾箱，可在原邮箱中恢复。其他邮箱的副本不受影响。',
+            trLocale(
+              '这封邮件会从 ${entry.summary.accountEmail} 移入垃圾箱，可在原邮箱中恢复。其他邮箱的副本不受影响。',
+              'This message will be moved to Trash in ${entry.summary.accountEmail} and can be restored there. Copies in other mailboxes are unaffected.',
+            ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消'),
+              child: Text(trLocale('取消', 'Cancel')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('移入垃圾箱'),
+              child: Text(trLocale('移入垃圾箱', 'Move to Trash')),
             ),
           ],
         ),
@@ -1015,10 +1030,22 @@ class _ChatPaneState extends State<ChatPane> {
       }
       if (error.status == null) {
         final message = switch (action) {
-          ChatMailAction.trash => '移入垃圾箱的结果待确认，请刷新并检查原邮箱后再操作',
-          ChatMailAction.archive => '归档结果待确认，请刷新并检查原邮箱后再操作',
-          ChatMailAction.spam => '标记垃圾邮件的结果待确认，请刷新并检查原邮箱后再操作',
-          ChatMailAction.star || ChatMailAction.unstar => '收藏状态暂未确认，请刷新后重试',
+          ChatMailAction.trash => trLocale(
+            '移入垃圾箱的结果待确认，请刷新并检查原邮箱后再操作',
+            'Move to Trash result is unconfirmed. Please refresh and check the original mailbox before retrying',
+          ),
+          ChatMailAction.archive => trLocale(
+            '归档结果待确认，请刷新并检查原邮箱后再操作',
+            'Archive result is unconfirmed. Please refresh and check the original mailbox before retrying',
+          ),
+          ChatMailAction.spam => trLocale(
+            '标记垃圾邮件的结果待确认，请刷新并检查原邮箱后再操作',
+            'Report spam result is unconfirmed. Please refresh and check the original mailbox before retrying',
+          ),
+          ChatMailAction.star || ChatMailAction.unstar => trLocale(
+            '收藏状态暂未确认，请刷新后重试',
+            'Star status is unconfirmed. Please refresh and retry',
+          ),
         };
         throw ApiFailure(message);
       }
@@ -1066,11 +1093,11 @@ class _ChatPaneState extends State<ChatPane> {
       _sortedTimeline = null;
     });
     showMailAction(context, switch (action) {
-      ChatMailAction.trash => '已移入垃圾箱',
-      ChatMailAction.archive => '已归档',
-      ChatMailAction.spam => '已标记为垃圾邮件',
-      ChatMailAction.star => '已收藏',
-      ChatMailAction.unstar => '已取消收藏',
+      ChatMailAction.trash => trLocale('已移入垃圾箱', 'Moved to Trash'),
+      ChatMailAction.archive => trLocale('已归档', 'Archived'),
+      ChatMailAction.spam => trLocale('已标记为垃圾邮件', 'Reported as spam'),
+      ChatMailAction.star => trLocale('已收藏', 'Starred'),
+      ChatMailAction.unstar => trLocale('已取消收藏', 'Unstarred'),
     }, undoToken);
     if (movesMessage) await _reload();
     await _state.loadConversations();
@@ -1159,7 +1186,7 @@ class _ChatPaneState extends State<ChatPane> {
         context,
         MaterialPageRoute<void>(
           builder: (routeContext) => Scaffold(
-            appBar: AppBar(title: const Text('原始邮件')),
+            appBar: AppBar(title: Text(trLocale('原始邮件', 'Original Message'))),
             body: MessageReader(
               future: future,
               initialDetail: _loadedBodies[future] ?? entry.cachedDetail,
@@ -1200,7 +1227,10 @@ class _ChatPaneState extends State<ChatPane> {
             children: [
               Expanded(
                 child: Text(
-                  '收件人：${_to.join('，')}${_cc.isEmpty ? '' : ' · 抄送：${_cc.join('，')}'}',
+                  trLocale(
+                    '收件人：${_to.join('，')}${_cc.isEmpty ? '' : ' · 抄送：${_cc.join('，')}'}',
+                    'To: ${_to.join(', ')}${_cc.isEmpty ? '' : ' · Cc: ${_cc.join(', ')}'}',
+                  ),
                   maxLines: _mailOptions ? null : 1,
                   overflow: _mailOptions ? null : TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 11, color: muted),
@@ -1208,7 +1238,9 @@ class _ChatPaneState extends State<ChatPane> {
               ),
               IconButton(
                 onPressed: () => setState(() => _mailOptions = !_mailOptions),
-                tooltip: _mailOptions ? '收起邮件选项' : '展开邮件选项',
+                tooltip: _mailOptions
+                    ? trLocale('收起邮件选项', 'Hide mail options')
+                    : trLocale('展开邮件选项', 'Show mail options'),
                 visualDensity: VisualDensity.compact,
                 icon: Icon(
                   _mailOptions ? Icons.keyboard_arrow_down : Icons.tune_rounded,
@@ -1221,9 +1253,9 @@ class _ChatPaneState extends State<ChatPane> {
           if (_mailOptions) ...[
             Row(
               children: [
-                const Text(
-                  '发件人 ',
-                  style: TextStyle(fontSize: 11, color: muted),
+                Text(
+                  trLocale('发件人 ', 'From '),
+                  style: const TextStyle(fontSize: 11, color: muted),
                 ),
                 Expanded(
                   child: DropdownButtonHideUnderline(
@@ -1232,8 +1264,10 @@ class _ChatPaneState extends State<ChatPane> {
                       value: account.identities.any((i) => i.email == _from)
                           ? '$_accountId|$_from'
                           : null,
-                      hint: const Text('选择发件人'),
-                      disabledHint: Text(_from ?? '选择发件人'),
+                      hint: Text(trLocale('选择发件人', 'Select sender')),
+                      disabledHint: Text(
+                        _from ?? trLocale('选择发件人', 'Select sender'),
+                      ),
                       style: Theme.of(context).textTheme.bodySmall
                           ?.copyWith(fontSize: 12, color: inkColor(context)),
                       isDense: true,
@@ -1266,11 +1300,11 @@ class _ChatPaneState extends State<ChatPane> {
               onChanged: (_) => _scheduleSave(),
               enabled: !locked,
               maxLength: 998,
-              decoration: const InputDecoration(
-                prefixText: '主题  ',
+              decoration: InputDecoration(
+                prefixText: trLocale('主题  ', 'Subject  '),
                 isDense: true,
                 counterText: '',
-                contentPadding: EdgeInsets.symmetric(
+                contentPadding: const EdgeInsets.symmetric(
                   horizontal: 12,
                   vertical: 9,
                 ),
@@ -1279,7 +1313,10 @@ class _ChatPaneState extends State<ChatPane> {
             ),
           ] else
             Text(
-              '由 $_from · 主题：${_subject.text}',
+              trLocale(
+                '由 $_from · 主题：${_subject.text}',
+                'From $_from · Subject: ${_subject.text}',
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 10, color: muted),
@@ -1306,7 +1343,7 @@ class _ChatPaneState extends State<ChatPane> {
                 onPressed: locked || _attachments.length >= maxSendAttachments
                     ? null
                     : _addAttachments,
-                tooltip: '添加附件',
+                tooltip: trLocale('添加附件', 'Add attachment'),
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.attach_file),
               ),
@@ -1327,9 +1364,9 @@ class _ChatPaneState extends State<ChatPane> {
                     enabled: !locked,
                     minLines: 1,
                     maxLines: 4,
-                    decoration: const InputDecoration(
-                      hintText: '输入消息，将以邮件发送…',
-                      contentPadding: EdgeInsets.all(12),
+                    decoration: InputDecoration(
+                      hintText: trLocale('输入消息，将以邮件发送…', 'Type a message to send as email...'),
+                      contentPadding: const EdgeInsets.all(12),
                     ),
                     style: const TextStyle(fontSize: 14),
                   ),
@@ -1357,7 +1394,7 @@ class _ChatPaneState extends State<ChatPane> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.send_rounded, size: 16),
-                  label: const Text('发送'),
+                  label: Text(trLocale('发送', 'Send')),
                 ),
               ),
             ],
@@ -1368,8 +1405,11 @@ class _ChatPaneState extends State<ChatPane> {
             builder: (context, notice, _) => Text(
               notice ??
                   (MediaQuery.sizeOf(context).width >= 800
-                      ? '${defaultTargetPlatform == TargetPlatform.macOS ? '⌘' : 'Ctrl'} + Enter 发送 · Enter 换行'
-                      : '草稿自动保存'),
+                      ? trLocale(
+                          '${defaultTargetPlatform == TargetPlatform.macOS ? '⌘' : 'Ctrl'} + Enter 发送 · Enter 换行',
+                          '${defaultTargetPlatform == TargetPlatform.macOS ? '⌘' : 'Ctrl'} + Enter to send · Enter for new line',
+                        )
+                      : trLocale('草稿自动保存', 'Draft auto-saved')),
               style: const TextStyle(fontSize: 10, color: muted),
             ),
           ),
@@ -1395,9 +1435,12 @@ class _ChatPaneState extends State<ChatPane> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('此邮箱连接已移除'),
+            Text(trLocale('此邮箱连接已移除', 'This mailbox connection has been removed')),
             if (widget.onBack != null)
-              TextButton(onPressed: widget.onBack, child: const Text('返回对话')),
+              TextButton(
+                onPressed: widget.onBack,
+                child: Text(trLocale('返回对话', 'Back to conversations')),
+              ),
           ],
         ),
       );
@@ -1421,7 +1464,7 @@ class _ChatPaneState extends State<ChatPane> {
                 if (widget.onBack != null)
                   IconButton(
                     onPressed: widget.onBack,
-                    tooltip: '返回对话',
+                    tooltip: trLocale('返回对话', 'Back to conversations'),
                     icon: const Icon(Icons.arrow_back),
                   ),
                 Expanded(
@@ -1445,7 +1488,7 @@ class _ChatPaneState extends State<ChatPane> {
                   ),
                 ),
                 PopupMenuButton<String>(
-                  tooltip: '对话管理',
+                  tooltip: trLocale('对话管理', 'Conversation actions'),
                   icon: Icon(
                     c.muted
                         ? Icons.notifications_off_outlined
@@ -1483,7 +1526,12 @@ class _ChatPaneState extends State<ChatPane> {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                c.archived ? '已恢复会话' : '会话已归档，收到新邮件后将自动恢复',
+                                c.archived
+                                    ? trLocale('已恢复会话', 'Conversation restored')
+                                    : trLocale(
+                                        '会话已归档，收到新邮件后将自动恢复',
+                                        'Conversation archived; will restore automatically on new mail',
+                                      ),
                               ),
                             ),
                           );
@@ -1496,26 +1544,34 @@ class _ChatPaneState extends State<ChatPane> {
                     }
                   },
                   itemBuilder: (_) => [
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'snooze_1h',
-                      child: Text('稍后处理：1 小时后'),
+                      child: Text(trLocale('稍后处理：1 小时后', 'Snooze: 1 hour')),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'snooze_tomorrow',
-                      child: Text('稍后处理：明早 09:00'),
+                      child: Text(trLocale('稍后处理：明早 09:00', 'Snooze: Tomorrow 09:00')),
                     ),
                     if (c.snoozedUntil != null)
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'snooze_clear',
-                        child: Text('取消稍后处理'),
+                        child: Text(trLocale('取消稍后处理', 'Unsnooze')),
                       ),
                     PopupMenuItem(
                       value: 'archive_toggle',
-                      child: Text(c.archived ? '恢复会话' : '归档会话（保留原邮件）'),
+                      child: Text(
+                        c.archived
+                            ? trLocale('恢复会话', 'Restore conversation')
+                            : trLocale('归档会话（保留原邮件）', 'Archive conversation (keep emails)'),
+                      ),
                     ),
                     PopupMenuItem(
                       value: 'mute_toggle',
-                      child: Text(c.muted ? '取消静音此联系人' : '静音此联系人'),
+                      child: Text(
+                        c.muted
+                            ? trLocale('取消静音此联系人', 'Unmute this contact')
+                            : trLocale('静音此联系人', 'Mute this contact'),
+                      ),
                     ),
                   ],
                 ),
@@ -1544,13 +1600,15 @@ class _ChatPaneState extends State<ChatPane> {
                               }
                             }
                           },
-                    tooltip: retryTimeline ? '重试加载对话' : '刷新对话',
+                    tooltip: retryTimeline
+                        ? trLocale('重试加载对话', 'Retry loading conversation')
+                        : trLocale('刷新对话', 'Refresh conversation'),
                     icon: syncing && !retryTimeline
-                        ? const SizedBox.square(
+                        ? SizedBox.square(
                             dimension: 18,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              semanticsLabel: '正在同步邮件',
+                              semanticsLabel: trLocale('正在同步邮件', 'Syncing mail'),
                             ),
                           )
                         : const Icon(Icons.sync, size: 21),
@@ -1564,7 +1622,7 @@ class _ChatPaneState extends State<ChatPane> {
             TextButton.icon(
               onPressed: _latest,
               icon: const Icon(Icons.history),
-              label: const Text('已定位历史邮件 · 返回最新邮件'),
+              label: Text(trLocale('已定位历史邮件 · 返回最新邮件', 'Viewing earlier message · Back to latest')),
             ),
           if (_pagedTimeline && !_loading) _historyControl(),
           Expanded(
@@ -1578,8 +1636,8 @@ class _ChatPaneState extends State<ChatPane> {
                         emptyTimelineError ??
                             (_pagedTimeline &&
                                     widget.conversation.messageCount > 0
-                                ? '没有未读邮件'
-                                : '发一封邮件，开始聊吧'),
+                                ? trLocale('没有未读邮件', 'No unread messages')
+                                : trLocale('发一封邮件，开始聊吧', 'Send an email to start chatting')),
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: muted),
                       ),
@@ -1680,10 +1738,13 @@ class _ChatPaneState extends State<ChatPane> {
                 children: [
                   Text(
                     _busy && _status == 'SENDING'
-                        ? '正在发送…'
+                        ? trLocale('正在发送…', 'Sending...')
                         : _status == 'FAILED'
-                        ? '尚未提交：可以修改后重试。'
-                        : '这封邮件的结果待确认。请查询状态并检查原邮箱，勿重复发送。',
+                        ? trLocale('尚未提交：可以修改后重试。', 'Not submitted yet: you can edit and retry.')
+                        : trLocale(
+                            '这封邮件的结果待确认。请查询状态并检查原邮箱，勿重复发送。',
+                            'Delivery status is unconfirmed. Check status and your original mailbox; do not resend.',
+                          ),
                     style: const TextStyle(fontSize: 12),
                   ),
                   if (!_busy)
@@ -1691,7 +1752,7 @@ class _ChatPaneState extends State<ChatPane> {
                       children: [
                         TextButton(
                           onPressed: _check,
-                          child: const Text('查询发送状态'),
+                          child: Text(trLocale('查询发送状态', 'Check send status')),
                         ),
                         if (_status == 'FAILED')
                           TextButton(
@@ -1706,7 +1767,7 @@ class _ChatPaneState extends State<ChatPane> {
                               });
                               _scheduleSave();
                             },
-                            child: const Text('返回编辑'),
+                            child: Text(trLocale('返回编辑', 'Back to edit')),
                           ),
                       ],
                     ),

@@ -69,11 +69,11 @@ Future<bool> saveMailAttachment(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 4),
-        content: Text('已保存：$filename'),
+        content: Text(trLocale('已保存：$filename', 'Saved: $filename')),
         action: kIsWeb
             ? null
             : SnackBarAction(
-                label: '打开',
+                label: trLocale('打开', 'Open'),
                 onPressed: () {
                   unawaited(
                     platform.openSavedFile(savedPath, mime).catchError((_) {}),
@@ -170,7 +170,9 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
   MailAttachment? get _file => widget.attachment ?? widget.image?.attachment;
   String get _name =>
       _file?.name ??
-      (widget.image!.label.isEmpty ? '邮件图片.png' : widget.image!.label);
+      (widget.image!.label.isEmpty
+          ? trLocale('邮件图片.png', 'mail-image.png')
+          : widget.image!.label);
   String get _mime => _file?.contentType ?? 'image/png';
   AttachmentKind get _kind =>
       widget.image != null ? AttachmentKind.image : attachmentKind(_file!);
@@ -263,7 +265,15 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
     return DefaultTextStyle.merge(
       style: const TextStyle(color: Colors.white),
       child: _failure(
-        canRetry ? '图片暂时无法预览，可重新加载或保存后打开' : '此图片格式暂不能预览，请保存后打开',
+        canRetry
+            ? trLocale(
+                '图片暂时无法预览，可重新加载或保存后打开',
+                'Image preview unavailable. Reload or save to open.',
+              )
+            : trLocale(
+                '此图片格式暂不能预览，请保存后打开',
+                'This image format cannot be previewed. Save to open.',
+              ),
         onRetry: canRetry
             ? () {
                 widget.session.invalidateImagePreview(image, bytes);
@@ -290,18 +300,18 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
           if (onRetry != null)
             TextButton(
               onPressed: _busy ? null : onRetry,
-              child: const Text('重新加载'),
+              child: Text(trLocale('重新加载', 'Reload')),
             ),
           if (_file != null && canOpenAttachment(_file!) && !kIsWeb)
             TextButton.icon(
               onPressed: _busy ? null : () => _action(true),
               icon: const Icon(Icons.open_in_new),
-              label: const Text('用其他应用打开'),
+              label: Text(trLocale('用其他应用打开', 'Open with another app')),
             ),
           TextButton.icon(
             onPressed: _busy ? null : () => _action(false),
             icon: const Icon(Icons.download),
-            label: const Text('保存附件'),
+            label: Text(trLocale('保存附件', 'Save attachment')),
           ),
         ],
       ),
@@ -315,18 +325,18 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
         if (_kind == AttachmentKind.image)
           IconButton(
             onPressed: () => _transform.value = Matrix4.identity(),
-            tooltip: '还原大小',
+            tooltip: trLocale('还原大小', 'Reset zoom'),
             icon: const Icon(Icons.fit_screen),
           ),
         if (_file != null && canOpenAttachment(_file!) && !kIsWeb)
           IconButton(
             onPressed: _busy ? null : () => _action(true),
-            tooltip: '用其他应用打开',
+            tooltip: trLocale('用其他应用打开', 'Open with another app'),
             icon: const Icon(Icons.open_in_new),
           ),
         IconButton(
           onPressed: _busy ? null : () => _action(false),
-          tooltip: '保存附件',
+          tooltip: trLocale('保存附件', 'Save attachment'),
           icon: _busy
               ? const SizedBox(
                   width: 18,
@@ -351,7 +361,9 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
             active) {
           final error = snapshot.error;
           if (error is MailPreviewLimitExceeded && _file != null) {
-            return _failure('$error，可保存后查看');
+            return _failure(
+              trLocale('$error，可保存后查看', '$error. Save to view.'),
+            );
           }
           return Center(
             child: Column(
@@ -365,7 +377,7 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
                   onPressed: () {
                     setState(_load);
                   },
-                  child: const Text('重新加载'),
+                  child: Text(trLocale('重新加载', 'Reload')),
                 ),
               ],
             ),
@@ -418,7 +430,12 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
               ),
             );
           case AttachmentKind.pdf:
-            Widget unavailable() => _failure('PDF 暂时无法预览，可保存或用其他应用打开');
+            Widget unavailable() => _failure(
+              trLocale(
+                'PDF 暂时无法预览，可保存或用其他应用打开',
+                'PDF preview unavailable. Save or open with another app.',
+              ),
+            );
             return FutureBuilder<void>(
               future: _pdfReady,
               builder: (context, readiness) {
@@ -441,7 +458,12 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
             final (:text, :truncated) = _textPreviews[bytes!] ??=
                 _decodeTextPreview(bytes);
             if (text == null) {
-              return _failure('此文本编码暂不支持，可保存或用其他应用打开');
+              return _failure(
+                trLocale(
+                  '此文本编码暂不支持，可保存或用其他应用打开',
+                  'Unsupported text encoding. Save or open with another app.',
+                ),
+              );
             }
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
@@ -450,11 +472,14 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (truncated)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 12),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
                         child: Text(
-                          '仅预览前 20 万字，保存后可查看完整文件。',
-                          style: TextStyle(color: muted),
+                          trLocale(
+                            '仅预览前 20 万字，保存后可查看完整文件。',
+                            'Showing first 200,000 characters. Save to view the full file.',
+                          ),
+                          style: const TextStyle(color: muted),
                         ),
                       ),
                     Text(
@@ -470,7 +495,12 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
               ),
             );
           case AttachmentKind.other:
-            return _failure('此类型暂不支持内嵌预览');
+            return _failure(
+              trLocale(
+                '此类型暂不支持内嵌预览',
+                'Inline preview is not supported for this file type',
+              ),
+            );
         }
       },
     ),

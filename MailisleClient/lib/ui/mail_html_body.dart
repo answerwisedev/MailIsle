@@ -95,7 +95,7 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     }
 
     final width = dimension('width'), height = dimension('height');
-    final loading = _placeholder('正在加载图片…');
+    final loading = _placeholder(trLocale('正在加载图片…', 'Loading image...'));
     final reserved = width == null || height == null
         ? null
         : SizedBox(
@@ -107,7 +107,9 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
           );
     final label = attributes['alt']?.trim();
     final unavailable = _placeholder(
-      label?.isNotEmpty == true ? '图片：$label' : '图片暂不可用',
+      label?.isNotEmpty == true
+          ? trLocale('图片：$label', 'Image: $label')
+          : trLocale('图片暂不可用', 'Image unavailable'),
     );
     final embedded = isMailDataImage(source);
     final external = isExternalMailImage(source);
@@ -161,7 +163,9 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
     );
     if (!external) return display(false);
     final blocked = _placeholder(
-      label?.isNotEmpty == true ? '外部图片：$label' : '外部图片未加载',
+      label?.isNotEmpty == true
+          ? trLocale('外部图片：$label', 'External image: $label')
+          : trLocale('外部图片未加载', 'External image not loaded'),
     );
     return ValueListenableBuilder<bool>(
       valueListenable: _externalImages,
@@ -300,7 +304,10 @@ class _MailHtmlBodyState extends State<MailHtmlBody> {
               child: TextButton.icon(
                 onPressed: () => setState(() => _externalImages.value = true),
                 icon: const Icon(Icons.image_outlined, size: 17),
-                label: const Text('显示外部图片', style: TextStyle(fontSize: 12)),
+                label: Text(
+                  trLocale('显示外部图片', 'Show external images'),
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ),
           if (useLightPaper)

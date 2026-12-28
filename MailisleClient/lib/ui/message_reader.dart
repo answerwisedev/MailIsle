@@ -28,14 +28,24 @@ void showMailAction(BuildContext context, String text, String? token) {
     duration: Duration(seconds: token == null ? 2 : 5),
     content: Text(text),
     action: token == null ? null : SnackBarAction(
-      label: state.localeCode == 'en' ? 'Undo' : '撤销',
+      label: trCode(state.localeCode, '撤销', 'Undo'),
       onPressed: () async {
         if (version != state.sessionVersion) return;
-        var notice = '已撤销，邮件已移回原位置';
+        var notice = trCode(
+          state.localeCode,
+          '已撤销，邮件已移回原位置',
+          'Undone. Message moved back',
+        );
         try {
           await state.undoMove(token);
         } catch (error) {
-          notice = error is ApiFailure ? error.message : '撤销结果未知，请刷新核对';
+          notice = error is ApiFailure
+              ? error.message
+              : trCode(
+                  state.localeCode,
+                  '撤销结果未知，请刷新核对',
+                  'Undo status unknown. Please refresh to verify',
+                );
         }
         if (messenger.mounted && version == state.sessionVersion) {
           messenger.showSnackBar(SnackBar(content: Text(notice)));
@@ -51,21 +61,24 @@ Future<bool?> confirmPermanentDelete(
 ) => showDialog<bool>(
   context: context,
   builder: (context) => AlertDialog(
-    title: const Text('永久删除这封邮件？'),
+    title: Text(trLocale('永久删除这封邮件？', 'Delete this message forever?')),
     content: Text(
-      '「${summary.subject}」将从 ${summary.accountEmail} 的垃圾箱永久删除，无法恢复。',
+      trLocale(
+        '「${summary.subject}」将从 ${summary.accountEmail} 的垃圾箱永久删除，无法恢复。',
+        '"${summary.subject}" will be permanently deleted from Trash in ${summary.accountEmail} and cannot be recovered.',
+      ),
     ),
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context, false),
-        child: const Text('取消'),
+        child: Text(trLocale('取消', 'Cancel')),
       ),
       FilledButton(
         style: FilledButton.styleFrom(
           backgroundColor: Theme.of(context).colorScheme.error,
         ),
         onPressed: () => Navigator.pop(context, true),
-        child: const Text('永久删除'),
+        child: Text(trLocale('永久删除', 'Delete forever')),
       ),
     ],
   ),
@@ -771,7 +784,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
       _quickReply.clear();
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('已发送回复')));
+      ).showSnackBar(SnackBar(content: Text(trLocale('已发送回复', 'Reply sent'))));
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -806,7 +819,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
   Future<void> _markUnread(MailSummary summary) async {
     try {
       await context.read<AppState>().markSeen(summary, false);
-      if (mounted) showError(context, '已标记为未读');
+      if (mounted) showError(context, trLocale('已标记为未读', 'Marked as unread'));
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -844,15 +857,22 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
     if (_rsvping) return;
     setState(() => _rsvping = true);
     final statusLabel = switch (status) {
-      'ACCEPTED' => '接受',
-      'TENTATIVE' => '待定',
-      _ => '拒绝',
+      'ACCEPTED' => trLocale('接受', 'Accepted'),
+      'TENTATIVE' => trLocale('待定', 'Tentative'),
+      _ => trLocale('拒绝', 'Declined'),
     };
     try {
       await context.read<AppState>().sendCalendarRsvp(mail.summary.id, status);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已$statusLabel并发送标准日历回执 (.ics)')),
+        SnackBar(
+          content: Text(
+            trLocale(
+              '已$statusLabel并发送标准日历回执 (.ics)',
+              '$statusLabel and sent calendar RSVP (.ics)',
+            ),
+          ),
+        ),
       );
     } catch (_) {
       if (!mounted) return;
@@ -865,9 +885,12 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
         initialTo: replyTo,
         initialSubject:
             '$statusLabel: ${invite?.summary ?? mail.summary.subject}',
-        initialBody:
-            '您好，我已$statusLabel会议邀请「${invite?.summary ?? mail.summary.subject}」'
-            '${invite?.start != null ? '（时间：${invite!.start}）' : ''}。',
+        initialBody: trLocale(
+          '您好，我已$statusLabel会议邀请「${invite?.summary ?? mail.summary.subject}」'
+          '${invite?.start != null ? '（时间：${invite!.start}）' : ''}。',
+          'Hi, I have $statusLabel the meeting invite "${invite?.summary ?? mail.summary.subject}"'
+          '${invite?.start != null ? ' (Time: ${invite!.start})' : ''}.',
+        ),
       );
     } finally {
       if (mounted) setState(() => _rsvping = false);
@@ -906,12 +929,12 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
       if (!mounted) return;
       final text = utf8.decode(bytes, allowMalformed: true);
       final preview = text.length > 120000
-          ? '${text.substring(0, 120000)}\n\n…（内容过长，请使用“导出 .eml”查看完整源码）'
+          ? '${text.substring(0, 120000)}\n\n${trLocale('…（内容过长，请使用“导出 .eml”查看完整源码）', '...(Content too long; use "Export .eml" to view full source)')}'
           : text;
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('原始邮件源码 (RFC 822)'),
+          title: Text(trLocale('原始邮件源码 (RFC 822)', 'Original Message Source (RFC 822)')),
           content: SizedBox(
             width: 640,
             height: 460,
@@ -926,15 +949,15 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
             TextButton(
               onPressed: () {
                 unawaited(Clipboard.setData(ClipboardData(text: preview)));
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('已复制原始源码')));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(trLocale('已复制原始源码', 'Copied raw source'))),
+                );
               },
-              child: const Text('复制'),
+              child: Text(trLocale('复制', 'Copy')),
             ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('关闭'),
+              child: Text(trLocale('关闭', 'Close')),
             ),
           ],
         ),
@@ -955,7 +978,14 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
     }
     if (!mounted) return;
     if (state.labels.isEmpty) {
-      showError(context, '请先在“设置 → 标签 / 规则 / 模板”中创建标签');
+      showError(
+        context,
+        trCode(
+          state.localeCode,
+          '请先在“设置 → 标签 / 规则 / 模板”中创建标签',
+          'Create a label in Settings → Labels / Rules / Templates first',
+        ),
+      );
       return;
     }
     final selected = Set<String>.from(
@@ -965,7 +995,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setLocal) => AlertDialog(
-          title: const Text('管理邮件标签'),
+          title: Text(trCode(state.localeCode, '管理邮件标签', 'Manage Labels')),
           content: SizedBox(
             width: 340,
             child: Column(
@@ -995,11 +1025,11 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消'),
+              child: Text(trCode(state.localeCode, '取消', 'Cancel')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('保存'),
+              child: Text(trCode(state.localeCode, '保存', 'Save')),
             ),
           ],
         ),
@@ -1009,9 +1039,9 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
     try {
       await state.setMessageLabels(summary.id, selected.toList());
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('已更新邮件标签')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(trCode(state.localeCode, '已更新邮件标签', 'Labels updated'))),
+        );
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -1056,13 +1086,16 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
         .where((f) => (f['path'] as String? ?? '') != summary.folder)
         .toList();
     if (candidates.isEmpty) {
-      showError(context, '该邮箱暂无其他可移动的文件夹');
+      showError(
+        context,
+        trCode(state.localeCode, '该邮箱暂无其他可移动的文件夹', 'No other folders available in this mailbox'),
+      );
       return;
     }
     final picked = await showDialog<String>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
-        title: const Text('移动到文件夹'),
+        title: Text(trCode(state.localeCode, '移动到文件夹', 'Move to Folder')),
         children: [
           for (final folder in candidates)
             SimpleDialogOption(
@@ -1080,7 +1113,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
     if (picked == null || !mounted) return;
     await _runMutation(
       () => state.moveMessage(summary, picked),
-      '已移动到 $picked',
+      trCode(state.localeCode, '已移动到 $picked', 'Moved to $picked'),
     );
   }
 
@@ -1098,7 +1131,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
           context,
           e is ApiFailure &&
                   (e.connectionUnavailable || e.temporarilyUnavailable)
-              ? '永久删除结果待确认，请刷新并检查原邮箱'
+              ? trLocale('永久删除结果待确认，请刷新并检查原邮箱', 'Permanent delete result is unconfirmed. Please refresh and check the original mailbox')
               : e,
         );
       }
@@ -1154,7 +1187,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                 )
               : IconButton(
                   onPressed: () => _download(mail, attachment),
-                  tooltip: '下载或保存附件',
+                  tooltip: trLocale('下载或保存附件', 'Download or save attachment'),
                   icon: const Icon(Icons.download_outlined),
                 ),
         ),
@@ -1278,7 +1311,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '返回上一封：${_historyBackStack.last.summary.subject}',
+                            trLocale(
+                              '返回上一封：${_historyBackStack.last.summary.subject}',
+                              'Back to previous: ${_historyBackStack.last.summary.subject}',
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1302,7 +1338,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                   vertical: 8,
                 ),
                 child: Text(
-                  '正在显示本机缓存。$failure',
+                  trLocale('正在显示本机缓存。$failure', 'Showing local cache. $failure'),
                   style: const TextStyle(fontSize: 12, color: muted),
                 ),
               ),
@@ -1327,7 +1363,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                       ),
                       if (widget.allowPermanentDelete && m.inTrash)
                         IconButton(
-                          tooltip: '永久删除',
+                          tooltip: trLocale('永久删除', 'Delete forever'),
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(
                             Icons.delete_forever_outlined,
@@ -1342,7 +1378,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                 snapshot.connectionState == ConnectionState.done
                             ? () => _markUnread(m)
                             : null,
-                        tooltip: '标记未读',
+                        tooltip: trLocale('标记未读', 'Mark as unread'),
                         icon: const Icon(
                           Icons.mark_email_unread_outlined,
                           size: 20,
@@ -1353,7 +1389,9 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                         onPressed: mail.bodyHtml == null
                             ? null
                             : () => setState(() => _html = !_html),
-                        tooltip: _html ? '查看纯文本' : '查看排版',
+                        tooltip: _html
+                            ? trLocale('查看纯文本', 'View plain text')
+                            : trLocale('查看排版', 'View rich HTML'),
                         icon: Icon(
                           _html ? Icons.subject : Icons.article_outlined,
                           size: 20,
@@ -1501,7 +1539,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                               );
                             }
                           },
-                          tooltip: '往来历史',
+                          tooltip: trLocale('往来历史', 'Contact history'),
                           icon: Icon(
                             Icons.history_rounded,
                             size: 20,
@@ -1516,7 +1554,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                         ),
                         onPressed: () => showCompose(context, reply: mail),
                         icon: const Icon(Icons.reply_rounded, size: 19),
-                        label: const Text('回复'),
+                        label: Text(trLocale('回复', 'Reply')),
                       ),
                       if (wide) ...[
                         IconButton(
@@ -1526,18 +1564,18 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                             reply: mail,
                             replyAll: true,
                           ),
-                          tooltip: '回复全部',
+                          tooltip: trLocale('回复全部', 'Reply all'),
                           icon: const Icon(Icons.reply_all_rounded, size: 20),
                         ),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           onPressed: () => showCompose(context, forward: mail),
-                          tooltip: '转发',
+                          tooltip: trLocale('转发', 'Forward'),
                           icon: const Icon(Icons.forward_rounded, size: 20),
                         ),
                       ],
                       PopupMenuButton<String>(
-                        tooltip: '更多操作',
+                        tooltip: trLocale('更多操作', 'More actions'),
                         padding: const EdgeInsets.all(4),
                         constraints: const BoxConstraints(
                           minWidth: 36,
@@ -1569,14 +1607,14 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                               unawaited(
                                 _runMutation(
                                   () => state.archiveMessage(m),
-                                  '已归档',
+                                  trCode(state.localeCode, '已归档', 'Archived'),
                                 ),
                               );
                             case 'spam':
                               unawaited(
                                 _runMutation(
                                   () => state.spamMessage(m),
-                                  '已标记为垃圾邮件',
+                                  trCode(state.localeCode, '已标记为垃圾邮件', 'Reported as spam'),
                                 ),
                               );
                             case 'move':
@@ -1591,38 +1629,38 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                               unawaited(
                                 _runMutation(
                                   () => state.trashMessage(m),
-                                  '已移入垃圾箱',
+                                  trCode(state.localeCode, '已移入垃圾箱', 'Moved to Trash'),
                                 ),
                               );
                           }
                         },
                         itemBuilder: (_) => [
                           if (!wide) ...[
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'replyAll',
                               child: Row(
                                 children: [
-                                  Icon(
+                                  const Icon(
                                     Icons.reply_all_rounded,
                                     size: 19,
                                     color: muted,
                                   ),
-                                  SizedBox(width: 10),
-                                  Text('回复全部'),
+                                  const SizedBox(width: 10),
+                                  Text(trLocale('回复全部', 'Reply all')),
                                 ],
                               ),
                             ),
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'forward',
                               child: Row(
                                 children: [
-                                  Icon(
+                                  const Icon(
                                     Icons.forward_rounded,
                                     size: 19,
                                     color: muted,
                                   ),
-                                  SizedBox(width: 10),
-                                  Text('转发'),
+                                  const SizedBox(width: 10),
+                                  Text(trLocale('转发', 'Forward')),
                                 ],
                               ),
                             ),
@@ -1630,119 +1668,119 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                           PopupMenuItem(
                             value: 'archive',
                             enabled: ready && !m.isArchived && !m.inTrash,
-                            child: const Row(
+                            child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.archive_outlined,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('归档'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('归档', 'Archive')),
                               ],
                             ),
                           ),
                           PopupMenuItem(
                             value: 'spam',
                             enabled: ready,
-                            child: const Row(
+                            child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.report_gmailerrorred_outlined,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('标记垃圾邮件'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('标记垃圾邮件', 'Report spam')),
                               ],
                             ),
                           ),
                           PopupMenuItem(
                             value: 'move',
                             enabled: ready,
-                            child: const Row(
+                            child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.drive_file_move_outline,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('移动到文件夹…'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('移动到文件夹…', 'Move to folder...')),
                               ],
                             ),
                           ),
                           PopupMenuItem(
                             value: 'labels',
                             enabled: ready,
-                            child: const Row(
+                            child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.label_outline,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('设置标签…'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('设置标签…', 'Manage labels...')),
                               ],
                             ),
                           ),
                           PopupMenuItem(
                             value: 'exportRaw',
                             enabled: ready && !_loadingRaw,
-                            child: const Row(
+                            child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.download_outlined,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('导出 .eml'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('导出 .eml', 'Export .eml')),
                               ],
                             ),
                           ),
                           PopupMenuItem(
                             value: 'showRaw',
                             enabled: ready && !_loadingRaw,
-                            child: const Row(
+                            child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.code_outlined,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('查看原始源码'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('查看原始源码', 'View raw source')),
                               ],
                             ),
                           ),
                           if (state != null && state.authenticated && !wide)
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'aiSummary',
                               child: Row(
                                 children: [
-                                  Icon(
+                                  const Icon(
                                     Icons.auto_awesome_outlined,
                                     size: 19,
                                     color: muted,
                                   ),
-                                  SizedBox(width: 10),
-                                  Text('AI 一键摘要'),
+                                  const SizedBox(width: 10),
+                                  Text(trLocale('AI 一键摘要', 'AI Summary')),
                                 ],
                               ),
                             ),
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'printHtml',
                             child: Row(
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.print_outlined,
                                   size: 19,
                                   color: muted,
                                 ),
-                                SizedBox(width: 10),
-                                Text('导出打印版 (HTML)'),
+                                const SizedBox(width: 10),
+                                Text(trLocale('导出打印版 (HTML)', 'Export printable (HTML)')),
                               ],
                             ),
                           ),
@@ -1750,15 +1788,15 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                             PopupMenuItem(
                               value: 'trash',
                               enabled: ready,
-                              child: const Row(
+                              child: Row(
                                 children: [
-                                  Icon(
+                                  const Icon(
                                     Icons.delete_outline,
                                     size: 19,
                                     color: muted,
                                   ),
-                                  SizedBox(width: 10),
-                                  Text('移入垃圾箱'),
+                                  const SizedBox(width: 10),
+                                  Text(trLocale('移入垃圾箱', 'Move to Trash')),
                                 ],
                               ),
                             ),
@@ -1788,7 +1826,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '检测到验证码：$otp',
+                        trLocale('检测到验证码：$otp', 'Verification code detected: $otp'),
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
@@ -1803,10 +1841,14 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                       onPressed: () {
                         unawaited(Clipboard.setData(ClipboardData(text: otp)));
                         ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('已复制验证码：$otp')),
+                          SnackBar(
+                            content: Text(
+                              trLocale('已复制验证码：$otp', 'Copied code: $otp'),
+                            ),
+                          ),
                         );
                       },
-                      child: const Text('复制验证码'),
+                      child: Text(trLocale('复制验证码', 'Copy code')),
                     ),
                   ],
                 ),
@@ -1827,10 +1869,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                       color: muted,
                     ),
                     const SizedBox(width: 8),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        '发件方提供了标准退订通道',
-                        style: TextStyle(fontSize: 12, color: muted),
+                        trLocale('发件方提供了标准退订通道', 'Sender provides a standard unsubscribe link'),
+                        style: const TextStyle(fontSize: 12, color: muted),
                       ),
                     ),
                     TextButton(
@@ -1840,10 +1882,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                       onPressed: _unsubscribing ? null : () => _unsubscribe(m),
                       child: Text(
                         _unsubscribing
-                            ? '提交中…'
+                            ? trLocale('提交中…', 'Submitting...')
                             : mail.unsubscribe!.oneClick
-                            ? '一键退订'
-                            : '退订',
+                            ? trLocale('一键退订', 'One-click unsubscribe')
+                            : trLocale('退订', 'Unsubscribe'),
                       ),
                     ),
                   ],
@@ -1861,7 +1903,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '会议邀请：${invite.summary}',
+                      trLocale('会议邀请：${invite.summary}', 'Meeting invite: ${invite.summary}'),
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -1870,12 +1912,15 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                     ),
                     if (invite.start != null)
                       Text(
-                        '时间：${invite.start}${invite.end != null ? ' — ${invite.end}' : ''}',
+                        trLocale(
+                          '时间：${invite.start}${invite.end != null ? ' — ${invite.end}' : ''}',
+                          'Time: ${invite.start}${invite.end != null ? ' — ${invite.end}' : ''}',
+                        ),
                         style: const TextStyle(fontSize: 12),
                       ),
                     if (invite.location != null)
                       Text(
-                        '地点：${invite.location}',
+                        trLocale('地点：${invite.location}', 'Location: ${invite.location}'),
                         style: const TextStyle(fontSize: 12),
                       ),
                     const SizedBox(height: 6),
@@ -1889,7 +1934,11 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                           onPressed: _rsvping
                               ? null
                               : () => _rsvp(mail, 'ACCEPTED'),
-                          child: Text(_rsvping ? '发送中…' : '接受'),
+                          child: Text(
+                            _rsvping
+                                ? trLocale('发送中…', 'Sending...')
+                                : trLocale('接受', 'Accept'),
+                          ),
                         ),
                         OutlinedButton(
                           style: OutlinedButton.styleFrom(
@@ -1898,7 +1947,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                           onPressed: _rsvping
                               ? null
                               : () => _rsvp(mail, 'TENTATIVE'),
-                          child: const Text('待定'),
+                          child: Text(trLocale('待定', 'Maybe')),
                         ),
                         OutlinedButton(
                           style: OutlinedButton.styleFrom(
@@ -1907,7 +1956,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                           onPressed: _rsvping
                               ? null
                               : () => _rsvp(mail, 'DECLINED'),
-                          child: const Text('拒绝'),
+                          child: Text(trLocale('拒绝', 'Decline')),
                         ),
                       ],
                     ),
@@ -1926,7 +1975,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                     vertical: 4,
                   ),
                   child: Text(
-                    '发件认证 · '
+                    '${trLocale('发件认证 · ', 'Authentication · ')}'
                     '${[if (auth.spf != null) 'SPF:${auth.spf}', if (auth.dkim != null) 'DKIM:${auth.dkim}', if (auth.dmarc != null) 'DMARC:${auth.dmarc}'].join(' / ')}',
                     style: TextStyle(
                       fontSize: 11,
@@ -1999,7 +2048,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
-                                              '收件人：${mail.to.map((a) => a.email).join('，')}',
+                                              trLocale(
+                                                '收件人：${mail.to.map((a) => a.email).join('，')}',
+                                                'To: ${mail.to.map((a) => a.email).join(', ')}',
+                                              ),
                                               style: const TextStyle(
                                                 fontSize: 12,
                                                 color: muted,
@@ -2007,7 +2059,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                             ),
                                             if (mail.cc.isNotEmpty)
                                               Text(
-                                                '抄送：${mail.cc.map((a) => a.email).join('，')}',
+                                                trLocale(
+                                                  '抄送：${mail.cc.map((a) => a.email).join('，')}',
+                                                  'Cc: ${mail.cc.map((a) => a.email).join(', ')}',
+                                                ),
                                                 style: const TextStyle(
                                                   fontSize: 12,
                                                   color: muted,
@@ -2100,7 +2155,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                                                 width: 4,
                                                               ),
                                                               Text(
-                                                                '往来历史',
+                                                                trLocale('往来历史', 'Contact history'),
                                                                 style: TextStyle(
                                                                   fontSize: 11,
                                                                   fontWeight:
@@ -2161,7 +2216,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                                   const SizedBox(width: 8),
                                                   Expanded(
                                                     child: Text(
-                                                      '同主题往来 · 另有 ${threadSiblings.length} 封邮件',
+                                                      trLocale(
+                                                        '同主题往来 · 另有 ${threadSiblings.length} 封邮件',
+                                                        'Same thread · ${threadSiblings.length} more message(s)',
+                                                      ),
                                                       style: TextStyle(
                                                         fontSize: 12,
                                                         fontWeight:
@@ -2279,7 +2337,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                       }
                                       return Text(
                                         plain.isEmpty
-                                            ? '（此邮件没有可显示的文本正文）'
+                                            ? trLocale('（此邮件没有可显示的文本正文）', '(This message has no displayable text content)')
                                             : plain,
                                         style: TextStyle(
                                           fontSize: 15 * fontScale,
@@ -2293,7 +2351,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                     const Divider(),
                                     const SizedBox(height: 20),
                                     Text(
-                                      '附件 · ${attachments.length}',
+                                      trLocale('附件 · ${attachments.length}', 'Attachments · ${attachments.length}'),
                                       style: const TextStyle(
                                         fontWeight: FontWeight.w700,
                                       ),
@@ -2337,8 +2395,10 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                             horizontal: 14,
                             vertical: 10,
                           ),
-                          hintText:
-                              '快速回复给 ${m.from.name.isEmpty ? m.from.email : m.from.name}…',
+                          hintText: trLocale(
+                            '快速回复给 ${m.from.name.isEmpty ? m.from.email : m.from.name}…',
+                            'Quick reply to ${m.from.name.isEmpty ? m.from.email : m.from.name}...',
+                          ),
                           hintMaxLines: 1,
                         ),
                       ),
@@ -2366,7 +2426,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                             ),
                     ),
                     IconButton(
-                      tooltip: '展开完整写信器',
+                      tooltip: trLocale('展开完整写信器', 'Expand full composer'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () {
                         final draftText = _quickReply.text;
@@ -2400,7 +2460,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                 color: Colors.white,
                               ),
                             )
-                          : const Text('回复'),
+                          : Text(trLocale('回复', 'Reply')),
                     ),
                   ],
                 ),

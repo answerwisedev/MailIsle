@@ -85,14 +85,29 @@ String buildForwardBody(MailDetail detail) {
       .toString()
       .substring(0, 16);
   final headerLines = <String>[
-    '---------- 转发的邮件 ----------',
-    '发件人: ${_formatIdentity(detail.summary.from)}',
-    '时间: $time',
-    '主题: ${detail.summary.subject}',
+    trLocale(
+      '---------- 转发的邮件 ----------',
+      '---------- Forwarded message ----------',
+    ),
+    trLocale(
+      '发件人: ${_formatIdentity(detail.summary.from)}',
+      'From: ${_formatIdentity(detail.summary.from)}',
+    ),
+    trLocale('时间: $time', 'Date: $time'),
+    trLocale(
+      '主题: ${detail.summary.subject}',
+      'Subject: ${detail.summary.subject}',
+    ),
     if (detail.to.isNotEmpty)
-      '收件人: ${detail.to.map(_formatIdentity).join(', ')}',
+      trLocale(
+        '收件人: ${detail.to.map(_formatIdentity).join(', ')}',
+        'To: ${detail.to.map(_formatIdentity).join(', ')}',
+      ),
     if (detail.cc.isNotEmpty)
-      '抄送: ${detail.cc.map(_formatIdentity).join(', ')}',
+      trLocale(
+        '抄送: ${detail.cc.map(_formatIdentity).join(', ')}',
+        'Cc: ${detail.cc.map(_formatIdentity).join(', ')}',
+      ),
   ];
   return '\n\n${headerLines.join('\n')}\n\n${detail.bodyText}';
 }
@@ -116,7 +131,7 @@ Future<void> showCompose(
 }) async {
   final state = context.read<AppState>();
   if (state.accounts.isEmpty) {
-    showError(context, '请先连接一个邮箱');
+    showError(context, trLocale('请先连接一个邮箱', 'Connect a mailbox first'));
     return;
   }
   await showDialog<void>(
@@ -238,7 +253,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
       }
       _subject.text = normalizeReplySubject(reply.summary.subject);
       final quote =
-          '\n\n—— 原始邮件 ——\n> ${reply.bodyText.replaceAll('\n', '\n> ')}';
+          '\n\n${trLocale('—— 原始邮件 ——', '—— Original Message ——')}\n> ${reply.bodyText.replaceAll('\n', '\n> ')}';
       _body.text = composeBodyWithSignature(sig, quote);
     } else if (forward != null) {
       _subject.text = normalizeForwardSubject(forward.summary.subject);
@@ -329,7 +344,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
           _subject.text = initialSubject;
           _body.text = initialBody;
         }
-        _error = '草稿读取失败：$error';
+        _error = trLocale('草稿读取失败：$error', 'Failed to load draft: $error');
       }
     } finally {
       if (active()) {
@@ -365,7 +380,12 @@ class _ComposeDialogState extends State<ComposeDialog> {
             abortTrigger: _forwardAbort.future,
             rejectFileSize: (size) =>
                 totalBytes + size > maxSendAttachmentBytes
-                ? const ApiFailure('附件总大小超出 10 MB 限制')
+                ? ApiFailure(
+                    trLocale(
+                      '附件总大小超出 10 MB 限制',
+                      'Total attachment size exceeds 10 MB limit',
+                    ),
+                  )
                 : null,
           );
           if (!mounted || _forwardAbort.isCompleted) return;
@@ -385,7 +405,10 @@ class _ComposeDialogState extends State<ComposeDialog> {
             _attachments = [..._attachments, ...loaded];
           }
           if (skipped > 0) {
-            _error = '已携带 ${loaded.length} 个原附件，另有 $skipped 个附件因超过限制或读取失败未能附带。';
+            _error = trLocale(
+              '已携带 ${loaded.length} 个原附件，另有 $skipped 个附件因超过限制或读取失败未能附带。',
+              'Attached ${loaded.length} original files; $skipped skipped due to size limit or read error.',
+            );
           }
         });
         if (loaded.isNotEmpty) _scheduleSave();
@@ -505,7 +528,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
                   style: const TextStyle(fontSize: 12),
                 ),
                 trailing: Text(
-                  item.category == 'PEOPLE' ? '联系人' : '通知',
+                  item.category == 'PEOPLE'
+                      ? trLocale('联系人', 'Contact')
+                      : trLocale('通知', 'Alert'),
                   style: const TextStyle(fontSize: 10, color: muted),
                 ),
                 onTap: () => _pickContact(item),
@@ -554,7 +579,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
     _saveTimer?.cancel();
     unawaited(
       _persist(waitForLookup: false).catchError((Object error) {
-        if (mounted) setState(() => _error = '草稿保存失败：$error');
+        if (mounted) {
+          setState(
+            () => _error = trLocale(
+              '草稿保存失败：$error',
+              'Failed to save draft: $error',
+            ),
+          );
+        }
       }),
     );
   }
@@ -571,7 +603,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
       await _persist();
       if (mounted) Navigator.pop(context);
     } catch (error) {
-      if (mounted) setState(() => _error = '草稿保存失败：$error');
+      if (mounted) {
+        setState(
+          () => _error = trLocale(
+            '草稿保存失败：$error',
+            'Failed to save draft: $error',
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -581,16 +620,21 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('放弃这封草稿？'),
-        content: const Text('这版草稿也会从其他设备移除。'),
+        title: Text(trLocale('放弃这封草稿？', 'Discard this draft?')),
+        content: Text(
+          trLocale(
+            '这版草稿也会从其他设备移除。',
+            'This draft will also be removed from other devices.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('保留'),
+            child: Text(trLocale('保留', 'Keep')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('放弃草稿'),
+            child: Text(trLocale('放弃草稿', 'Discard')),
           ),
         ],
       ),
@@ -618,8 +662,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
         SnackBar(
           content: Text(
             account?.saveSentCopy == true && result['sentCopySaved'] != true
-                ? '邮件已提交，但额外的已发送副本未保存。请在原邮箱检查。'
-                : '邮件已提交给发信服务器。',
+                ? trLocale(
+                    '邮件已提交，但额外的已发送副本未保存。请在原邮箱检查。',
+                    'Email submitted, but the extra Sent copy was not saved. Check your original mailbox.',
+                  )
+                : trLocale('邮件已提交给发信服务器。', 'Email submitted to mail server.'),
           ),
         ),
       );
@@ -642,24 +689,29 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('发送这封邮件？'),
+        title: Text(trLocale('发送这封邮件？', 'Send this email?')),
         content: Text(
-          '发件人：$_from\n收件人：${_addresses(_to.text).join('，')}'
-          '${_addresses(_bcc.text).isEmpty ? '' : '\n密送：${_addresses(_bcc.text).join('，')}'}'
-          '${_attachments.isEmpty ? '' : '\n附件：${_attachments.length} 个'}',
+          trLocale(
+            '发件人：$_from\n收件人：${_addresses(_to.text).join('，')}'
+            '${_addresses(_bcc.text).isEmpty ? '' : '\n密送：${_addresses(_bcc.text).join('，')}'}'
+            '${_attachments.isEmpty ? '' : '\n附件：${_attachments.length} 个'}',
+            'From: $_from\nTo: ${_addresses(_to.text).join(', ')}'
+            '${_addresses(_bcc.text).isEmpty ? '' : '\nBcc: ${_addresses(_bcc.text).join(', ')}'}'
+            '${_attachments.isEmpty ? '' : '\nAttachments: ${_attachments.length}'}',
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('继续编辑'),
+            child: Text(trLocale('继续编辑', 'Keep Editing')),
           ),
           OutlinedButton(
             onPressed: () => Navigator.pop(context, 'undo'),
-            child: const Text('5秒后发送（可撤销）'),
+            child: Text(trLocale('5秒后发送（可撤销）', 'Send in 5s (Undoable)')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, 'now'),
-            child: const Text('发送'),
+            child: Text(trLocale('发送', 'Send')),
           ),
         ],
       ),
@@ -696,9 +748,13 @@ class _ComposeDialogState extends State<ComposeDialog> {
   void _cancelUndoCountdown() {
     _undoTimer?.cancel();
     setState(() => _undoSecondsLeft = 0);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('已撤销发送，可继续编辑')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          trLocale('已撤销发送，可继续编辑', 'Send cancelled. You can keep editing.'),
+        ),
+      ),
+    );
   }
 
   Future<void> _dispatchSend() async {
@@ -742,7 +798,12 @@ class _ComposeDialogState extends State<ComposeDialog> {
           !identical(state.api, client) ||
           client.token != token ||
           state.account(_accountId!) == null) {
-        throw const ApiFailure('登录状态或发件邮箱已改变');
+        throw ApiFailure(
+          trLocale(
+            '登录状态或发件邮箱已改变',
+            'Sign-in session or sender mailbox changed',
+          ),
+        );
       }
       submitted = true;
       await _finish(await client.sendMail(_submitted!, _attachments));
@@ -766,7 +827,12 @@ class _ComposeDialogState extends State<ComposeDialog> {
   Future<void> _queueOffline() async {
     if (_busy || !_form.currentState!.validate()) return;
     if (_attachments.isNotEmpty) {
-      setState(() => _error = '离线队列暂仅支持纯文本/HTML 邮件，含附件邮件请在联网后发送');
+      setState(
+        () => _error = trLocale(
+          '离线队列暂仅支持纯文本/HTML 邮件，含附件邮件请在联网后发送',
+          'Offline outbox only supports text/HTML emails. Send emails with attachments once online.',
+        ),
+      );
       return;
     }
     final state = context.read<AppState>();
@@ -792,9 +858,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
     await state.enqueueOfflineMail(item);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
+      SnackBar(
         behavior: SnackBarBehavior.floating,
-        content: Text('已加入离线发件箱，恢复网络后将自动投递'),
+        content: Text(
+          trLocale(
+            '已加入离线发件箱，恢复网络后将自动投递',
+            'Queued in offline outbox. Will send automatically when online.',
+          ),
+        ),
       ),
     );
     Navigator.pop(context);
@@ -818,26 +889,26 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final sendAt = await showDialog<int>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
-        title: const Text('定时发送'),
+        title: Text(trLocale('定时发送', 'Schedule Send')),
         children: [
           SimpleDialogOption(
             onPressed: () => Navigator.pop(
               dialogContext,
               now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
             ),
-            child: const Text('1 小时后'),
+            child: Text(trLocale('1 小时后', 'In 1 hour')),
           ),
           SimpleDialogOption(
             onPressed: () =>
                 Navigator.pop(dialogContext, tonight.millisecondsSinceEpoch),
-            child: const Text('今晚 18:00'),
+            child: Text(trLocale('今晚 18:00', 'Tonight 18:00')),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(
               dialogContext,
               tomorrowMorning.millisecondsSinceEpoch,
             ),
-            child: const Text('明早 09:00'),
+            child: Text(trLocale('明早 09:00', 'Tomorrow 09:00')),
           ),
         ],
       ),
@@ -869,9 +940,13 @@ class _ComposeDialogState extends State<ComposeDialog> {
       final when = DateTime.fromMillisecondsSinceEpoch(
         sendAt,
       ).toLocal().toString().substring(0, 16);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已设定定时发送（$when）')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            trLocale('已设定定时发送（$when）', 'Scheduled to send ($when)'),
+          ),
+        ),
+      );
       Navigator.pop(context);
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -918,11 +993,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final account = _state.account(_accountId ?? '') ?? accounts.firstOrNull;
     if (account == null) {
       return AlertDialog(
-        content: const Text('请先连接一个邮箱'),
+        content: Text(trLocale('请先连接一个邮箱', 'Connect a mailbox first')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
+            child: Text(trLocale('关闭', 'Close')),
           ),
         ],
       );
@@ -953,15 +1028,19 @@ class _ComposeDialogState extends State<ComposeDialog> {
                     Expanded(
                       child: Text(
                         widget.forward != null
-                            ? '转发邮件'
+                            ? trLocale('转发邮件', 'Forward Email')
                             : widget.reply != null
-                            ? (widget.replyAll ? '回复全部' : '回复邮件')
-                            : '写一封邮件',
+                            ? (widget.replyAll
+                                  ? trLocale('回复全部', 'Reply All')
+                                  : trLocale('回复邮件', 'Reply'))
+                            : trLocale('写一封邮件', 'Compose Email'),
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                     ),
                     IconButton(
-                      tooltip: _restoring ? '关闭写信窗口' : '保存草稿并关闭',
+                      tooltip: _restoring
+                          ? trLocale('关闭写信窗口', 'Close composer')
+                          : trLocale('保存草稿并关闭', 'Save draft & close'),
                       onPressed: _busy || _pickingAttachments ? null : _close,
                       icon: const Icon(Icons.close),
                     ),
@@ -980,7 +1059,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
                         DropdownButtonFormField<String>(
                           key: ValueKey(account.id),
                           initialValue: account.id,
-                          decoration: const InputDecoration(labelText: '发信账户'),
+                          decoration: InputDecoration(
+                            labelText: trLocale('发信账户', 'Account'),
+                          ),
                           items: accounts
                               .map(
                                 (a) => DropdownMenuItem(
@@ -1007,7 +1088,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
                               ? _from
                               : account.email,
                           isExpanded: true,
-                          decoration: const InputDecoration(labelText: '发件人'),
+                          decoration: InputDecoration(
+                            labelText: trLocale('发件人', 'From'),
+                          ),
                           items: account.identities
                               .map(
                                 (i) => DropdownMenuItem(
@@ -1035,22 +1118,26 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           },
                           enabled: !locked,
                           decoration: InputDecoration(
-                            labelText: '收件人',
-                            hintText: '多个地址用逗号分隔，输入可匹配联系人',
+                            labelText: trLocale('收件人', 'To'),
+                            hintText: trLocale(
+                              '多个地址用逗号分隔，输入可匹配联系人',
+                              'Separate addresses with commas; type to match contacts',
+                            ),
                             suffixIcon: _showBcc
                                 ? null
                                 : TextButton(
                                     onPressed: locked
                                         ? null
                                         : () => setState(() => _showBcc = true),
-                                    child: const Text(
-                                      '+ 密送',
-                                      style: TextStyle(fontSize: 12),
+                                    child: Text(
+                                      trLocale('+ 密送', '+ Bcc'),
+                                      style: const TextStyle(fontSize: 12),
                                     ),
                                   ),
                           ),
-                          validator: (v) =>
-                              _addresses(v ?? '').isEmpty ? '请填写收件人' : null,
+                          validator: (v) => _addresses(v ?? '').isEmpty
+                              ? trLocale('请填写收件人', 'Enter at least one recipient')
+                              : null,
                         ),
                         _contactSuggestionsList('to'),
                         const SizedBox(height: 12),
@@ -1061,8 +1148,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
                             _queryContacts('cc', value);
                           },
                           enabled: !locked,
-                          decoration: const InputDecoration(
-                            labelText: '抄送（可选）',
+                          decoration: InputDecoration(
+                            labelText: trLocale('抄送（可选）', 'Cc (optional)'),
                           ),
                         ),
                         _contactSuggestionsList('cc'),
@@ -1075,8 +1162,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
                               _queryContacts('bcc', value);
                             },
                             enabled: !locked,
-                            decoration: const InputDecoration(
-                              labelText: '密送 Bcc（可选）',
+                            decoration: InputDecoration(
+                              labelText: trLocale(
+                                '密送 Bcc（可选）',
+                                'Bcc (optional)',
+                              ),
                             ),
                           ),
                           _contactSuggestionsList('bcc'),
@@ -1087,8 +1177,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           onChanged: (_) => _scheduleSave(),
                           enabled: !locked,
                           maxLength: 998,
-                          decoration: const InputDecoration(
-                            labelText: '主题',
+                          decoration: InputDecoration(
+                            labelText: trLocale('主题', 'Subject'),
                             counterText: '',
                           ),
                         ),
@@ -1100,8 +1190,11 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           minLines: 10,
                           maxLines: null,
                           maxLength: 200000,
-                          decoration: const InputDecoration(
-                            hintText: '从这里开始写下你的消息…',
+                          decoration: InputDecoration(
+                            hintText: trLocale(
+                              '从这里开始写下你的消息…',
+                              'Write your message here…',
+                            ),
                             counterText: '',
                             alignLabelWithHint: true,
                           ),
@@ -1115,13 +1208,13 @@ class _ComposeDialogState extends State<ComposeDialog> {
                                   ? null
                                   : _addAttachments,
                               icon: const Icon(Icons.attach_file),
-                              label: const Text('添加附件'),
+                              label: Text(trLocale('添加附件', 'Attach')),
                             ),
                             const Spacer(),
                             FilterChip(
-                              label: const Text(
-                                '富文本排版',
-                                style: TextStyle(fontSize: 12),
+                              label: Text(
+                                trLocale('富文本排版', 'Rich formatting'),
+                                style: const TextStyle(fontSize: 12),
                               ),
                               visualDensity: VisualDensity.compact,
                               selected: _richHtml,
@@ -1132,19 +1225,25 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           ],
                         ),
                         if (_richHtml)
-                          const Padding(
-                            padding: EdgeInsets.only(bottom: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
-                              '支持 **粗体**、*斜体*、- 列表、> 引用、[文字](https://...)，发送时自动附带安全 HTML 版本。',
-                              style: TextStyle(fontSize: 11, color: muted),
+                              trLocale(
+                                '支持 **粗体**、*斜体*、- 列表、> 引用、[文字](https://...)，发送时自动附带安全 HTML 版本。',
+                                'Supports **bold**, *italic*, - lists, > quotes, [text](https://...). A sanitized HTML version is included on send.',
+                              ),
+                              style: const TextStyle(fontSize: 11, color: muted),
                             ),
                           ),
                         if (_loadingForwardAttachments)
-                          const Padding(
-                            padding: EdgeInsets.only(bottom: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
-                              '正在携带原邮件附件…',
-                              style: TextStyle(fontSize: 12, color: muted),
+                              trLocale(
+                                '正在携带原邮件附件…',
+                                'Attaching original files…',
+                              ),
+                              style: const TextStyle(fontSize: 12, color: muted),
                             ),
                           ),
                         if (_attachments.isNotEmpty)
@@ -1184,8 +1283,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
                               ),
                               child: Text(
                                 _status == 'FAILED'
-                                    ? '发信服务器尚未接受邮件。可以修改后重新发送。'
-                                    : '发送状态：$_status。请查询状态并检查原邮箱，避免重复发送。',
+                                    ? trLocale(
+                                        '发信服务器尚未接受邮件。可以修改后重新发送。',
+                                        'The mail server did not accept this message. You can edit and retry.',
+                                      )
+                                    : trLocale(
+                                        '发送状态：$_status。请查询状态并检查原邮箱，避免重复发送。',
+                                        'Delivery status: $_status. Check status and your mailbox to avoid duplicates.',
+                                      ),
                               ),
                             ),
                           ),
@@ -1216,7 +1321,10 @@ class _ComposeDialogState extends State<ComposeDialog> {
                     children: [
                       Expanded(
                         child: Text(
-                          '将在 $_undoSecondsLeft 秒后发送（尚未提交发信服务器）',
+                          trLocale(
+                            '将在 $_undoSecondsLeft 秒后发送（尚未提交发信服务器）',
+                            'Sending in $_undoSecondsLeft s (not yet submitted)',
+                          ),
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -1226,7 +1334,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
                       ),
                       TextButton(
                         onPressed: _cancelUndoCountdown,
-                        child: const Text('撤销发送'),
+                        child: Text(trLocale('撤销发送', 'Undo')),
                       ),
                       const SizedBox(width: 6),
                       FilledButton(
@@ -1235,7 +1343,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           setState(() => _undoSecondsLeft = 0);
                           unawaited(_dispatchSend());
                         },
-                        child: const Text('立即发送'),
+                        child: Text(trLocale('立即发送', 'Send Now')),
                       ),
                     ],
                   ),
@@ -1256,7 +1364,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
                       builder: (_, templates, _) => templates.isEmpty
                           ? const SizedBox.shrink()
                           : PopupMenuButton<MailTemplateView>(
-                              tooltip: '插入常用模板',
+                              tooltip: trLocale('插入常用模板', 'Insert template'),
                               enabled: !waiting,
                               onSelected: (tpl) {
                                 if (_subject.text.trim().isEmpty &&
@@ -1276,17 +1384,20 @@ class _ComposeDialogState extends State<ComposeDialog> {
                                     child: Text(tpl.name),
                                   ),
                               ],
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 8,
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.description_outlined, size: 18),
-                                    SizedBox(width: 4),
-                                    Text('模板'),
+                                    const Icon(
+                                      Icons.description_outlined,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(trLocale('模板', 'Templates')),
                                   ],
                                 ),
                               ),
@@ -1295,17 +1406,17 @@ class _ComposeDialogState extends State<ComposeDialog> {
                     TextButton.icon(
                       onPressed: waiting ? null : _discard,
                       icon: const Icon(Icons.delete_outline),
-                      label: const Text('放弃草稿'),
+                      label: Text(trLocale('放弃草稿', 'Discard')),
                     ),
                     TextButton(
                       onPressed: waiting ? null : _close,
-                      child: const Text('保存并关闭'),
+                      child: Text(trLocale('保存并关闭', 'Save & Close')),
                     ),
                     if (_status == 'FAILED' && _attachments.isEmpty)
                       OutlinedButton.icon(
                         onPressed: _busy ? null : _queueOffline,
                         icon: const Icon(Icons.outbox_rounded, size: 18),
-                        label: const Text('存入离线发件箱'),
+                        label: Text(trLocale('存入离线发件箱', 'Save to Outbox')),
                       ),
                     if (_status == 'FAILED')
                       OutlinedButton(
@@ -1317,30 +1428,30 @@ class _ComposeDialogState extends State<ComposeDialog> {
                                 _submitted = null;
                                 _draftSync.retrySend();
                               }),
-                        child: const Text('修改后重试'),
+                        child: Text(trLocale('修改后重试', 'Edit & Retry')),
                       ),
                     if (_status != null)
                       FilledButton.icon(
                         onPressed: _busy ? null : _check,
                         icon: const Icon(Icons.sync),
-                        label: const Text('查询发送状态'),
+                        label: Text(trLocale('查询发送状态', 'Check Status')),
                       )
                     else ...[
                       if (_state.offline && _attachments.isEmpty)
                         OutlinedButton.icon(
                           onPressed: waiting ? null : _queueOffline,
                           icon: const Icon(Icons.outbox_rounded, size: 18),
-                          label: const Text('离线队列发送'),
+                          label: Text(trLocale('离线队列发送', 'Queue Offline')),
                         ),
                       OutlinedButton.icon(
                         onPressed: waiting ? null : _scheduleSend,
                         icon: const Icon(Icons.schedule_send_outlined, size: 18),
-                        label: const Text('定时发送'),
+                        label: Text(trLocale('定时发送', 'Schedule')),
                       ),
                       FilledButton.icon(
                         onPressed: waiting ? null : _send,
                         icon: const Icon(Icons.send_outlined),
-                        label: const Text('发送邮件'),
+                        label: Text(trLocale('发送邮件', 'Send')),
                       ),
                     ],
                   ],

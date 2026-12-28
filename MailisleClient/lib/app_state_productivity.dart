@@ -98,10 +98,14 @@ extension AppStateProductivity on AppState {
     List<DraftAttachment> attachments = const [],
   }) async {
     final trimmed = bodyText.trim();
-    if (trimmed.isEmpty) throw const ApiFailure('请输入回复内容');
+    if (trimmed.isEmpty) {
+      throw ApiFailure(trLocale('请输入回复内容', 'Please enter a reply'));
+    }
     final targetAccount =
         account(replyTo.summary.accountId) ?? accounts.firstOrNull;
-    if (targetAccount == null) throw const ApiFailure('请先连接邮箱');
+    if (targetAccount == null) {
+      throw ApiFailure(trLocale('请先连接邮箱', 'Please connect a mailbox first'));
+    }
     final fromEmail =
         targetAccount.identities
             .where(
@@ -123,10 +127,10 @@ extension AppStateProductivity on AppState {
     final subject =
         RegExp(r'^(re|回复)\s*[:：]', caseSensitive: false).hasMatch(rawSubject)
         ? rawSubject
-        : 'Re: ${rawSubject.isEmpty ? '(无主题)' : rawSubject}';
+        : 'Re: ${rawSubject.isEmpty ? trLocale('(无主题)', '(No subject)') : rawSubject}';
     final sig = this.signatureFor(targetAccount.id, fromEmail);
     final quote =
-        '\n\n—— 原始邮件 ——\n> ${replyTo.bodyText.replaceAll('\n', '\n> ')}';
+        '\n\n${trLocale('—— 原始邮件 ——', '—— Original Message ——')}\n> ${replyTo.bodyText.replaceAll('\n', '\n> ')}';
     final fullBody = sig.isEmpty
         ? '$trimmed$quote'
         : '$trimmed\n\n-- \n$sig$quote';
@@ -425,7 +429,9 @@ extension AppStateProductivity on AppState {
     required String targetLang,
     String sourceLang = 'auto',
   }) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     final data = await api.request(
       'POST',
       '/translate',
@@ -447,7 +453,9 @@ extension AppStateProductivity on AppState {
     required String text,
     String? language,
   }) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     final data = await api.request(
       'POST',
       '/ai/summarize',
@@ -470,7 +478,9 @@ extension AppStateProductivity on AppState {
     String instruction = '',
     String? language,
   }) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     final data = await api.request(
       'POST',
       '/ai/reply-draft',
@@ -524,7 +534,9 @@ extension AppStateProductivity on AppState {
   }
 
   Future<void> setMessagePinned(MailSummary summary, bool pinned) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     final prev = pinnedMessageIds;
     final next = Set<String>.from(prev);
     if (pinned) {
@@ -548,7 +560,9 @@ extension AppStateProductivity on AppState {
   }
 
   Future<void> setMessageSnoozed(MailSummary summary, int? until) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     final prev = snoozedMessages;
     final next = Map<String, int>.from(prev);
     if (until == null || until <= DateTime.now().millisecondsSinceEpoch) {

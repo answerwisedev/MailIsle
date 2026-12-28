@@ -98,7 +98,10 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
         _ruleSubject.text.trim().isEmpty &&
         !_hasAttachment &&
         _ruleBody.text.trim().isEmpty) {
-      showError(context, '请至少填写一个匹配条件');
+      showError(
+        context,
+        trLocale('请至少填写一个匹配条件', 'Enter at least one match condition'),
+      );
       return;
     }
     setState(() => _busy = true);
@@ -108,11 +111,11 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
           ? _ruleActionValue
           : state.labels.firstOrNull?.id;
       if (_ruleAction == 'MOVE' && _moveFolder.text.trim().isEmpty) {
-        showError(context, '请输入目标文件夹');
+        showError(context, trLocale('请输入目标文件夹', 'Enter a target folder'));
         return;
       }
       if ((_ruleAction == 'ADD_LABEL' || _alsoLabel) && label == null) {
-        showError(context, '请先创建标签');
+        showError(context, trLocale('请先创建标签', 'Create a label first'));
         return;
       }
       await state.createRule({
@@ -156,7 +159,10 @@ class _ProductivityDialogState extends State<ProductivityDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '规则执行完成：检查 ${res.evaluated} 封，命中 ${res.matched} 封，执行 ${res.applied} 条规则${res.errors.isEmpty ? '' : '\n${res.errors.first}'}',
+              trLocale(
+                '规则执行完成：检查 ${res.evaluated} 封，命中 ${res.matched} 封，执行 ${res.applied} 条规则${res.errors.isEmpty ? '' : '\n${res.errors.first}'}',
+                'Rules finished: checked ${res.evaluated}, matched ${res.matched}, applied ${res.applied}${res.errors.isEmpty ? '' : '\n${res.errors.first}'}',
+              ),
             ),
           ),
         );

@@ -20,7 +20,12 @@ extension AppStateOutboxAndPush on AppState {
       return null;
     }
     final platform = _mobilePushPlatform;
-    if (platform == null) return '当前平台不支持系统原生推送';
+    if (platform == null) {
+      return trLocale(
+        '当前平台不支持系统原生推送',
+        'Native push notifications are not supported on this platform',
+      );
+    }
     if (_pushRegistration != null) {
       await _pushRegistration;
       return null;
@@ -37,7 +42,10 @@ extension AppStateOutboxAndPush on AppState {
           timeout: const Duration(seconds: 5),
         );
         if (!current() || supported is! List || !supported.contains(platform)) {
-          outcome = '服务端尚未启用 $platform 原生推送通道';
+          outcome = trLocale(
+            '服务端尚未启用 $platform 原生推送通道',
+            'Server has not enabled the $platform native push channel yet',
+          );
           return;
         }
         final token = await _pushChannel
@@ -47,7 +55,10 @@ extension AppStateOutboxAndPush on AppState {
         const key = 'mobilePushInstallation';
         var installation = await storage.preference(key);
         if (token == null && installation == null) {
-          outcome = '未获取到系统推送令牌（请检查通知权限与厂商推送证书配置）';
+          outcome = trLocale(
+            '未获取到系统推送令牌（请检查通知权限与厂商推送证书配置）',
+            'Failed to obtain system push token (please check notification permissions and vendor push certificate configuration)',
+          );
           return;
         }
         if (installation == null) {
@@ -60,15 +71,25 @@ extension AppStateOutboxAndPush on AppState {
           '/mobile-push/$installation',
           body: token == null ? null : {'platform': platform, 'token': token},
         );
-        outcome = token == null ? '已取消本机推送注册' : '本机推送已成功注册（$platform）';
+        outcome = token == null
+            ? trLocale('已取消本机推送注册', 'Unregistered push notifications for this device')
+            : trLocale(
+                '本机推送已成功注册（$platform）',
+                'Push notifications registered for this device ($platform)',
+              );
       } on ApiFailure catch (e) {
         outcome = e.message;
       } on PlatformException catch (e) {
-        outcome = e.message ?? '系统推送注册暂不可用';
+        outcome =
+            e.message ??
+            trLocale('系统推送注册暂不可用', 'System push registration is temporarily unavailable');
       } on MissingPluginException {
-        outcome = '当前构建未启用原生推送通道';
+        outcome = trLocale(
+          '当前构建未启用原生推送通道',
+          'Native push channel is not enabled in this build',
+        );
       } on TimeoutException {
-        outcome = '获取系统推送令牌超时';
+        outcome = trLocale('获取系统推送令牌超时', 'Timed out waiting for system push token');
       }
     }();
     _pushRegistration = registration;
@@ -200,7 +221,7 @@ extension AppStateOutboxAndPush on AppState {
       final copy = [...offlineOutbox];
       copy[idx] = copy[idx].copyWith(
         status: OfflineOutboxStatus.failed,
-        lastError: '服务器确认上次投递失败',
+        lastError: trLocale('服务器确认上次投递失败', 'Server confirmed the previous delivery failed'),
       );
       offlineOutbox = copy;
       _notify();
@@ -252,7 +273,10 @@ extension AppStateOutboxAndPush on AppState {
             if (pos >= 0) {
               updated[pos] = updated[pos].copyWith(
                 status: OfflineOutboxStatus.needsConfirmation,
-                lastError: '投递状态待确认（$status），请先核查原邮箱，避免重复发送',
+                lastError: trLocale(
+                  '投递状态待确认（$status），请先核查原邮箱，避免重复发送',
+                  'Delivery status unconfirmed ($status). Please check the original mailbox first to avoid resending',
+                ),
               );
               offlineOutbox = updated;
             }

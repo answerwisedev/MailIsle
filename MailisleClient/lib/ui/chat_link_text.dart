@@ -11,9 +11,13 @@ Future<void> openMailLink(BuildContext context, Uri uri) async {
   if (mailLinkUri(uri.toString()) == null) return;
   try {
     final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!opened && context.mounted) showError(context, '无法打开此链接');
+    if (!opened && context.mounted) {
+      showError(context, trLocale('无法打开此链接', 'Unable to open this link'));
+    }
   } catch (_) {
-    if (context.mounted) showError(context, '无法打开此链接');
+    if (context.mounted) {
+      showError(context, trLocale('无法打开此链接', 'Unable to open this link'));
+    }
   }
 }
 

@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import 'api_client.dart';
 import 'draft_attachment.dart';
+import 'locale.dart';
 import 'mail_media.dart';
 import 'models.dart';
 import 'offline_outbox.dart';
@@ -71,7 +72,9 @@ class AppState extends ChangeNotifier {
     ApiClient Function(String)? apiFactory,
     String? initialLocaleCode,
   }) : _apiFactory = apiFactory ?? ((url) => ApiClient(url)),
-       localeCode = initialLocaleCode == 'en' ? 'en' : 'zh';
+       localeCode = initialLocaleCode == 'en' ? 'en' : 'zh' {
+    setActiveLocaleCode(localeCode);
+  }
   final ClientStorage storage;
   final ApiClient Function(String) _apiFactory;
   late ApiClient api;
@@ -308,7 +311,7 @@ class AppState extends ChangeNotifier {
     final client = api;
     void checkSession() {
       if (!authenticated || version != _sessionVersion) {
-        throw const ApiFailure('登录状态已改变');
+        throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
       }
     }
 
@@ -390,6 +393,7 @@ class AppState extends ChangeNotifier {
       };
       if (session[3] == 'en' || session[3] == 'zh') {
         localeCode = session[3]!;
+        setActiveLocaleCode(localeCode);
       }
       if (session[4] == 'mail' || session[4] == 'chat') {
         homeMode = session[4]!;
@@ -439,7 +443,10 @@ class AppState extends ChangeNotifier {
           }
           if (!authenticated || version != _sessionVersion) return;
           if (owner['id'] != ownerId) {
-            throw const ApiFailure('登录状态已改变', 401);
+            throw ApiFailure(
+              trLocale('登录状态已改变', 'Sign-in status has changed'),
+              401,
+            );
           }
           if (owner['expiresAt'] is int) {
             unawaited(
@@ -1175,7 +1182,9 @@ class AppState extends ChangeNotifier {
     await refresh(sync: false, force: true);
     if (authenticated && version == _sessionVersion &&
         _confirmedConversations <= previous) {
-      throw const ApiFailure('会话变更尚未同步');
+      throw ApiFailure(
+        trLocale('会话变更尚未同步', 'Conversation changes have not synced yet'),
+      );
     }
   }
 
@@ -1184,7 +1193,9 @@ class AppState extends ChangeNotifier {
     await loadInbox(cached: true, force: true);
     if (authenticated && version == _sessionVersion && key == inboxKey &&
         _confirmedInbox <= previous) {
-      throw const ApiFailure('邮件变更尚未同步');
+      throw ApiFailure(
+        trLocale('邮件变更尚未同步', 'Mail changes have not synced yet'),
+      );
     }
   }
 
@@ -1225,8 +1236,10 @@ class AppState extends ChangeNotifier {
 
   void _cancelAttachmentRequests({String? accountId}) {
     final reason = accountId == null
-        ? const ApiFailure('登录状态已改变')
-        : const ApiFailure('此邮箱连接已移除');
+        ? ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'))
+        : ApiFailure(
+            trLocale('此邮箱连接已移除', 'This mailbox connection has been removed'),
+          );
     _attachmentRequests.removeWhere((key, request) {
       if (accountId != null && key.accountId != accountId) return false;
       request.cancel(reason: reason);
@@ -1403,7 +1416,10 @@ class AppState extends ChangeNotifier {
           if (!current()) return;
           if (cached == null) {
             // Keep the provisional list and avoid overwriting unreadable rows.
-            mailboxWarnings = [...mailboxWarnings, '本机缓存暂不可读'];
+            mailboxWarnings = [
+              ...mailboxWarnings,
+              trLocale('本机缓存暂不可读', 'Local cache is temporarily unreadable'),
+            ];
             refreshing = false;
             notifyListeners();
             return;
@@ -1663,7 +1679,10 @@ class AppState extends ChangeNotifier {
           if (version != _sessionVersion || selectedMessageId != summary.id) {
             return;
           }
-          error = '邮件已加载，但已读状态未同步：$e';
+          error = trLocale(
+            '邮件已加载，但已读状态未同步：$e',
+            'Message loaded, but read status failed to sync: $e',
+          );
           notifyListeners();
         }),
       );
@@ -1836,9 +1855,16 @@ class AppState extends ChangeNotifier {
     String action, {
     String? folder,
   }) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     if (action == 'PERMANENT_DELETE' && !targets.every(isTrashMessage)) {
-      throw const ApiFailure('只能永久删除当前垃圾箱的邮件');
+      throw ApiFailure(
+        trLocale(
+          '只能永久删除当前垃圾箱的邮件',
+          'You can only permanently delete messages in the current Trash folder',
+        ),
+      );
     }
     final ids = targets.map((m) => m.id).toSet().toList();
     if (ids.isEmpty) return const BatchMailResult([], []);
@@ -1936,7 +1962,9 @@ class AppState extends ChangeNotifier {
       _setMessageSeen(summary, seen);
 
   Future<void> setStarred(MailSummary summary, bool starred) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     final version = _sessionVersion;
     final currentScope = scope;
     final previous = summary.starred;
@@ -1979,21 +2007,30 @@ class AppState extends ChangeNotifier {
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/trash',
-    unconfirmedMessage: '移入垃圾箱的结果待确认，请刷新并检查原邮箱',
+    unconfirmedMessage: trLocale(
+      '移入垃圾箱的结果待确认，请刷新并检查原邮箱',
+      'Move to Trash result unconfirmed. Please refresh and check the original mailbox',
+    ),
   );
 
   Future<String?> archiveMessage(MailSummary summary) => _mutateMessageRemoval(
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/archive',
-    unconfirmedMessage: '归档结果待确认，请刷新并检查原邮箱',
+    unconfirmedMessage: trLocale(
+      '归档结果待确认，请刷新并检查原邮箱',
+      'Archive result unconfirmed. Please refresh and check the original mailbox',
+    ),
   );
 
   Future<String?> spamMessage(MailSummary summary) => _mutateMessageRemoval(
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/spam',
-    unconfirmedMessage: '标记垃圾邮件的结果待确认，请刷新并检查原邮箱',
+    unconfirmedMessage: trLocale(
+      '标记垃圾邮件的结果待确认，请刷新并检查原邮箱',
+      'Mark as spam result unconfirmed. Please refresh and check the original mailbox',
+    ),
   );
 
   Future<String?> moveMessage(MailSummary summary, String targetFolder) =>
@@ -2002,7 +2039,10 @@ class AppState extends ChangeNotifier {
         method: 'POST',
         path: '/messages/${Uri.encodeComponent(summary.id)}/move',
         body: {'folder': targetFolder},
-        unconfirmedMessage: '移动邮件的结果待确认，请刷新并检查原邮箱',
+        unconfirmedMessage: trLocale(
+          '移动邮件的结果待确认，请刷新并检查原邮箱',
+          'Move message result unconfirmed. Please refresh and check the original mailbox',
+        ),
       );
 
   Future<Json> cacheUsage() async =>
@@ -2021,7 +2061,9 @@ class AppState extends ChangeNotifier {
 
   Future<Json> trashPreview(String id) async {
     if (!authenticated || !inTrashFolder || id != selectedAccountId) {
-      throw const ApiFailure('请打开原邮箱垃圾箱');
+      throw ApiFailure(
+        trLocale('请打开原邮箱垃圾箱', 'Please open the original mailbox Trash folder'),
+      );
     }
     return await api.request(
       'GET',
@@ -2035,7 +2077,9 @@ class AppState extends ChangeNotifier {
         !inTrashFolder ||
         id != selectedAccountId ||
         confirmation.isEmpty) {
-      throw const ApiFailure('请重新确认垃圾箱');
+      throw ApiFailure(
+        trLocale('请重新确认垃圾箱', 'Please confirm the Trash folder again'),
+      );
     }
     final version = sessionVersion, key = inboxKey, currentScope = scope;
     final trashIds = messages.where(isTrashMessage).map((m) => m.id).toSet();
@@ -2079,13 +2123,21 @@ class AppState extends ChangeNotifier {
 
   Future<void> permanentlyDelete(MailSummary summary) async {
     if (!authenticated || !isTrashMessage(summary)) {
-      throw const ApiFailure('请从原邮箱的垃圾箱打开这封邮件');
+      throw ApiFailure(
+        trLocale(
+          '请从原邮箱的垃圾箱打开这封邮件',
+          'Please open this message from the original mailbox Trash folder',
+        ),
+      );
     }
     await _mutateMessageRemoval(
       summary,
       method: 'DELETE',
       path: '/messages/${Uri.encodeComponent(summary.id)}',
-      unconfirmedMessage: '永久删除结果待确认，请刷新并检查原邮箱',
+      unconfirmedMessage: trLocale(
+        '永久删除结果待确认，请刷新并检查原邮箱',
+        'Permanent deletion result unconfirmed. Please refresh and check the original mailbox',
+      ),
     );
   }
 
@@ -2097,7 +2149,7 @@ class AppState extends ChangeNotifier {
     required String unconfirmedMessage,
   }) async {
     if (!authenticated) {
-      throw const ApiFailure('请先登录');
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
     }
     final key = inboxKey, version = _sessionVersion, currentScope = scope;
     final result = await api.request(
@@ -2206,7 +2258,12 @@ class AppState extends ChangeNotifier {
     }
     if (version != _sessionVersion) return;
     if (result.failed.isNotEmpty) {
-      throw ApiFailure('已撤销 ${result.succeeded.length} 封，${result.failed.length} 封未恢复，请刷新核对');
+      throw ApiFailure(
+        trLocale(
+          '已撤销 ${result.succeeded.length} 封，${result.failed.length} 封未恢复，请刷新核对',
+          'Undone ${result.succeeded.length}, ${result.failed.length} not restored. Please refresh to verify',
+        ),
+      );
     }
   }
 
@@ -2524,7 +2581,12 @@ class AppState extends ChangeNotifier {
       }
       if (!current()) return report;
       if (elapsed.elapsed > const Duration(minutes: 3)) {
-        throw const ApiFailure('邮箱仍在后台同步，已收到的邮件可以继续查看，请稍后刷新');
+        throw ApiFailure(
+          trLocale(
+            '邮箱仍在后台同步，已收到的邮件可以继续查看，请稍后刷新',
+            'Mailbox is still syncing in the background. You can view received messages and refresh later',
+          ),
+        );
       }
       await _sessionRequest(
         (abort) => Future.any<void>([
@@ -2670,7 +2732,13 @@ class AppState extends ChangeNotifier {
     final client = api, version = _sessionVersion, currentScope = scope;
     final operation = Object();
     final key = conversation.id;
-    if (error == '部分邮件的已读状态未同步，请稍后重试') error = null;
+    if (error ==
+        trLocale(
+          '部分邮件的已读状态未同步，请稍后重试',
+          'Read status for some messages failed to sync. Please try again later',
+        )) {
+      error = null;
+    }
     _openingConversationReads[key] = (
       operation: operation,
       snapshot: conversation,
@@ -2693,7 +2761,10 @@ class AppState extends ChangeNotifier {
       if (current() &&
           ((result['remaining'] as int) > 0 ||
               (result['failures'] as List).isNotEmpty)) {
-        error = '部分邮件的已读状态未同步，请稍后重试';
+        error = trLocale(
+          '部分邮件的已读状态未同步，请稍后重试',
+          'Read status for some messages failed to sync. Please try again later',
+        );
       }
     } catch (e) {
       if (current()) await reportFailure(e);
@@ -2735,7 +2806,9 @@ class AppState extends ChangeNotifier {
   Future<({int marked, bool hasFailures})> markInboxAllRead(
     List<MailSummary> unreadTargets,
   ) async {
-    if (!authenticated) throw const ApiFailure('请先登录');
+    if (!authenticated) {
+      throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
+    }
     var marked = 0;
     var hasFailures = false;
     if (unreadTargets.isNotEmpty) {
@@ -3167,7 +3240,7 @@ class AppState extends ChangeNotifier {
       abortTrigger: abortTrigger,
     );
     if (!authenticated || version != _sessionVersion) {
-      throw const ApiFailure('登录状态已改变');
+      throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
     }
     if (identical(result, ApiClient.notModified)) {
       return (
@@ -3224,7 +3297,7 @@ class AppState extends ChangeNotifier {
         accountId: accountId is String ? accountId : null,
       ) as Json;
       if (!authenticated || version != _sessionVersion) {
-        throw const ApiFailure('登录状态已改变');
+        throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
       }
       return result;
     } on ApiFailure catch (e) {
@@ -3297,7 +3370,7 @@ class AppState extends ChangeNotifier {
       await previous;
       if (cached != null) _queuedConversationReads.remove(readKey);
       if (!authenticated || version != _sessionVersion) {
-        throw const ApiFailure('登录状态已改变');
+        throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
       }
       if (cached != null) {
         if (account(entry.summary.accountId) != null &&
@@ -3317,7 +3390,7 @@ class AppState extends ChangeNotifier {
       }
       if (abort.isCompleted ||
           !readers.any((r) => r.shouldLoad?.call() != false)) {
-        throw const ApiFailure('已离开该对话');
+        throw ApiFailure(trLocale('已离开该对话', 'Left this conversation'));
       }
       final MailDetail detail;
       try {
@@ -3341,7 +3414,7 @@ class AppState extends ChangeNotifier {
         rethrow;
       }
       if (!authenticated || version != _sessionVersion) {
-        throw const ApiFailure('登录状态已改变');
+        throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
       }
       if (!abort.isCompleted &&
           detail.summary.id == entry.summary.id &&
@@ -3399,7 +3472,7 @@ class AppState extends ChangeNotifier {
             // A reader can leave while its request is still queued.
             abort.future.then<Never>((_) {
               readers.clear();
-              throw const ApiFailure('请求已取消');
+              throw ApiFailure(trLocale('请求已取消', 'Request cancelled'));
             }),
           ]).whenComplete(() {
             if (identical(_conversationLoads[requestKey]?.abort, abort)) {
@@ -3459,7 +3532,10 @@ class AppState extends ChangeNotifier {
       } on ApiFailure catch (e) {
         if (!current()) return;
         if (e.status != 410) {
-          error = '邮件已显示，但已读状态未同步：$e';
+          error = trLocale(
+            '邮件已显示，但已读状态未同步：$e',
+            'Message displayed, but read status failed to sync: $e',
+          );
           notifyListeners();
           return;
         }

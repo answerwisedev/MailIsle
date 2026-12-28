@@ -82,7 +82,12 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
 
   Future<void> _start() async {
     if (_email.text.trim().isEmpty) {
-      setState(() => _error = '请填写需要授权的邮箱地址');
+      setState(
+        () => _error = trLocale(
+          '请填写需要授权的邮箱地址',
+          'Enter the email address to authorize',
+        ),
+      );
       return;
     }
     final state = context.read<AppState>();
@@ -121,10 +126,24 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
         Uri.parse(_url!),
         mode: LaunchMode.externalApplication,
       )) {
-        if (mounted) setState(() => _error = '浏览器未能打开，请点击下方按钮重试');
+        if (mounted) {
+          setState(
+            () => _error = trLocale(
+              '浏览器未能打开，请点击下方按钮重试',
+              'Could not open browser. Tap the button below to retry.',
+            ),
+          );
+        }
       }
     } catch (_) {
-      if (mounted) setState(() => _error = '请点击下方按钮打开授权页面');
+      if (mounted) {
+        setState(
+          () => _error = trLocale(
+            '请点击下方按钮打开授权页面',
+            'Tap the button below to open the authorization page',
+          ),
+        );
+      }
     }
   }
 
@@ -176,7 +195,7 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
   Widget build(BuildContext context) => PopScope(
     canPop: false,
     child: AlertDialog(
-      title: const Text('安全连接邮箱'),
+      title: Text(trLocale('安全连接邮箱', 'Connect Mailbox Securely')),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -193,14 +212,19 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text(
-                    '在服务商官方页面登录并授权。信屿不会读取你的登录密码。',
-                    style: TextStyle(color: muted),
+                  Text(
+                    trLocale(
+                      '在服务商官方页面登录并授权。信屿不会读取你的登录密码。',
+                      'Sign in and authorize on your provider\'s official page. MailIsle never sees your password.',
+                    ),
+                    style: const TextStyle(color: muted),
                   ),
                   const SizedBox(height: 20),
                   DropdownButtonFormField<String>(
                     initialValue: _provider,
-                    decoration: const InputDecoration(labelText: '邮箱服务'),
+                    decoration: InputDecoration(
+                      labelText: trLocale('邮箱服务', 'Mail Provider'),
+                    ),
                     items: snapshot.data!
                         .map(
                           (p) => DropdownMenuItem<String>(
@@ -218,21 +242,38 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
                     controller: _email,
                     enabled: !waiting && !_busy && widget.account == null,
                     keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(labelText: '要连接的邮箱地址'),
+                    decoration: InputDecoration(
+                      labelText: trLocale('要连接的邮箱地址', 'Email address to connect'),
+                    ),
                   ),
                   const SizedBox(height: 16),
                   if (!configured)
-                    const Text(
-                      '此服务尚未配置 OAuth 应用。请先完成项目中的 OAuth 配置说明；QQ 和 163 可返回使用客户端授权码连接。',
-                      style: TextStyle(color: muted),
+                    Text(
+                      trLocale(
+                        '此服务尚未配置 OAuth 应用。请先完成项目中的 OAuth 配置说明；QQ 和 163 可返回使用客户端授权码连接。',
+                        'OAuth is not configured for this provider yet. Complete the OAuth setup guide first; QQ and 163 can use an app password instead.',
+                      ),
+                      style: const TextStyle(color: muted),
                     ),
                   if (waiting)
                     Text(
                       _status == 'PROCESSING'
-                          ? '正在验证收信和发信权限…'
-                          : '请在浏览器中完成授权，结果会自动同步到这里。',
+                          ? trLocale(
+                              '正在验证收信和发信权限…',
+                              'Verifying incoming and outgoing mail permissions…',
+                            )
+                          : trLocale(
+                              '请在浏览器中完成授权，结果会自动同步到这里。',
+                              'Complete authorization in your browser; the result will sync here automatically.',
+                            ),
                     ),
-                  if (_status == 'EXPIRED') const Text('授权链接已过期，请重新开始。'),
+                  if (_status == 'EXPIRED')
+                    Text(
+                      trLocale(
+                        '授权链接已过期，请重新开始。',
+                        'Authorization link expired. Please start again.',
+                      ),
+                    ),
                   if (_error != null)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -247,12 +288,18 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
                     OutlinedButton.icon(
                       onPressed: _openBrowser,
                       icon: const Icon(Icons.open_in_new),
-                      label: const Text('打开授权页面'),
+                      label: Text(
+                        trLocale('打开授权页面', 'Open Authorization Page'),
+                      ),
                     ),
                   if (!waiting)
                     FilledButton(
                       onPressed: configured && !_busy ? _start : null,
-                      child: Text(_busy ? '准备授权…' : '在浏览器中授权'),
+                      child: Text(
+                        _busy
+                            ? trLocale('准备授权…', 'Preparing authorization…')
+                            : trLocale('在浏览器中授权', 'Authorize in Browser'),
+                      ),
                     ),
                 ],
               );
@@ -263,7 +310,7 @@ class _OAuthConnectDialogState extends State<OAuthConnectDialog> {
       actions: [
         TextButton(
           onPressed: _busy || _status == 'PROCESSING' ? null : _close,
-          child: const Text('关闭'),
+          child: Text(trLocale('关闭', 'Close')),
         ),
       ],
     ),

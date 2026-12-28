@@ -329,14 +329,18 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         final sender = m.from.name.trim().isNotEmpty
             ? m.from.name.trim()
             : m.from.email.trim();
-        final subject = m.subject.trim().isNotEmpty ? m.subject.trim() : '（无主题）';
+        final subject = m.subject.trim().isNotEmpty
+            ? m.subject.trim()
+            : trLocale('（无主题）', '(No subject)');
         unawaited(
           DesktopNotifications.show(
             id: m.id,
             title: _desktopShowPreview
-                ? (sender.isEmpty ? '新邮件' : sender)
-                : '信屿 MailIsle',
-            body: _desktopShowPreview ? subject : '收到一封新邮件',
+                ? (sender.isEmpty ? trLocale('新邮件', 'New Mail') : sender)
+                : trLocale('信屿 MailIsle', 'MailIsle'),
+            body: _desktopShowPreview
+                ? subject
+                : trLocale('收到一封新邮件', 'You received a new email'),
           ),
         );
         notified++;
@@ -426,7 +430,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             .toList();
         _selectedIds.remove(summary.id);
       });
-      showError(context, '邮件已永久删除');
+      showError(context, trCode(state.localeCode, '邮件已永久删除', 'Message permanently deleted'));
     }
 
     if (wide) {
@@ -456,7 +460,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             if (didPop) cancel();
           },
           child: Scaffold(
-            appBar: AppBar(title: const Text('邮件')),
+            appBar: AppBar(title: Text(trCode(state.localeCode, '邮件', 'Mail'))),
             body: MessageReader(
               future: future,
               initialDetail: preview,
@@ -505,20 +509,20 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Padding(
-          padding: EdgeInsets.fromLTRB(22, 28, 18, 32),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 28, 18, 32),
           child: Row(
             children: [
-              BrandMark(size: 36),
-              SizedBox(width: 12),
+              const BrandMark(size: 36),
+              const SizedBox(width: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '信屿',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                    trCode(state.localeCode, '信屿', 'MailIsle'),
+                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                   ),
-                  Text(
+                  const Text(
                     'MAILISLE',
                     style: TextStyle(
                       fontSize: 9,
@@ -1079,7 +1083,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
 
   void _toggleSelection(String id) {
     if (_selectedIds.length >= 50 && !_selectedIds.contains(id)) {
-      showError(context, '每次最多选择 50 封');
+      showError(context, trLocale('每次最多选择 50 封', 'You can select up to 50 messages at a time'));
       return;
     }
     setState(() {
@@ -1157,7 +1161,13 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         if (mounted) {
           showMailAction(
             context,
-            kept == 0 ? '垃圾箱为空' : '已保留 $kept 封同时位于其他文件夹的邮件',
+            kept == 0
+                ? trCode(state.localeCode, '垃圾箱为空', 'Trash is empty')
+                : trCode(
+                    state.localeCode,
+                    '已保留 $kept 封同时位于其他文件夹的邮件',
+                    'Kept $kept message(s) also in other folders',
+                  ),
             null,
           );
         }
@@ -1178,7 +1188,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       });
       showMailAction(
         context,
-        '已永久删除 ${result['deleted']} 封，未确认 ${result['failed']} 封，保留 $kept 封',
+        trCode(
+          state.localeCode,
+          '已永久删除 ${result['deleted']} 封，未确认 ${result['failed']} 封，保留 $kept 封',
+          'Deleted ${result['deleted']}, unconfirmed ${result['failed']}, kept $kept',
+        ),
         null,
       );
     } catch (e) {
@@ -1203,7 +1217,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     try {
       if (permanent) {
         if (!targets.every(state.isTrashMessage) || updated == null) {
-          showError(context, '只能选择当前垃圾箱内的邮件');
+          showError(
+            context,
+            trCode(state.localeCode, '只能选择当前垃圾箱内的邮件', 'Only messages in the current Trash folder can be selected'),
+          );
           return;
         }
         if (!await _confirmTrash(state, targets.length) ||
@@ -1249,24 +1266,42 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         }
       });
       final label = switch (action) {
-        'MARK_READ' => '标为已读',
-        'MARK_UNREAD' => '标为未读',
-        'ARCHIVE' => '归档',
-        'SPAM' => '标记垃圾邮件',
-        'TRASH' => '移入垃圾箱',
-        'PERMANENT_DELETE' => '永久删除',
-        'MOVE' => '移动到 ${folder ?? '目标文件夹'}',
-        _ => '处理',
+        'MARK_READ' => trCode(state.localeCode, '标为已读', 'marked as read'),
+        'MARK_UNREAD' => trCode(state.localeCode, '标为未读', 'marked as unread'),
+        'ARCHIVE' => trCode(state.localeCode, '归档', 'archived'),
+        'SPAM' => trCode(state.localeCode, '标记垃圾邮件', 'reported as spam'),
+        'TRASH' => trCode(state.localeCode, '移入垃圾箱', 'moved to Trash'),
+        'PERMANENT_DELETE' => trCode(state.localeCode, '永久删除', 'permanently deleted'),
+        'MOVE' => trCode(
+          state.localeCode,
+          '移动到 ${folder ?? '目标文件夹'}',
+          'moved to ${folder ?? 'target folder'}',
+        ),
+        _ => trCode(state.localeCode, '处理', 'processed'),
       };
       final text = result.failed.isEmpty
-          ? '已将 ${result.succeeded.length} 封邮件$label'
-          : '$label：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封';
+          ? trCode(
+              state.localeCode,
+              '已将 ${result.succeeded.length} 封邮件$label',
+              '${result.succeeded.length} message(s) $label',
+            )
+          : trCode(
+              state.localeCode,
+              '$label：成功 ${result.succeeded.length} 封，失败 ${result.failed.length} 封',
+              '$label: ${result.succeeded.length} succeeded, ${result.failed.length} failed',
+            );
       final partial =
           result.undoToken != null &&
           result.undoCount < result.succeeded.length;
       showMailAction(
         context,
-        partial ? '$text，可撤销 ${result.undoCount} 封' : text,
+        partial
+            ? trCode(
+                state.localeCode,
+                '$text，可撤销 ${result.undoCount} 封',
+                '$text (${result.undoCount} undoable)',
+              )
+            : text,
         permanent ? null : result.undoToken,
       );
     } catch (e) {
@@ -1284,7 +1319,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     if (targets.isEmpty) return;
     final accountIds = targets.map((m) => m.accountId).toSet();
     if (accountIds.length != 1) {
-      showError(context, '批量移动文件夹仅支持选择同一邮箱下的邮件');
+      showError(
+        context,
+        trCode(
+          state.localeCode,
+          '批量移动文件夹仅支持选择同一邮箱下的邮件',
+          'Batch move only supports messages from the same mailbox',
+        ),
+      );
       return;
     }
     List<Json> folders;
@@ -1298,7 +1340,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final picked = await showDialog<String>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
-        title: const Text('批量移动到文件夹'),
+        title: Text(trCode(state.localeCode, '批量移动到文件夹', 'Move selected to folder')),
         children: [
           for (final f in folders)
             SimpleDialogOption(
@@ -1690,7 +1732,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     if (state.labels.isEmpty) {
-      showError(context, '请先在「设置 → 标签」中创建标签');
+      showError(
+        context,
+        trCode(state.localeCode, '请先在「设置 → 标签」中创建标签', 'Create a label in Settings → Labels first'),
+      );
       return;
     }
     final selected = Set<String>.from(
@@ -2278,7 +2323,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  '已选 ${_selectedIds.length} 封',
+                  trCode(state.localeCode, '已选 ${_selectedIds.length} 封', '${_selectedIds.length} selected'),
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -2302,12 +2347,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                           }
                         }),
                   child: Text(
-                    _selectedIds.length == messages.length ? '全不选' : '全选',
+                    _selectedIds.length == messages.length
+                        ? trCode(state.localeCode, '全不选', 'Deselect all')
+                        : trCode(state.localeCode, '全选', 'Select all'),
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),
                 IconButton(
-                  tooltip: '标为已读',
+                  tooltip: trCode(state.localeCode, '标为已读', 'Mark as read'),
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
@@ -2315,7 +2362,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   icon: const Icon(Icons.mark_email_read_outlined, size: 18),
                 ),
                 IconButton(
-                  tooltip: '标为未读',
+                  tooltip: trCode(state.localeCode, '标为未读', 'Mark as unread'),
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
@@ -2323,7 +2370,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   icon: const Icon(Icons.mark_email_unread_outlined, size: 18),
                 ),
                 IconButton(
-                  tooltip: '批量归档',
+                  tooltip: trCode(state.localeCode, '批量归档', 'Archive selected'),
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
@@ -2331,7 +2378,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   icon: const Icon(Icons.archive_outlined, size: 18),
                 ),
                 IconButton(
-                  tooltip: '批量标记垃圾邮件',
+                  tooltip: trCode(state.localeCode, '批量标记垃圾邮件', 'Report spam'),
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
@@ -2342,7 +2389,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   ),
                 ),
                 IconButton(
-                  tooltip: '批量移动文件夹',
+                  tooltip: trCode(state.localeCode, '批量移动文件夹', 'Move to folder'),
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
@@ -2350,7 +2397,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   icon: const Icon(Icons.drive_file_move_outline, size: 18),
                 ),
                 IconButton(
-                  tooltip: state.inTrashFolder ? '批量永久删除' : '批量移入垃圾箱',
+                  tooltip: state.inTrashFolder
+                      ? trCode(state.localeCode, '批量永久删除', 'Delete forever')
+                      : trCode(state.localeCode, '批量移入垃圾箱', 'Move to Trash'),
                   visualDensity: VisualDensity.compact,
                   onPressed: _batchBusy || _selectedIds.isEmpty
                       ? null
@@ -2362,7 +2411,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   icon: const Icon(Icons.delete_outline, size: 18),
                 ),
                 IconButton(
-                  tooltip: '退出多选',
+                  tooltip: trCode(state.localeCode, '退出多选', 'Exit selection'),
                   visualDensity: VisualDensity.compact,
                   onPressed: () => setState(() {
                     _selecting = false;
@@ -2416,25 +2465,47 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                       (state.refreshing && state.messages.isEmpty) ||
                       (_unreadLoading && _unreadResults == null),
                   builder: (_, loading, _) => loading
-                      ? const Center(
+                      ? Center(
                           child: Text(
-                            '正在加载邮件…',
-                            style: TextStyle(color: muted),
+                            trCode(state.localeCode, '正在加载邮件…', 'Loading messages...'),
+                            style: const TextStyle(color: muted),
                           ),
                         )
                       : _empty(
-                          title: filtering ? '没有匹配的邮件' : '这里很安静',
+                          title: filtering
+                              ? trCode(state.localeCode, '没有匹配的邮件', 'No matching messages')
+                              : trCode(state.localeCode, '这里很安静', 'All quiet here'),
                           detail: _shouldQueryUnread(state)
                               ? (state.activeSnoozedCount > 0
-                                    ? '收件箱没有其他未读邮件，部分未读可能在「稍后提醒」中。'
-                                    : '当前收件箱没有未读邮件。')
+                                    ? trCode(
+                                        state.localeCode,
+                                        '收件箱没有其他未读邮件，部分未读可能在「稍后提醒」中。',
+                                        'No other unread messages in Inbox; some may be in Snoozed.',
+                                      )
+                                    : trCode(
+                                        state.localeCode,
+                                        '当前收件箱没有未读邮件。',
+                                        'No unread messages in this inbox.',
+                                      ))
                               : filtering
-                              ? '筛选只覆盖当前加载的最近邮件。'
+                              ? trCode(
+                                  state.localeCode,
+                                  '筛选只覆盖当前加载的最近邮件。',
+                                  'Filters apply to currently loaded recent messages.',
+                                )
                               : state.offline
-                              ? '离线时可以查看已缓存的邮件列表。'
-                              : '当前文件夹没有已加载的邮件。点击刷新检查新来信。',
+                              ? trCode(
+                                  state.localeCode,
+                                  '离线时可以查看已缓存的邮件列表。',
+                                  'You can view cached messages while offline.',
+                                )
+                              : trCode(
+                                  state.localeCode,
+                                  '当前文件夹没有已加载的邮件。点击刷新检查新来信。',
+                                  'No loaded messages in this folder. Refresh to check for new mail.',
+                                ),
                           action: filtering ? () => _clearFilters(state) : null,
-                          actionText: '清除筛选',
+                          actionText: trCode(state.localeCode, '清除筛选', 'Clear filters'),
                           actionIcon: Icons.filter_alt_off_outlined,
                         ),
                 )
@@ -2518,7 +2589,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                                   BorderRadius.circular(999),
                                             ),
                                             child: Text(
-                                              '${items.length} 封',
+                                              trCode(state.localeCode, '${items.length} 封', '${items.length}'),
                                               style: TextStyle(
                                                 fontSize: 10,
                                                 fontWeight: FontWeight.w700,
@@ -2718,7 +2789,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                               Icons.push_pin_rounded,
                                               size: 14,
                                               color: accentColor(context),
-                                              semanticLabel: '已置顶',
+                                              semanticLabel: trCode(state.localeCode, '已置顶', 'Pinned'),
                                             ),
                                           ],
                                           if (m.attachmentNames.isNotEmpty) ...[
@@ -2727,16 +2798,16 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                               Icons.attach_file,
                                               size: 15,
                                               color: mutedColor(context),
-                                              semanticLabel: '含附件',
+                                              semanticLabel: trCode(state.localeCode, '含附件', 'Has attachments'),
                                             ),
                                           ],
                                           if (m.starred) ...[
                                             const SizedBox(width: 8),
-                                            const Icon(
+                                            Icon(
                                               Icons.star_rounded,
                                               size: 17,
-                                              color: Color(0xFF805638),
-                                              semanticLabel: '已收藏',
+                                              color: const Color(0xFF805638),
+                                              semanticLabel: trCode(state.localeCode, '已收藏', 'Starred'),
                                             ),
                                           ],
                                           const SizedBox(width: 10),
@@ -2873,7 +2944,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                m.unread ? '标为已读' : '标为未读',
+                                m.unread
+                                    ? trCode(state.localeCode, '标为已读', 'Mark read')
+                                    : trCode(state.localeCode, '标为未读', 'Mark unread'),
                                 style: TextStyle(
                                   color: accentColor(context),
                                   fontWeight: FontWeight.w600,
@@ -2890,7 +2963,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
                               Text(
-                                '归档',
+                                trCode(state.localeCode, '归档', 'Archive'),
                                 style: TextStyle(
                                   color: archiveInk,
                                   fontWeight: FontWeight.w600,
@@ -2919,7 +2992,11 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                               SnackBar(
                                 behavior: SnackBarBehavior.floating,
                                 duration: const Duration(milliseconds: 1800),
-                                content: Text(markRead ? '已标为已读' : '已标为未读'),
+                                content: Text(
+                                  markRead
+                                      ? trCode(state.localeCode, '已标为已读', 'Marked as read')
+                                      : trCode(state.localeCode, '已标为未读', 'Marked as unread'),
+                                ),
                               ),
                             );
                             return false;

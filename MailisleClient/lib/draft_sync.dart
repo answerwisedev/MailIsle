@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'api_client.dart';
 import 'app_state.dart';
 import 'draft_attachment.dart';
+import 'locale.dart';
 import 'models.dart';
 
 class DraftSummary {
@@ -87,7 +88,9 @@ typedef _DraftPayload = ({
 typedef _DraftEdit = ({Json data, List<DraftAttachment> files, bool meaningful});
 final _draftFileHash = RegExp(r'^[0-9a-f]{64}$');
 const _backgroundHashThreshold = 512 * 1024;
-const _draftAttachmentSizeMismatch = ApiFailure('草稿附件大小与清单不一致');
+ApiFailure get _draftAttachmentSizeMismatch => ApiFailure(
+  trLocale('草稿附件大小与清单不一致', 'Draft attachment size does not match the manifest'),
+);
 
 Map<String, String> _hashDraftFiles(Map<String, DraftAttachment> files) =>
     files.map((id, file) => MapEntry(id, sha256.convert(file.bytes).toString()));
@@ -132,14 +135,20 @@ class DraftSync {
   String? get notice => _available == false
       ? null
       : needsSync
-      ? '草稿已保存在本机，待同步'
+      ? trLocale('草稿已保存在本机，待同步', 'Draft saved locally, pending sync')
       : forked
-      ? '检测到另一台设备的改动，已保存为另一版草稿'
+      ? trLocale(
+          '检测到另一台设备的改动，已保存为另一版草稿',
+          'Changes from another device detected; saved as a separate draft',
+        )
       : _showingLocalFallback
-      ? '远端草稿读取失败，已显示本机版本'
+      ? trLocale(
+          '远端草稿读取失败，已显示本机版本',
+          'Failed to load remote draft; showing local version',
+        )
       : _revision == null
       ? null
-      : '草稿已同步';
+      : trLocale('草稿已同步', 'Draft synced');
 
   Future<void> _queue = Future.value();
   _QueuedDraftSave? _queuedSave;
@@ -396,7 +405,13 @@ class DraftSync {
       ) as Json;
     } on ApiFailure catch (error) {
       if (explicitlySelected && error.status == 404) {
-        throw const ApiFailure('这版草稿已发送或删除，请刷新草稿列表', 404);
+        throw ApiFailure(
+          trLocale(
+            '这版草稿已发送或删除，请刷新草稿列表',
+            'This draft has already been sent or deleted. Please refresh the drafts list',
+          ),
+          404,
+        );
       }
       rethrow;
     }
@@ -409,9 +424,11 @@ class DraftSync {
       'status': summary.status,
     };
     final entries = view['files'];
-    if (entries is! List) throw const ApiFailure('草稿附件清单无效');
+    if (entries is! List) {
+      throw ApiFailure(trLocale('草稿附件清单无效', 'Invalid draft attachment manifest'));
+    }
     if (entries.length > maxSendAttachments) {
-      throw const ApiFailure('草稿附件数量超过限制');
+      throw ApiFailure(trLocale('草稿附件数量超过限制', 'Too many draft attachments'));
     }
     final manifest = <({String id, String name, int size, String? hash})>[];
     final ids = <String>{};
@@ -424,7 +441,11 @@ class DraftSync {
             'size': final int size,
           }
           when id.isNotEmpty && name.isNotEmpty && size >= 0 && ids.add(id)) {
-        if (size > remaining) throw const ApiFailure('草稿附件合计超过 10 MB');
+        if (size > remaining) {
+          throw ApiFailure(
+            trLocale('草稿附件合计超过 10 MB', 'Draft attachments exceed 10 MB total'),
+          );
+        }
         remaining -= size;
         final hash = entry['sha256'];
         manifest.add((
@@ -434,7 +455,7 @@ class DraftSync {
           hash: hash is String && _draftFileHash.hasMatch(hash) ? hash : null,
         ));
       } else {
-        throw const ApiFailure('草稿附件清单无效');
+        throw ApiFailure(trLocale('草稿附件清单无效', 'Invalid draft attachment manifest'));
       }
     }
     onTextPreview?.call(_draftText(data));
@@ -475,7 +496,7 @@ class DraftSync {
           return local;
         }
         if (!_current || _restoreAbort.isCompleted || downloadAbort.isCompleted) {
-          throw const ApiFailure('请求已取消');
+          throw ApiFailure(trLocale('请求已取消', 'Request cancelled'));
         }
         final bytes = await _client.downloadFile(
           '/drafts/$id/files/${Uri.encodeComponent(fileId)}',
@@ -552,7 +573,7 @@ class DraftSync {
     if (!waitForLookup && _restoreLookupPending) return;
     try {
       await _upload(data, files, payload: payload, staged: staged);
-      if (!_current) throw const ApiFailure('登录状态已改变');
+      if (!_current) throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
     } on ApiFailure {
       // The local copy is already durable. Retry on later saves or foreground refresh.
     }
@@ -625,7 +646,7 @@ class DraftSync {
         } on ApiFailure {
           // The same revision can still be retried if the lookup fails.
         }
-        if (!_current) throw const ApiFailure('登录状态已改变');
+        if (!_current) throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
         if (summaries?.any(
               (draft) => draft.id == _id && draft.revision == _pending,
             ) ==
@@ -643,12 +664,12 @@ class DraftSync {
       }
     }
     Future<void> put() async {
-      if (!_current) throw const ApiFailure('登录状态已改变');
+      if (!_current) throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
       // A matching pending revision is already in the local snapshot.
       if (_id == null || _pending == null || _pendingSignature != signature) {
         _stageUpload(signature);
         await _record(data, files);
-        if (!_current) throw const ApiFailure('登录状态已改变');
+        if (!_current) throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
       }
       final reuse = _revision != null && listEquals(_remoteFiles, fileIds);
       final result = await _client.uploadDraftFiles('PUT', '/drafts/$_id', {
@@ -687,21 +708,36 @@ class DraftSync {
         if (!_isRecordedAndSynced(data, files, payload.signature)) {
           await _record(data, files);
         }
-        if (!_current) throw const ApiFailure('登录状态已改变');
+        if (!_current) throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
         final alreadyForked = forked;
         await _upload(data, files, payload: payload, staged: staged);
-        if (!_current) throw const ApiFailure('登录状态已改变');
+        if (!_current) throw ApiFailure(trLocale('登录状态已改变', 'Sign-in status has changed'));
         if (!alreadyForked && forked) {
-          throw const ApiFailure('另一台设备已更新，已另存草稿，请核对后再发送');
+          throw ApiFailure(
+            trLocale(
+              '另一台设备已更新，已另存草稿，请核对后再发送',
+              'Updated on another device and saved as a separate draft. Please review before sending',
+            ),
+          );
         }
         if (_available == false) {
           if (_id != null) {
-            throw const ApiFailure('当前服务暂不支持发送同步草稿');
+            throw ApiFailure(
+              trLocale(
+                '当前服务暂不支持发送同步草稿',
+                'The current server does not support sending synced drafts',
+              ),
+            );
           }
           return null;
         }
         if (_id == null || _revision == null || _dirty) {
-          throw const ApiFailure('草稿尚未同步，请稍后再发送');
+          throw ApiFailure(
+            trLocale(
+              '草稿尚未同步，请稍后再发送',
+              'Draft is not synced yet. Please try sending again shortly',
+            ),
+          );
         }
         return (id: _id!, revision: _revision!);
       });
@@ -711,7 +747,12 @@ class DraftSync {
   Future<void> discard() => _serial(() async {
     if (_id != null) {
       if (!_current || _available == false) {
-        throw const ApiFailure('请连接支持草稿同步的服务后再删除');
+        throw ApiFailure(
+          trLocale(
+            '请连接支持草稿同步的服务后再删除',
+            'Please connect to a server that supports draft sync before deleting',
+          ),
+        );
       }
       await _resolvePending();
       if (_revision != null) {

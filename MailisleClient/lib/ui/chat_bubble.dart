@@ -86,7 +86,9 @@ class ChatBubbleState extends State<ChatBubble> {
       onParsedHtml: (fragment) => mailImages(mail, parsedHtml: fragment),
     );
     late final full = ChatLinkText(
-      text: document.text.isEmpty ? '（无文字正文）' : document.text,
+      text: document.text.isEmpty
+          ? trLocale('（无文字正文）', '(No text content)')
+          : document.text,
       links: document.links,
     );
     final compact = _withoutQuote(document.text);
@@ -184,7 +186,7 @@ class ChatBubbleState extends State<ChatBubble> {
                                   ),
                                   TextButton(
                                     onPressed: widget.onRetry,
-                                    child: const Text('重试加载'),
+                                    child: Text(trLocale('重试加载', 'Retry')),
                                   ),
                                 ],
                               );
@@ -219,7 +221,9 @@ class ChatBubbleState extends State<ChatBubble> {
                                     onPressed: () =>
                                         setState(() => _expanded = !_expanded),
                                     child: Text(
-                                      _expanded ? '收起引用和长文' : '展开完整正文',
+                                      _expanded
+                                          ? trLocale('收起引用和长文', 'Collapse quoted text')
+                                          : trLocale('展开完整正文', 'Expand full message'),
                                     ),
                                   ),
                                 ChatMailMedia(mail: mail),
@@ -234,7 +238,7 @@ class ChatBubbleState extends State<ChatBubble> {
                                       ),
                                       visualDensity: VisualDensity.compact,
                                       label: Text(
-                                        '复制验证码 $otp',
+                                        trLocale('复制验证码 $otp', 'Copy code $otp'),
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w700,
@@ -251,7 +255,9 @@ class ChatBubbleState extends State<ChatBubble> {
                                           context,
                                         ).showSnackBar(
                                           SnackBar(
-                                            content: Text('已复制验证码：$otp'),
+                                            content: Text(
+                                              trLocale('已复制验证码：$otp', 'Copied code: $otp'),
+                                            ),
                                           ),
                                         );
                                       },
@@ -274,7 +280,7 @@ class ChatBubbleState extends State<ChatBubble> {
                             if (own) ...[
                               const SizedBox(width: 5),
                               Tooltip(
-                                message: '已提交给邮件服务器',
+                                message: trLocale('已提交给邮件服务器', 'Submitted to mail server'),
                                 child: Icon(
                                   Icons.check,
                                   size: 13,
@@ -284,9 +290,9 @@ class ChatBubbleState extends State<ChatBubble> {
                             ],
                             if (s.starred) ...[
                               const SizedBox(width: 6),
-                              const Tooltip(
-                                message: '已收藏',
-                                child: Icon(
+                              Tooltip(
+                                message: trLocale('已收藏', 'Starred'),
+                                child: const Icon(
                                   Icons.star_rounded,
                                   size: 16,
                                   color: Color(0xFFC79327),
@@ -302,14 +308,14 @@ class ChatBubbleState extends State<ChatBubble> {
                                   horizontal: 4,
                                 ),
                               ),
-                              child: const Text(
-                                '原始邮件',
-                                style: TextStyle(fontSize: 10),
+                              child: Text(
+                                trLocale('原始邮件', 'Original'),
+                                style: const TextStyle(fontSize: 10),
                               ),
                             ),
                             if (widget.onAction != null)
                               PopupMenuButton<ChatMailAction>(
-                                tooltip: '邮件操作',
+                                tooltip: trLocale('邮件操作', 'Message actions'),
                                 enabled: !acting,
                                 padding: EdgeInsets.zero,
                                 constraints: const BoxConstraints(
@@ -330,9 +336,11 @@ class ChatBubbleState extends State<ChatBubble> {
                                 onSelected: _action,
                                 itemBuilder: (_) => s.id.startsWith('local:') || s.id.startsWith('pending:')
                                     ? [
-                                        const PopupMenuItem(
+                                        PopupMenuItem(
                                           enabled: false,
-                                          child: Text('等待邮箱归档后可操作'),
+                                          child: Text(
+                                            trLocale('等待邮箱归档后可操作', 'Available after mailbox sync'),
+                                          ),
                                         ),
                                       ]
                                     : [
@@ -350,7 +358,11 @@ class ChatBubbleState extends State<ChatBubble> {
                                                 color: accent,
                                               ),
                                               const SizedBox(width: 10),
-                                              Text(s.starred ? '取消收藏' : '收藏邮件'),
+                                              Text(
+                                                s.starred
+                                                    ? trLocale('取消收藏', 'Unstar')
+                                                    : trLocale('收藏邮件', 'Star'),
+                                              ),
                                             ],
                                           ),
                                         ),
@@ -359,41 +371,45 @@ class ChatBubbleState extends State<ChatBubble> {
                                           value: ChatMailAction.archive,
                                           child: Row(
                                             children: [
-                                              Icon(
+                                              const Icon(
                                                 Icons.archive_outlined,
                                                 size: 19,
                                                 color: muted,
                                               ),
-                                              SizedBox(width: 10),
-                                              Text(s.isArchived ? '已归档' : '归档邮件'),
+                                              const SizedBox(width: 10),
+                                              Text(
+                                                s.isArchived
+                                                    ? trLocale('已归档', 'Archived')
+                                                    : trLocale('归档邮件', 'Archive'),
+                                              ),
                                             ],
                                           ),
                                         ),
-                                        const PopupMenuItem(
+                                        PopupMenuItem(
                                           value: ChatMailAction.spam,
                                           child: Row(
                                             children: [
-                                              Icon(
+                                              const Icon(
                                                 Icons.report_gmailerrorred_outlined,
                                                 size: 19,
                                                 color: muted,
                                               ),
-                                              SizedBox(width: 10),
-                                              Text('标记垃圾邮件'),
+                                              const SizedBox(width: 10),
+                                              Text(trLocale('标记垃圾邮件', 'Report spam')),
                                             ],
                                           ),
                                         ),
-                                        const PopupMenuItem(
+                                        PopupMenuItem(
                                           value: ChatMailAction.trash,
                                           child: Row(
                                             children: [
-                                              Icon(
+                                              const Icon(
                                                 Icons.delete_outline,
                                                 size: 19,
                                                 color: muted,
                                               ),
-                                              SizedBox(width: 10),
-                                              Text('移入垃圾箱'),
+                                              const SizedBox(width: 10),
+                                              Text(trLocale('移入垃圾箱', 'Move to Trash')),
                                             ],
                                           ),
                                         ),
@@ -410,7 +426,7 @@ class ChatBubbleState extends State<ChatBubble> {
           ),
           if (own) ...[
             const SizedBox(width: 10),
-            const ChatAvatar(label: '我', own: true),
+            ChatAvatar(label: trLocale('我', 'Me'), own: true),
           ],
         ],
       ),

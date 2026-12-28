@@ -3,12 +3,12 @@ import 'package:flutter/material.dart';
 import 'theme.dart';
 
 String _initial(String value) =>
-    value.characters.firstOrNull?.toUpperCase() ?? '信';
+    value.characters.firstOrNull?.toUpperCase() ?? trLocale('信', 'M');
 String chatTime(int millis, {bool full = false}) {
   final d = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
   final hm =
       '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-  return full ? '${d.month}月${d.day}日 $hm' : hm;
+  return full ? trLocale('${d.month}月${d.day}日 $hm', '${d.month}/${d.day} $hm') : hm;
 }
 
 /// List dates stay meaningful when conversations span several days or years.
@@ -23,10 +23,10 @@ String conversationTime(int millis, {DateTime? now}) {
   if (d.year == yesterday.year &&
       d.month == yesterday.month &&
       d.day == yesterday.day) {
-    return '昨天';
+    return trLocale('昨天', 'Yesterday');
   }
   return d.year == today.year
-      ? '${d.month}月${d.day}日'
+      ? trLocale('${d.month}月${d.day}日', '${d.month}/${d.day}')
       : '${d.year}/${d.month}/${d.day}';
 }
 
@@ -80,7 +80,7 @@ class UnreadBadge extends StatelessWidget {
         20.0 *
         (MediaQuery.textScalerOf(context).scale(11) / 11).clamp(1.0, 2.5);
     return Semantics(
-      label: '$count 封未读邮件',
+      label: trLocale('$count 封未读邮件', '$count unread messages'),
       child: ExcludeSemantics(
         child: Container(
           height: height,

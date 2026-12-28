@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import 'draft_attachment.dart';
+import 'locale.dart';
 import 'models.dart';
 
 const _backgroundResponseThreshold = 256 * 1024;
@@ -45,11 +46,21 @@ String normalizeServerUrl(String value) {
       uri.hasQuery ||
       uri.hasFragment ||
       !['https', 'http'].contains(uri.scheme)) {
-    throw const ApiFailure('请输入完整的后端地址，例如 https://mail.example.com');
+    throw ApiFailure(
+      trLocale(
+        '请输入完整的后端地址，例如 https://mail.example.com',
+        'Please enter a full server URL, e.g. https://mail.example.com',
+      ),
+    );
   }
   if (uri.scheme == 'http' &&
       !['localhost', '127.0.0.1', '::1', '10.0.2.2'].contains(uri.host)) {
-    throw const ApiFailure('远程后端请使用 HTTPS；HTTP 仅用于本机开发');
+    throw ApiFailure(
+      trLocale(
+        '远程后端请使用 HTTPS；HTTP 仅用于本机开发',
+        'Use HTTPS for remote servers; HTTP is only allowed for local development',
+      ),
+    );
   }
   return uri.toString().replaceFirst(RegExp(r'/+$'), '');
 }
@@ -324,7 +335,9 @@ class ApiClient {
       if (response.statusCode >= 400 || decoded['code'] != 0) {
         final message = decoded['msg'];
         throw ApiFailure(
-          message is String && message.isNotEmpty ? message : '请求失败',
+          message is String && message.isNotEmpty
+              ? message
+              : trLocale('请求失败', 'Request failed'),
           response.statusCode,
         );
       }
@@ -333,14 +346,24 @@ class ApiClient {
     } on ApiFailure {
       rethrow;
     } on http.RequestAbortedException {
-      throw const ApiFailure('请求已取消');
+      throw ApiFailure(trLocale('请求已取消', 'Request cancelled'));
     } on TimeoutException {
       final sending = req.method == 'POST' && req.url.path.endsWith('/send');
       throw ApiFailure.gateway(
-        sending ? '发信请求超时，请先查询发送状态，勿重复提交' : '请求超时，请稍后重试',
+        sending
+            ? trLocale(
+                '发信请求超时，请先查询发送状态，勿重复提交',
+                'Send request timed out. Please check the send status before retrying',
+              )
+            : trLocale('请求超时，请稍后重试', 'Request timed out. Please try again later'),
       );
     } catch (_) {
-      throw const ApiFailure.gateway('无法连接后端，请检查服务地址与网络');
+      throw ApiFailure.gateway(
+        trLocale(
+          '无法连接后端，请检查服务地址与网络',
+          'Unable to connect to the server. Please check the server address and network',
+        ),
+      );
     }
   }
 
@@ -376,13 +399,37 @@ class ApiClient {
       type == 'text/html' || type == 'application/xhtml+xml';
 
   ApiFailure _unexpectedResponse(int status) => switch (status) {
-    413 => const ApiFailure('邮件附件超过上传大小限制', 413),
-    502 ||
-    503 ||
-    504 => ApiFailure.gateway('邮件服务暂时不可用（HTTP $status），请稍后刷新', status),
-    429 => const ApiFailure('请求过于频繁（HTTP 429），请稍后刷新', 429),
-    >= 500 => ApiFailure('邮件服务发生错误（HTTP $status），请稍后刷新', status),
-    _ => ApiFailure('服务返回了非信屿响应（HTTP $status），请检查服务地址和代理配置'),
+    413 => ApiFailure(
+      trLocale('邮件附件超过上传大小限制', 'Mail attachments exceed the upload size limit'),
+      413,
+    ),
+    502 || 503 || 504 => ApiFailure.gateway(
+      trLocale(
+        '邮件服务暂时不可用（HTTP $status），请稍后刷新',
+        'Mail service is temporarily unavailable (HTTP $status). Please refresh later',
+      ),
+      status,
+    ),
+    429 => ApiFailure(
+      trLocale(
+        '请求过于频繁（HTTP 429），请稍后刷新',
+        'Too many requests (HTTP 429). Please refresh later',
+      ),
+      429,
+    ),
+    >= 500 => ApiFailure(
+      trLocale(
+        '邮件服务发生错误（HTTP $status），请稍后刷新',
+        'Mail service encountered an error (HTTP $status). Please refresh later',
+      ),
+      status,
+    ),
+    _ => ApiFailure(
+      trLocale(
+        '服务返回了非信屿响应（HTTP $status），请检查服务地址和代理配置',
+        'Server returned a non-MailIsle response (HTTP $status). Please check the server URL and proxy settings',
+      ),
+    ),
   };
 
   Future<Uint8List> attachment(
@@ -426,7 +473,10 @@ class ApiClient {
               type == 'application/json' ||
               type?.endsWith('+json') == true) {
             return ApiFailure(
-              '附件接口返回了非文件响应（HTTP $status），请检查服务地址和代理配置',
+              trLocale(
+                '附件接口返回了非文件响应（HTTP $status），请检查服务地址和代理配置',
+                'Attachment endpoint returned a non-file response (HTTP $status). Please check the server URL and proxy settings',
+              ),
               status,
             );
           }
@@ -437,7 +487,10 @@ class ApiClient {
         if (cached != null && result.headers['etag'] == cached.etag) {
           return cached.bytes;
         }
-        throw const ApiFailure('附件校验失败，请重新打开草稿', 304);
+        throw ApiFailure(
+          trLocale('附件校验失败，请重新打开草稿', 'Attachment verification failed. Please reopen the draft'),
+          304,
+        );
       }
       if (result.statusCode >= 400) {
         final decoded = await _decodeResponse(
@@ -446,7 +499,9 @@ class ApiClient {
         );
         final message = decoded['msg'];
         throw ApiFailure(
-          message is String && message.isNotEmpty ? message : '下载失败',
+          message is String && message.isNotEmpty
+              ? message
+              : trLocale('下载失败', 'Download failed'),
           result.statusCode,
         );
       }
@@ -454,9 +509,16 @@ class ApiClient {
     } on ApiFailure {
       rethrow;
     } on TimeoutException {
-      throw const ApiFailure('附件下载超时，请重试');
+      throw ApiFailure(
+        trLocale('附件下载超时，请重试', 'Attachment download timed out. Please try again'),
+      );
     } catch (_) {
-      throw const ApiFailure('附件下载失败，请检查网络后重试');
+      throw ApiFailure(
+        trLocale(
+          '附件下载失败，请检查网络后重试',
+          'Attachment download failed. Please check your network and try again',
+        ),
+      );
     }
   }
 

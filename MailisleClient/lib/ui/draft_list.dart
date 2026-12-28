@@ -133,16 +133,21 @@ class _DraftListState extends State<_DraftList> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('放弃这版草稿？'),
-        content: const Text('这版草稿会从所有设备移除。'),
+        title: Text(trLocale('放弃这版草稿？', 'Discard this draft?')),
+        content: Text(
+          trLocale(
+            '这版草稿会从所有设备移除。',
+            'This draft will be removed from all devices.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('保留'),
+            child: Text(trLocale('保留', 'Keep')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('放弃草稿'),
+            child: Text(trLocale('放弃草稿', 'Discard')),
           ),
         ],
       ),
@@ -175,7 +180,7 @@ class _DraftListState extends State<_DraftList> {
     builder: (context, snapshot) {
       final loading = snapshot.connectionState != ConnectionState.done;
       return AlertDialog(
-        title: const Text('同步草稿'),
+        title: Text(trLocale('同步草稿', 'Synced Drafts')),
         content: SizedBox(
           width: 460,
           height: 340,
@@ -184,11 +189,11 @@ class _DraftListState extends State<_DraftList> {
         actions: [
           TextButton(
             onPressed: _deleting || loading ? null : _refresh,
-            child: const Text('刷新'),
+            child: Text(trLocale('刷新', 'Refresh')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
+            child: Text(trLocale('关闭', 'Close')),
           ),
         ],
       );
@@ -213,8 +218,19 @@ class _DraftListState extends State<_DraftList> {
     if (loading && (drafts == null || drafts.isEmpty)) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (drafts == null) return const Center(child: Text('当前服务仅支持本机草稿'));
-    if (drafts.isEmpty) return const Center(child: Text('暂无同步草稿'));
+    if (drafts == null) {
+      return Center(
+        child: Text(
+          trLocale(
+            '当前服务仅支持本机草稿',
+            'This server only supports local drafts',
+          ),
+        ),
+      );
+    }
+    if (drafts.isEmpty) {
+      return Center(child: Text(trLocale('暂无同步草稿', 'No synced drafts')));
+    }
     final counts = <String, int>{};
     for (final draft in drafts) {
       counts.update(draft.slot, (n) => n + 1, ifAbsent: () => 1);
@@ -234,13 +250,16 @@ class _DraftListState extends State<_DraftList> {
             final details = [
               if (recipient.isNotEmpty) recipient,
               if (draft.preview.isNotEmpty) draft.preview,
-              if (counts[draft.slot]! > 1) '此草稿有多个版本',
+              if (counts[draft.slot]! > 1)
+                trLocale('此草稿有多个版本', 'Multiple versions of this draft'),
               if (draft.status == 'SENDING' || draft.status == 'UNKNOWN')
-                '发送结果待确认',
+                trLocale('发送结果待确认', 'Delivery status pending'),
             ];
             return ListTile(
               title: Text(
-                draft.subject.isEmpty ? '无主题' : draft.subject,
+                draft.subject.isEmpty
+                    ? trLocale('无主题', 'No subject')
+                    : draft.subject,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -257,7 +276,7 @@ class _DraftListState extends State<_DraftList> {
                     }
                   : null,
               trailing: IconButton(
-                tooltip: '放弃这版草稿',
+                tooltip: trLocale('放弃这版草稿', 'Discard this draft'),
                 icon: const Icon(Icons.delete_outline),
                 onPressed:
                     _deleting ||
@@ -286,7 +305,10 @@ class _DraftListState extends State<_DraftList> {
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
-              '正在显示上次的草稿列表。$failure',
+              trLocale(
+                '正在显示上次的草稿列表。$failure',
+                'Showing previous draft list. $failure',
+              ),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
             ),

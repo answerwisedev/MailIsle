@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../locale.dart';
 import '../mail_media.dart';
 
 Future<String?> saveAttachmentBytes(
@@ -25,7 +26,9 @@ Future<String?> saveAttachmentBytes(
 Future<void> openSavedFile(String path, String mime) async {
   final result = await OpenFile.open(path, type: mime);
   if (result.type != ResultType.done) {
-    throw Exception('无法打开文件：${result.message}');
+    throw Exception(
+      trLocale('无法打开文件：${result.message}', 'Unable to open file: ${result.message}'),
+    );
   }
 }
 
@@ -53,6 +56,8 @@ Future<void> openAttachmentBytes(
   final result = await OpenFile.open(file.path, type: mime);
   if (result.type != ResultType.done) {
     await directory.delete(recursive: true);
-    throw Exception('无法打开文件：${result.message}');
+    throw Exception(
+      trLocale('无法打开文件：${result.message}', 'Unable to open file: ${result.message}'),
+    );
   }
 }

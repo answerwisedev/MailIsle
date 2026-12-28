@@ -33,7 +33,8 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
   Timer? _timer;
   int _polls = 0;
   String get _key => 'mail-check:${widget.account.id}';
-  String get _subject => '[MailIsle 收发验证] $_id';
+  String get _subject =>
+      trLocale('[MailIsle 收发验证] $_id', '[MailIsle Mail Check] $_id');
   @override
   void initState() {
     super.initState();
@@ -89,7 +90,10 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
           'from': widget.account.email,
           'to': [widget.account.email],
           'subject': _subject,
-          'bodyText': '这是信屿发给你自己的收发验证邮件。\n验证标识：$_id\n可以保留或在原邮箱删除这封邮件。',
+          'bodyText': trLocale(
+            '这是信屿发给你自己的收发验证邮件。\n验证标识：$_id\n可以保留或在原邮箱删除这封邮件。',
+            'This is a self-addressed verification email from MailIsle.\nVerification ID: $_id\nYou can keep or delete this message in your mailbox.',
+          ),
         },
       ) as Json;
       _status = result['status'];
@@ -148,7 +152,10 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
       }
       if (++_polls >= 20 && _status != 'RECEIVED') {
         _timer?.cancel();
-        _error = '已提交，但最近收件箱中暂未找到验证邮件。可稍后继续检查，也可到原邮箱检查垃圾邮件。';
+        _error = trLocale(
+          '已提交，但最近收件箱中暂未找到验证邮件。可稍后继续检查，也可到原邮箱检查垃圾邮件。',
+          'Submitted, but the verification email was not found in recent inbox messages yet. Check again later or inspect your spam folder.',
+        );
       }
     } catch (e) {
       _error = '$e';
@@ -176,7 +183,7 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('验证真实邮箱收发'),
+    title: Text(trLocale('验证真实邮箱收发', 'Verify Mailbox Send & Receive')),
     content: SizedBox(
       width: 440,
       child: Column(
@@ -188,17 +195,32 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 16),
-          const Text(
-            '向这个邮箱自己发送一封带唯一标识的邮件，再从收件箱读取正文，验证完整的收发流程。不会给其他联系人发送。',
-            style: TextStyle(color: muted),
+          Text(
+            trLocale(
+              '向这个邮箱自己发送一封带唯一标识的邮件，再从收件箱读取正文，验证完整的收发流程。不会给其他联系人发送。',
+              'Sends a uniquely tagged email to this address itself and reads it back from the inbox to verify end-to-end delivery. No other contacts are emailed.',
+            ),
+            style: const TextStyle(color: muted),
           ),
           const SizedBox(height: 18),
           Text(switch (_status) {
-            'IDLE' => '尚未开始',
-            'FAILED' => '连接失败，邮件尚未提交。',
-            'SENT' => 'SMTP 已接受，正在等待收件箱出现验证邮件…',
-            'RECEIVED' => '验证成功：SMTP 提交、IMAP 收信、正文读取均已通过。',
-            _ => '结果待确认，请查询原请求，勿重新发送。',
+            'IDLE' => trLocale('尚未开始', 'Not started'),
+            'FAILED' => trLocale(
+              '连接失败，邮件尚未提交。',
+              'Connection failed. Email was not submitted.',
+            ),
+            'SENT' => trLocale(
+              'SMTP 已接受，正在等待收件箱出现验证邮件…',
+              'Accepted by SMTP. Waiting for the verification email in inbox…',
+            ),
+            'RECEIVED' => trLocale(
+              '验证成功：SMTP 提交、IMAP 收信、正文读取均已通过。',
+              'Verification passed: SMTP send, IMAP receive, and body read all succeeded.',
+            ),
+            _ => trLocale(
+              '结果待确认，请查询原请求，勿重新发送。',
+              'Result pending. Check the original request instead of resending.',
+            ),
           }),
           if (_busy)
             const Padding(
@@ -219,17 +241,17 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
     actions: [
       TextButton(
         onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('关闭'),
+        child: Text(trLocale('关闭', 'Close')),
       ),
       if (_status == 'IDLE')
         FilledButton(
           onPressed: _busy ? null : _send,
-          child: const Text('发送给自己并验证'),
+          child: Text(trLocale('发送给自己并验证', 'Send to Self & Verify')),
         ),
       if (['SENDING', 'UNKNOWN', 'SENT'].contains(_status))
         FilledButton(
           onPressed: _busy ? null : _query,
-          child: const Text('继续检查原请求'),
+          child: Text(trLocale('继续检查原请求', 'Check Original Request')),
         ),
       if (_status == 'FAILED')
         TextButton(
@@ -241,7 +263,7 @@ class _MailCheckDialogState extends State<MailCheckDialog> {
             });
             await _save();
           },
-          child: const Text('重新准备验证'),
+          child: Text(trLocale('重新准备验证', 'Prepare New Check')),
         ),
     ],
   );

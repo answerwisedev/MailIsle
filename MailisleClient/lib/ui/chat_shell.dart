@@ -344,12 +344,22 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
       if (!mounted) return;
       final message = switch (result) {
         (:final marked, :final remaining, hasFailures: _) when remaining > 0 =>
-          '已标记 $marked 封，$remaining 封未能更新',
-        (:final marked, remaining: _, hasFailures: true) =>
+          trLocale(
+            '已标记 $marked 封，$remaining 封未能更新',
+            'Marked $marked; $remaining failed to update',
+          ),
+        (:final marked, remaining: _, hasFailures: true) => trLocale(
           '已标记 $marked 封，部分邮箱未能更新',
-        (marked: 0, remaining: _, hasFailures: false) => '当前邮箱没有待标记的未读邮件',
-        (:final marked, remaining: _, hasFailures: false) =>
+          'Marked $marked; some mailboxes failed to update',
+        ),
+        (marked: 0, remaining: _, hasFailures: false) => trLocale(
+          '当前邮箱没有待标记的未读邮件',
+          'No unread messages to mark in this mailbox',
+        ),
+        (:final marked, remaining: _, hasFailures: false) => trLocale(
           '已将 $marked 封邮件标为已读',
+          'Marked $marked message(s) as read',
+        ),
       };
       showError(context, message);
     } catch (e) {
@@ -391,7 +401,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
     );
     final route = MaterialPageRoute<void>(
       builder: (_) => Scaffold(
-        appBar: AppBar(title: const Text('邮件视图')),
+        appBar: AppBar(title: Text(trLocale('邮件视图', 'Mail View'))),
         body: const MailShell(),
       ),
     );
@@ -526,32 +536,32 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
               children: [
                 const BrandMark(size: 36),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '信屿',
-                        style: TextStyle(
+                        trLocale('信屿', 'MailIsle'),
+                        style: const TextStyle(
                           fontSize: 21,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                       Text(
-                        '用邮件，聊起来',
-                        style: TextStyle(fontSize: 11, color: muted),
+                        trLocale('用邮件，聊起来', 'Chat through email'),
+                        style: const TextStyle(fontSize: 11, color: muted),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
                   onPressed: _classic,
-                  tooltip: '邮件视图',
+                  tooltip: trLocale('邮件视图', 'Mail View'),
                   icon: const Icon(Icons.mail_outline_rounded, size: 21),
                 ),
                 IconButton(
                   onPressed: () => showSettings(context),
-                  tooltip: '邮箱设置',
+                  tooltip: trLocale('邮箱设置', 'Mailbox settings'),
                   icon: const Icon(Icons.tune_rounded, size: 21),
                 ),
               ],
@@ -571,18 +581,18 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                       suffixIcon: _search.text.isEmpty
                           ? null
                           : IconButton(
-                              tooltip: '清空搜索',
+                              tooltip: trLocale('清空搜索', 'Clear search'),
                               onPressed: () => setState(_search.clear),
                               icon: const Icon(Icons.close, size: 18),
                             ),
-                      hintText: '搜索联系人或邮件主题',
-                      prefixIcon: Icon(Icons.search, size: 20),
+                      hintText: trLocale('搜索联系人或邮件主题', 'Search contacts or subjects'),
+                      prefixIcon: const Icon(Icons.search, size: 20),
                       isDense: true,
                     ),
                   ),
                 ),
                 IconButton(
-                  tooltip: '搜索历史邮件',
+                  tooltip: trLocale('搜索历史邮件', 'Search mail history'),
                   onPressed: view.accounts.isEmpty
                       ? null
                       : () => _searchHistory(wide),
@@ -606,7 +616,10 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                       ),
                       borderRadius: BorderRadius.circular(12),
                       items: [
-                        const DropdownMenuItem(value: '', child: Text('全部邮箱')),
+                        DropdownMenuItem(
+                          value: '',
+                          child: Text(trLocale('全部邮箱', 'All Mailboxes')),
+                        ),
                         ...view.accounts.map(
                           (a) => DropdownMenuItem(
                             value: a.id,
@@ -631,7 +644,11 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     textStyle: const TextStyle(fontSize: 12),
                   ),
-                  label: Text(_markingRead ? '标记中' : '全部标为已读'),
+                  label: Text(
+                    _markingRead
+                        ? trLocale('标记中', 'Marking...')
+                        : trLocale('全部标为已读', 'Mark All Read'),
+                  ),
                   icon: _markingRead
                       ? const SizedBox.square(
                           dimension: 18,
@@ -641,7 +658,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                 ),
                 IconButton(
                   onPressed: () => showAccountDialog(context),
-                  tooltip: '连接邮箱',
+                  tooltip: trLocale('连接邮箱', 'Add Mailbox'),
                   icon: const Icon(Icons.add, size: 19),
                 ),
               ],
@@ -665,7 +682,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                           : null,
                     ),
                     child: Text(
-                      unread ? '未读' : '全部',
+                      unread ? trLocale('未读', 'Unread') : trLocale('全部', 'All'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: _unreadOnly == unread
@@ -677,7 +694,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                 const Spacer(),
                 IconButton(
                   onPressed: () => _openDraft(wide),
-                  tooltip: '同步草稿',
+                  tooltip: trLocale('同步草稿', 'Synced drafts'),
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.drafts_outlined, size: 19),
                 ),
@@ -688,13 +705,13 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                     onPressed: syncing
                         ? null
                         : () => state.refresh(watched: true),
-                    tooltip: '同步邮件',
+                    tooltip: trLocale('同步邮件', 'Sync mail'),
                     icon: const Icon(Icons.sync, size: 19),
                   ),
                 ),
                 IconButton(
                   onPressed: () => _new(wide),
-                  tooltip: '新建对话',
+                  tooltip: trLocale('新建对话', 'New conversation'),
                   icon: const Icon(Icons.edit_square, size: 19),
                 ),
               ],
@@ -706,12 +723,12 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final item in const [
-                    (label: '人际对话', value: 'PEOPLE'),
-                    (label: '系统通知', value: 'NOTIFICATIONS'),
-                    (label: '稍后处理', value: 'SNOOZED'),
-                    (label: '已静音', value: 'MUTED'),
-                    (label: '已归档', value: 'ARCHIVED'),
+                  for (final item in [
+                    (label: trLocale('人际对话', 'People'), value: 'PEOPLE'),
+                    (label: trLocale('系统通知', 'Notifications'), value: 'NOTIFICATIONS'),
+                    (label: trLocale('稍后处理', 'Snoozed'), value: 'SNOOZED'),
+                    (label: trLocale('已静音', 'Muted'), value: 'MUTED'),
+                    (label: trLocale('已归档', 'Archived'), value: 'ARCHIVED'),
                   ]) ...[
                     ChoiceChip(
                       label: Text(
@@ -759,12 +776,15 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                         padding: const EdgeInsets.all(32),
                         child: Text(
                           syncing
-                              ? '正在同步对话…'
+                              ? trLocale('正在同步对话…', 'Syncing conversations...')
                               : keyword.isEmpty
                               ? (_unreadOnly
-                                    ? '暂时没有未读对话'
-                                    : '这里还没有对话\n同步邮件，或开始一段新的往来。')
-                              : '没有匹配的对话',
+                                    ? trLocale('暂时没有未读对话', 'No unread conversations')
+                                    : trLocale(
+                                        '这里还没有对话\n同步邮件，或开始一段新的往来。',
+                                        'No conversations yet\nSync mail or start a new one.',
+                                      ))
+                              : trLocale('没有匹配的对话', 'No matching conversations'),
                           textAlign: TextAlign.center,
                           style: const TextStyle(color: muted),
                         ),
@@ -859,7 +879,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      '${c.lastOutgoing ? '我：' : ''}${c.lastSubject}',
+                                      '${c.lastOutgoing ? trLocale('我：', 'Me: ') : ''}${c.lastSubject}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -904,12 +924,24 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
                 Expanded(
                   child: Text(
                     view.offline
-                        ? '服务暂不可用 · 显示缓存对话'
+                        ? trLocale(
+                            '服务暂不可用 · 显示缓存对话',
+                            'Service unavailable · Showing cached conversations',
+                          )
                         : _monitoring.live
-                        ? '邮件连接 · 新邮件实时推送'
+                        ? trLocale(
+                            '邮件连接 · 新邮件实时推送',
+                            'Mail connected · Real-time push',
+                          )
                         : _monitoring.fastPolling
-                        ? '邮件连接 · 服务端快速检查新邮件'
-                        : '邮件连接 · 前台每 15 秒同步',
+                        ? trLocale(
+                            '邮件连接 · 服务端快速检查新邮件',
+                            'Mail connected · Fast server checks',
+                          )
+                        : trLocale(
+                            '邮件连接 · 前台每 15 秒同步',
+                            'Mail connected · Syncs every 15s in foreground',
+                          ),
                     style: const TextStyle(fontSize: 10, color: muted),
                   ),
                 ),
@@ -923,7 +955,7 @@ class _ChatShellState extends State<ChatShell> with WidgetsBindingObserver {
       floatingActionButton: !wide && view.accounts.isNotEmpty
           ? FloatingActionButton(
               onPressed: () => _new(false),
-              tooltip: '新建对话',
+              tooltip: trLocale('新建对话', 'New conversation'),
               child: const Icon(Icons.add_comment_outlined),
             )
           : null,
@@ -968,21 +1000,24 @@ class _Welcome extends StatelessWidget {
         children: [
           const Icon(Icons.forum_outlined, size: 48, color: accent),
           const SizedBox(height: 22),
-          const Text(
-            '欢迎来到你的信屿',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          Text(
+            trLocale('欢迎来到你的信屿', 'Welcome to MailIsle'),
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
-          const Text(
-            '连接现有邮箱，让每一封往来\n回到与人的对话中。',
+          Text(
+            trLocale(
+              '连接现有邮箱，让每一封往来\n回到与人的对话中。',
+              'Connect your mailbox and turn every email\ninto a conversation with people.',
+            ),
             textAlign: TextAlign.center,
-            style: TextStyle(color: muted),
+            style: const TextStyle(color: muted),
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed: onConnect,
             icon: const Icon(Icons.add),
-            label: const Text('连接邮箱'),
+            label: Text(trLocale('连接邮箱', 'Add Mailbox')),
           ),
         ],
       ),
@@ -1012,16 +1047,19 @@ class _ChatEmpty extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 26),
-          const Text(
-            '从一封信，开始一段对话',
-            style: TextStyle(fontSize: 25, fontWeight: FontWeight.w700),
+          Text(
+            trLocale('从一封信，开始一段对话', 'Start a conversation from an email'),
+            style: const TextStyle(fontSize: 25, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
-          const Text('选择左侧联系人，接着聊。', style: TextStyle(color: muted)),
+          Text(
+            trLocale('选择左侧联系人，接着聊。', 'Select a contact on the left to continue.'),
+            style: const TextStyle(color: muted),
+          ),
           const SizedBox(height: 48),
-          const Text(
-            'MAILISLE  /  邮件里的日常',
-            style: TextStyle(fontSize: 10, letterSpacing: 2, color: muted),
+          Text(
+            trLocale('MAILISLE  /  邮件里的日常', 'MAILISLE  /  Everyday email'),
+            style: const TextStyle(fontSize: 10, letterSpacing: 2, color: muted),
           ),
         ],
       ),
@@ -1050,7 +1088,9 @@ class _NewChatDialogState extends State<_NewChatDialog> {
     final email = _to.text.trim().toLowerCase();
     if (!RegExp(r'^[^\s@<>,，;；]+@[^\s@<>,，;；]+\.[^\s@<>,，;；]+$')
         .hasMatch(email)) {
-      setState(() => _error = '请填写一位联系人的邮箱地址');
+      setState(
+        () => _error = trLocale('请填写一位联系人的邮箱地址', 'Please enter a contact email address'),
+      );
       return;
     }
     final a = state.account(_accountId ?? '') ?? state.accounts.first;
@@ -1070,7 +1110,10 @@ class _NewChatDialogState extends State<_NewChatDialog> {
             .join('、'),
         lastSubject: _subject.text.trim().isEmpty
             ? existing?.lastSubject ??
-                  '与 ${peers.first.email.split('@').first} 的往来'
+                  trLocale(
+                    '与 ${peers.first.email.split('@').first} 的往来',
+                    'Conversation with ${peers.first.email.split('@').first}',
+                  )
             : _subject.text.trim(),
         lastAt: DateTime.now().millisecondsSinceEpoch,
         accountIds: existing?.accountIds ?? [a.id],
@@ -1086,7 +1129,7 @@ class _NewChatDialogState extends State<_NewChatDialog> {
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
     return AlertDialog(
-      title: const Text('开始一段对话'),
+      title: Text(trLocale('开始一段对话', 'Start a Conversation')),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -1095,7 +1138,9 @@ class _NewChatDialogState extends State<_NewChatDialog> {
             children: [
               DropdownButtonFormField<String>(
                 initialValue: state.accounts.first.id,
-                decoration: const InputDecoration(labelText: '使用邮箱'),
+                decoration: InputDecoration(
+                  labelText: trLocale('使用邮箱', 'Send from'),
+                ),
                 items: state.accounts
                     .map(
                       (a) =>
@@ -1108,15 +1153,17 @@ class _NewChatDialogState extends State<_NewChatDialog> {
               TextField(
                 controller: _to,
                 keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: '对方的邮箱地址',
-                  hintText: '一个邮箱就是一位联系人',
+                decoration: InputDecoration(
+                  labelText: trLocale('对方的邮箱地址', 'Recipient email'),
+                  hintText: trLocale('一个邮箱就是一位联系人', 'One email address per contact'),
                 ),
               ),
               const SizedBox(height: 14),
               TextField(
                 controller: _subject,
-                decoration: const InputDecoration(labelText: '邮件主题（可选）'),
+                decoration: InputDecoration(
+                  labelText: trLocale('邮件主题（可选）', 'Subject (optional)'),
+                ),
               ),
               if (_error != null)
                 Padding(
@@ -1133,9 +1180,12 @@ class _NewChatDialogState extends State<_NewChatDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          child: Text(trLocale('取消', 'Cancel')),
         ),
-        FilledButton(onPressed: _open, child: const Text('开始对话')),
+        FilledButton(
+          onPressed: _open,
+          child: Text(trLocale('开始对话', 'Start')),
+        ),
       ],
     );
   }

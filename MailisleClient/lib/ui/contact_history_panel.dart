@@ -206,7 +206,12 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            found.isEmpty ? '暂未发现更多远端历史邮件' : '已从远端拉取 ${found.length} 封更早邮件',
+            found.isEmpty
+                ? trLocale('暂未发现更多远端历史邮件', 'No more remote history found')
+                : trLocale(
+                    '已从远端拉取 ${found.length} 封更早邮件',
+                    'Loaded ${found.length} older messages from server',
+                  ),
           ),
         ),
       );
@@ -275,7 +280,10 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '往来历史 (${all.length})',
+                        trLocale(
+                          '往来历史 (${all.length})',
+                          'History (${all.length})',
+                        ),
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
@@ -296,7 +304,7 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                 ),
                 if (widget.onClose != null)
                   IconButton(
-                    tooltip: '关闭往来历史',
+                    tooltip: trLocale('关闭往来历史', 'Close history'),
                     visualDensity: VisualDensity.compact,
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close, size: 19),
@@ -341,11 +349,11 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final tab in const [
-                    (key: 'ALL', label: '全部'),
-                    (key: 'IN', label: '收到'),
-                    (key: 'OUT', label: '发出'),
-                    (key: 'ATTACH', label: '含附件'),
+                  for (final tab in [
+                    (key: 'ALL', label: trLocale('全部', 'All')),
+                    (key: 'IN', label: trLocale('收到', 'Received')),
+                    (key: 'OUT', label: trLocale('发出', 'Sent')),
+                    (key: 'ATTACH', label: trLocale('含附件', 'Attachments')),
                   ]) ...[
                     ChoiceChip(
                       label: Text(
@@ -385,7 +393,7 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                           const SizedBox(height: 10),
                           OutlinedButton(
                             onPressed: _load,
-                            child: const Text('重试'),
+                            child: Text(trLocale('重试', 'Retry')),
                           ),
                         ],
                       ),
@@ -396,7 +404,10 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        '当前筛选下暂无本地缓存的往来记录。\n可点击下方搜索远端更早历史。',
+                        trLocale(
+                          '当前筛选下暂无本地缓存的往来记录。\n可点击下方搜索远端更早历史。',
+                          'No cached history matches this filter.\nTap below to search older mail on the server.',
+                        ),
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12,
@@ -445,7 +456,9 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                                         borderRadius: BorderRadius.circular(5),
                                       ),
                                       child: Text(
-                                        item.outgoing ? '发出' : '收到',
+                                        item.outgoing
+                                            ? trLocale('发出', 'Sent')
+                                            : trLocale('收到', 'Received'),
                                         style: TextStyle(
                                           fontSize: 10,
                                           fontWeight: FontWeight.w700,
@@ -471,7 +484,7 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                                           ),
                                         ),
                                         child: Text(
-                                          '当前',
+                                          trLocale('当前', 'Current'),
                                           style: TextStyle(
                                             fontSize: 10,
                                             fontWeight: FontWeight.w700,
@@ -482,7 +495,7 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                                     ] else if (item.sameSubject) ...[
                                       const SizedBox(width: 6),
                                       Text(
-                                        '同主题',
+                                        trLocale('同主题', 'Same subject'),
                                         style: TextStyle(
                                           fontSize: 10,
                                           color: accentColor(context),
@@ -514,7 +527,7 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                                 const SizedBox(height: 6),
                                 Text(
                                   item.summary.subject.isEmpty
-                                      ? '(无主题)'
+                                      ? trLocale('(无主题)', '(No subject)')
                                       : item.summary.subject,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
@@ -555,7 +568,11 @@ class _ContactHistoryPanelState extends State<ContactHistoryPanel> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.manage_search, size: 17),
-              label: Text(_searchingRemote ? '正在检索远端历史…' : '搜索远端更早历史'),
+              label: Text(
+                _searchingRemote
+                    ? trLocale('正在检索远端历史…', 'Searching remote history…')
+                    : trLocale('搜索远端更早历史', 'Search older remote history'),
+              ),
             ),
           ),
         ],

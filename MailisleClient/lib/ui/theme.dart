@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+export '../locale.dart';
+
 const ink = Color(0xFF182D32);
 const accent = Color(0xFF276B61);
 const canvas = Color(0xFFF5F6F2);

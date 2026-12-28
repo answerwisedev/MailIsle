@@ -117,7 +117,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
   Future<void> _saveWebhook() async {
     final url = _url.text.trim();
     if (url.isEmpty) {
-      showError(context, '请填写 HTTPS 推送地址');
+      showError(context, trLocale('请填写 HTTPS 推送地址', 'Enter an HTTPS push URL'));
       return;
     }
     setState(() => _busy = true);
@@ -536,7 +536,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                                   }
                                                 }
                                               },
-                                        child: const Text('测试'),
+                                        child: Text(t('测试', 'Test')),
                                       ),
                                       Switch(
                                         value: enabled,
@@ -563,7 +563,7 @@ class _PushSettingsDialogState extends State<_PushSettingsDialog> {
                                               },
                                       ),
                                       IconButton(
-                                        tooltip: '删除通道',
+                                        tooltip: t('删除通道', 'Delete channel'),
                                         onPressed: _busy
                                             ? null
                                             : () async {

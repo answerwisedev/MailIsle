@@ -21,6 +21,7 @@ String detectSystemLocaleCode() {
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   final systemLocale = detectSystemLocaleCode();
+  setActiveLocaleCode(systemLocale);
   final startup = PersistentStorage.open().then(
     (storage) => AppState(storage, initialLocaleCode: systemLocale)..start(),
   )..ignore(); // The first frame may run after a storage error.
@@ -44,16 +45,19 @@ class MailIsleStartup extends StatelessWidget {
     builder: (context, snapshot) {
       if (snapshot.data case final state?) return MailIsleApp(state: state);
       return MaterialApp(
-        title: '信屿 · MailIsle',
+        title: trLocale('信屿 · MailIsle', 'MailIsle'),
         debugShowCheckedModeBanner: false,
         theme: _appTheme,
         home: snapshot.hasError
-            ? const Scaffold(
+            ? Scaffold(
                 body: Center(
                   child: Padding(
-                    padding: EdgeInsets.all(32),
+                    padding: const EdgeInsets.all(32),
                     child: SelectableText(
-                      '无法初始化本地存储。请检查系统权限；Web 开发请先运行 dart run sqflite_common_ffi_web:setup。',
+                      trLocale(
+                        '无法初始化本地存储。请检查系统权限；Web 开发请先运行 dart run sqflite_common_ffi_web:setup。',
+                        'Unable to initialize local storage. Please check system permissions.',
+                      ),
                     ),
                   ),
                 ),

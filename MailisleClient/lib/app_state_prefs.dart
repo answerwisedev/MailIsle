@@ -62,6 +62,7 @@ extension AppStatePrefsAndFolders on AppState {
 
   Future<void> setLocaleCode(String code) async {
     localeCode = code == 'en' ? 'en' : 'zh';
+    setActiveLocaleCode(localeCode);
     _notify();
     await storage.setPreference('ui_locale', localeCode);
   }

@@ -99,7 +99,9 @@ class _MailImageViewState extends State<MailImageView> {
   Widget build(BuildContext context) {
     if (_bytes == null) {
       return _label(
-        widget.image.label.isEmpty ? '点击加载图片' : '外部图片：${widget.image.label}',
+        widget.image.label.isEmpty
+            ? trLocale('点击加载图片', 'Tap to load image')
+            : trLocale('外部图片：${widget.image.label}', 'External image: ${widget.image.label}'),
         action: widget.onLoadExternal,
       );
     }
@@ -110,7 +112,7 @@ class _MailImageViewState extends State<MailImageView> {
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _label(
-            '图片加载失败，点击重试',
+            trLocale('图片加载失败，点击重试', 'Image failed to load. Tap to retry'),
             action: () => setState(() => _load(retry: true)),
           );
         }
@@ -147,7 +149,7 @@ class _MailImageViewState extends State<MailImageView> {
                 ),
                 fit: BoxFit.contain,
                 errorBuilder: (_, error, stack) => _label(
-                  '无法显示图片，点击查看文件',
+                  trLocale('无法显示图片，点击查看文件', 'Unable to display image. Tap to view file'),
                   action: () => showAttachmentPreview(
                     context,
                     widget.session,
@@ -241,7 +243,9 @@ class _ChatMailMediaState extends State<ChatMailMedia> {
             TextButton.icon(
               onPressed: () => setState(() => _external = true),
               icon: const Icon(Icons.image_outlined, size: 18),
-              label: Text('加载 $external 张外部图片'),
+              label: Text(
+                trLocale('加载 $external 张外部图片', 'Load $external external image(s)'),
+              ),
             ),
           if (visible.isNotEmpty)
             LayoutBuilder(
@@ -278,7 +282,9 @@ class _ChatMailMediaState extends State<ChatMailMedia> {
           if (remaining > 0)
             TextButton(
               onPressed: () => setState(() => _more = true),
-              child: Text('显示其余 $remaining 张图片'),
+              child: Text(
+                trLocale('显示其余 $remaining 张图片', 'Show $remaining more image(s)'),
+              ),
             ),
           for (final (:file, :kind) in files)
             Padding(
@@ -322,7 +328,10 @@ class _ChatMailMediaState extends State<ChatMailMedia> {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                '${attachmentSize(file.size)} · 点击查看',
+                                trLocale(
+                                  '${attachmentSize(file.size)} · 点击查看',
+                                  '${attachmentSize(file.size)} · Tap to view',
+                                ),
                                 style: const TextStyle(
                                   fontSize: 11,
                                   color: muted,

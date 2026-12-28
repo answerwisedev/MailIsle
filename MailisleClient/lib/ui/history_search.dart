@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
+import '../locale.dart';
 import '../mail_history.dart';
 import '../models.dart';
 import 'chat_widgets.dart';
@@ -241,7 +242,9 @@ class _HistorySearchScreenState extends State<HistorySearchScreen> {
         },
         onSubmitted: (_) => _search(),
         decoration: InputDecoration(
-          labelText: _attachmentName ? '附件名' : '邮件主题或联系人',
+          labelText: _attachmentName
+              ? trLocale('附件名', 'Attachment name')
+              : trLocale('邮件主题或联系人', 'Subject or contact'),
           prefixIcon: const Icon(Icons.search),
           counterText: '',
         ),
@@ -251,7 +254,10 @@ class _HistorySearchScreenState extends State<HistorySearchScreen> {
         isExpanded: true,
         value: selectedAccount ?? '',
         items: [
-          const DropdownMenuItem(value: '', child: Text('全部邮箱')),
+          DropdownMenuItem(
+            value: '',
+            child: Text(trLocale('全部邮箱', 'All mailboxes')),
+          ),
           for (final account in accounts)
             DropdownMenuItem(
               value: account.id,
@@ -267,14 +273,14 @@ class _HistorySearchScreenState extends State<HistorySearchScreen> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           FilterChip(
-            label: const Text('按附件名'),
+            label: Text(trLocale('按附件名', 'By attachment name')),
             selected: _attachmentName,
             onSelected: (v) => _changeCriteria(() => _attachmentName = v),
           ),
           InputChip(
             label: Text(
               dates == null
-                  ? '不限日期'
+                  ? trLocale('不限日期', 'Any date')
                   : '${dateFormat.formatShortDate(dates.start)} – ${dateFormat.formatShortDate(dates.end)}',
             ),
             onPressed: _pickDates,
@@ -284,25 +290,41 @@ class _HistorySearchScreenState extends State<HistorySearchScreen> {
           ),
           FilledButton(
             onPressed: _loading ? null : _search,
-            child: Text(retryFailed ? '重试失败邮箱' : '搜索邮件'),
+            child: Text(
+              retryFailed
+                  ? trLocale('重试失败邮箱', 'Retry failed mailboxes')
+                  : trLocale('搜索邮件', 'Search mail'),
+            ),
           ),
         ],
       ),
       const SizedBox(height: 12),
-      const Text('搜索所选邮箱的收件箱和已发送邮件。附件名搜索按批检查邮件，可按日期缩小范围。'),
+      Text(
+        trLocale(
+          '搜索所选邮箱的收件箱和已发送邮件。附件名搜索按批检查邮件，可按日期缩小范围。',
+          'Searches inbox and sent mail for the selected mailbox. Attachment search scans in batches; narrow by date if needed.',
+        ),
+      ),
       if (loadingFirst) const LinearProgressIndicator(),
       if (history != null) ...[
         for (final warning in [...history.errors.values, ...history.warnings])
           Padding(padding: const EdgeInsets.only(top: 8), child: Text(warning)),
         const Divider(),
         if (!loadingFirst && matches.isEmpty)
-          Text(history.more ? '本批暂无匹配邮件，可以继续向前搜索。' : '没有找到匹配邮件。'),
+          Text(
+            history.more
+                ? trLocale(
+                    '本批暂无匹配邮件，可以继续向前搜索。',
+                    'No matches in this batch. You can keep searching earlier mail.',
+                  )
+                : trLocale('没有找到匹配邮件。', 'No matching mail found.'),
+          ),
       ],
     ];
     final showMore =
         history != null && !loadingFirst && (history.more || loadingEarlier);
     final screen = Scaffold(
-      appBar: AppBar(title: const Text('搜索历史邮件')),
+      appBar: AppBar(title: Text(trLocale('搜索历史邮件', 'Search Mail History'))),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -331,10 +353,10 @@ class _HistorySearchScreenState extends State<HistorySearchScreen> {
                       : () => _next(history, _HistoryPage.earlier),
                   child: Text(
                     loadingEarlier
-                        ? '正在搜索更早邮件…'
+                        ? trLocale('正在搜索更早邮件…', 'Searching earlier mail…')
                         : history.errors.isEmpty
-                        ? '继续搜索更早邮件'
-                        : '继续搜索或重试',
+                        ? trLocale('继续搜索更早邮件', 'Search earlier mail')
+                        : trLocale('继续搜索或重试', 'Continue or retry'),
                   ),
                 );
               },

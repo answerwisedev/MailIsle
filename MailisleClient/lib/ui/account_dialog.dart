@@ -75,7 +75,7 @@ class _AccountDialogState extends State<AccountDialog> {
       _manual = true;
       _expandedByDiscovery = false;
       _discovering = false;
-      _discoveryNote = '使用手动连接配置';
+      _discoveryNote = trLocale('使用手动连接配置', 'Using manual connection settings');
     });
   }
 
@@ -104,7 +104,15 @@ class _AccountDialogState extends State<AccountDialog> {
       if (!_manual) {
         _resolvedDomain = recognized == null ? null : domain;
         if (recognized == null) {
-          _apply(const ProviderPreset('custom', '其他邮箱', null, null, ''));
+          _apply(
+            ProviderPreset(
+              'custom',
+              trLocale('其他邮箱', 'Other Mailbox'),
+              null,
+              null,
+              '',
+            ),
+          );
           _discoveryNote = null;
         } else {
           _applyRecognizedPreset(recognized);
@@ -160,7 +168,10 @@ class _AccountDialogState extends State<AccountDialog> {
           _recognizedProviders.remove(domain);
           _advanced = true;
           _expandedByDiscovery = true;
-          _discoveryNote = '暂未识别邮箱服务，请选择服务商或填写服务器。';
+          _discoveryNote = trLocale(
+            '暂未识别邮箱服务，请选择服务商或填写服务器。',
+            'Provider not recognized. Choose a provider or enter server details.',
+          );
         }
       });
     } catch (_) {
@@ -168,7 +179,10 @@ class _AccountDialogState extends State<AccountDialog> {
       setState(() {
         _advanced = true;
         _expandedByDiscovery = true;
-        _discoveryNote = '暂时无法自动识别，可以重试或手动配置。';
+        _discoveryNote = trLocale(
+          '暂时无法自动识别，可以重试或手动配置。',
+          'Auto-detection unavailable. Retry or configure manually.',
+        );
       });
     } finally {
       if (current()) {
@@ -182,7 +196,10 @@ class _AccountDialogState extends State<AccountDialog> {
     _apply(preset);
     if (_expandedByDiscovery) _advanced = false;
     _expandedByDiscovery = false;
-    _discoveryNote = '已识别 ${preset.name}';
+    _discoveryNote = trLocale(
+      '已识别 ${preset.name}',
+      'Detected ${preset.name}',
+    );
   }
 
   @override
@@ -194,7 +211,10 @@ class _AccountDialogState extends State<AccountDialog> {
     final a = widget.account;
     if (a != null) {
       _manual = true;
-      _discoveryNote = '使用已保存的连接配置';
+      _discoveryNote = trLocale(
+        '使用已保存的连接配置',
+        'Using saved connection settings',
+      );
       _name.text = a.name;
       _email.text = a.email;
       _previousEmail = a.email;
@@ -265,8 +285,9 @@ class _AccountDialogState extends State<AccountDialog> {
     super.dispose();
   }
 
-  String? _required(String? v) =>
-      v == null || v.trim().isEmpty ? '请填写此项' : null;
+  String? _required(String? v) => v == null || v.trim().isEmpty
+      ? trLocale('请填写此项', 'Required')
+      : null;
   Future<void> _save() async {
     if (_busy || !_form.currentState!.validate()) return;
     setState(() {
@@ -286,14 +307,17 @@ class _AccountDialogState extends State<AccountDialog> {
               int.tryParse(_smtpPort.text) == null)) {
         setState(() {
           _advanced = true;
-          _error = '请先补全收信和发信服务器。';
+          _error = trLocale(
+            '请先补全收信和发信服务器。',
+            'Complete incoming and outgoing server settings first.',
+          );
         });
         return;
       }
       if (_protocol == 'JMAP' && _jmap.text.trim().isEmpty) {
         setState(() {
           _advanced = true;
-          _error = '请填写 JMAP 会话地址。';
+          _error = trLocale('请填写 JMAP 会话地址。', 'Enter the JMAP session URL.');
         });
         return;
       }
@@ -354,9 +378,9 @@ class _AccountDialogState extends State<AccountDialog> {
       TextFormField(
         enabled: !_busy,
         controller: host,
-        decoration: const InputDecoration(
-          labelText: '服务器主机名',
-          hintText: '例如 imap.example.com',
+        decoration: InputDecoration(
+          labelText: trLocale('服务器主机名', 'Server host'),
+          hintText: trLocale('例如 imap.example.com', 'e.g. imap.example.com'),
         ),
         onChanged: (_) => _manualConfiguration(),
         validator: _required,
@@ -369,11 +393,13 @@ class _AccountDialogState extends State<AccountDialog> {
               enabled: !_busy,
               controller: port,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: '端口'),
+              decoration: InputDecoration(labelText: trLocale('端口', 'Port')),
               onChanged: (_) => _manualConfiguration(),
               validator: (v) {
                 final p = int.tryParse(v ?? '');
-                return p == null || p < 1 || p > 65535 ? '端口无效' : null;
+                return p == null || p < 1 || p > 65535
+                    ? trLocale('端口无效', 'Invalid port')
+                    : null;
               },
             ),
           ),
@@ -383,7 +409,9 @@ class _AccountDialogState extends State<AccountDialog> {
               key: ValueKey('$title:$security'),
               isExpanded: true,
               initialValue: security,
-              decoration: const InputDecoration(labelText: '连接安全'),
+              decoration: InputDecoration(
+                labelText: trLocale('连接安全', 'Security'),
+              ),
               items: const [
                 DropdownMenuItem(value: 'TLS', child: Text('TLS')),
                 DropdownMenuItem(value: 'STARTTLS', child: Text('STARTTLS')),
@@ -428,7 +456,9 @@ class _AccountDialogState extends State<AccountDialog> {
               ? _provider
               : null,
           isExpanded: true,
-          decoration: const InputDecoration(labelText: '邮箱服务'),
+          decoration: InputDecoration(
+            labelText: trLocale('邮箱服务', 'Mail Provider'),
+          ),
           items: presets
               .map(
                 (p) => DropdownMenuItem(
@@ -451,9 +481,9 @@ class _AccountDialogState extends State<AccountDialog> {
         enabled: !_busy,
         controller: _name,
         maxLength: 100,
-        decoration: const InputDecoration(
-          labelText: '账户名称（可选）',
-          hintText: '留空使用邮箱名称',
+        decoration: InputDecoration(
+          labelText: trLocale('账户名称（可选）', 'Account name (optional)'),
+          hintText: trLocale('留空使用邮箱名称', 'Leave blank to use mailbox name'),
           counterText: '',
         ),
       ),
@@ -461,9 +491,12 @@ class _AccountDialogState extends State<AccountDialog> {
       TextFormField(
         enabled: !_busy,
         controller: _username,
-        decoration: const InputDecoration(
-          labelText: '服务器登录名',
-          helperText: '通常与邮箱地址相同，已自动填写',
+        decoration: InputDecoration(
+          labelText: trLocale('服务器登录名', 'Server username'),
+          helperText: trLocale(
+            '通常与邮箱地址相同，已自动填写',
+            'Usually the same as your email address, auto-filled',
+          ),
         ),
         onChanged: (_) => _manualConfiguration(),
       ),
@@ -472,10 +505,22 @@ class _AccountDialogState extends State<AccountDialog> {
         key: ValueKey('auth:$_auth'),
         initialValue: _auth,
         isExpanded: true,
-        decoration: const InputDecoration(labelText: '授权方式'),
-        items: const [
-          DropdownMenuItem(value: 'PASSWORD', child: Text('密码 / 客户端授权码')),
-          DropdownMenuItem(value: 'OAUTH2', child: Text('OAuth2 访问令牌（手动）')),
+        decoration: InputDecoration(
+          labelText: trLocale('授权方式', 'Authentication'),
+        ),
+        items: [
+          DropdownMenuItem(
+            value: 'PASSWORD',
+            child: Text(
+              trLocale('密码 / 客户端授权码', 'Password / App password'),
+            ),
+          ),
+          DropdownMenuItem(
+            value: 'OAUTH2',
+            child: Text(
+              trLocale('OAuth2 访问令牌（手动）', 'OAuth2 Access Token (Manual)'),
+            ),
+          ),
         ],
         onChanged: _busy
             ? null
@@ -489,15 +534,15 @@ class _AccountDialogState extends State<AccountDialog> {
         TextFormField(
           controller: _jmap,
           enabled: !_busy,
-          decoration: const InputDecoration(
-            labelText: 'JMAP 会话地址',
+          decoration: InputDecoration(
+            labelText: trLocale('JMAP 会话地址', 'JMAP session URL'),
             hintText: 'https://mail.example.com/.well-known/jmap',
           ),
           validator: _required,
         ),
       if (_protocol == 'IMAP_SMTP') ...[
         _endpoint(
-          '收信 · IMAP',
+          trLocale('收信 · IMAP', 'Incoming · IMAP'),
           _imap,
           _imapPort,
           _imapSecurity,
@@ -505,7 +550,7 @@ class _AccountDialogState extends State<AccountDialog> {
         ),
         const SizedBox(height: 20),
         _endpoint(
-          '发信 · SMTP',
+          trLocale('发信 · SMTP', 'Outgoing · SMTP'),
           _smtp,
           _smtpPort,
           _smtpSecurity,
@@ -518,9 +563,12 @@ class _AccountDialogState extends State<AccountDialog> {
         controller: _aliases,
         minLines: 2,
         maxLines: 4,
-        decoration: const InputDecoration(
-          labelText: '其他发信地址（可选）',
-          hintText: '每行一个已由服务商授权的地址',
+        decoration: InputDecoration(
+          labelText: trLocale('其他发信地址（可选）', 'Other sender addresses (optional)'),
+          hintText: trLocale(
+            '每行一个已由服务商授权的地址',
+            'One provider-authorized address per line',
+          ),
         ),
       ),
       const SizedBox(height: 14),
@@ -530,9 +578,12 @@ class _AccountDialogState extends State<AccountDialog> {
         minLines: 2,
         maxLines: 5,
         maxLength: 2000,
-        decoration: const InputDecoration(
-          labelText: '发件签名（可选）',
-          hintText: '写信、回复或转发时将自动附在邮件末尾',
+        decoration: InputDecoration(
+          labelText: trLocale('发件签名（可选）', 'Email signature (optional)'),
+          hintText: trLocale(
+            '写信、回复或转发时将自动附在邮件末尾',
+            'Automatically appended when composing, replying, or forwarding',
+          ),
           counterText: '',
         ),
       ),
@@ -541,17 +592,29 @@ class _AccountDialogState extends State<AccountDialog> {
         contentPadding: EdgeInsets.zero,
         value: _verify,
         onChanged: _busy ? null : (v) => setState(() => _verify = v!),
-        title: const Text('保存前检查收信和发信连接', style: TextStyle(fontSize: 13)),
+        title: Text(
+          trLocale(
+            '保存前检查收信和发信连接',
+            'Verify incoming & outgoing connections before saving',
+          ),
+          style: const TextStyle(fontSize: 13),
+        ),
       ),
       if (_protocol == 'IMAP_SMTP')
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           value: _saveSent,
           onChanged: _busy ? null : (v) => setState(() => _saveSent = v!),
-          title: const Text('额外保存一份到已发送文件夹', style: TextStyle(fontSize: 13)),
-          subtitle: const Text(
-            '仅在服务商不自动保存时开启，避免重复归档。',
-            style: TextStyle(fontSize: 12),
+          title: Text(
+            trLocale('额外保存一份到已发送文件夹', 'Save an extra copy to Sent folder'),
+            style: const TextStyle(fontSize: 13),
+          ),
+          subtitle: Text(
+            trLocale(
+              '仅在服务商不自动保存时开启，避免重复归档。',
+              'Enable only if your provider does not auto-save sent mail.',
+            ),
+            style: const TextStyle(fontSize: 12),
           ),
         ),
     ],
@@ -583,7 +646,9 @@ class _AccountDialogState extends State<AccountDialog> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          widget.account == null ? '连接一个邮箱' : '邮箱连接设置',
+                          widget.account == null
+                              ? trLocale('连接一个邮箱', 'Connect a Mailbox')
+                              : trLocale('邮箱连接设置', 'Mailbox Settings'),
                           style: Theme.of(context).textTheme.titleLarge
                               ?.copyWith(fontSize: 21),
                         ),
@@ -591,14 +656,17 @@ class _AccountDialogState extends State<AccountDialog> {
                       IconButton(
                         onPressed: _busy ? null : () => Navigator.pop(context),
                         icon: const Icon(Icons.close, size: 20),
-                        tooltip: '关闭',
+                        tooltip: trLocale('关闭', 'Close'),
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    '输入邮箱地址，信屿会自动配置连接。',
-                    style: TextStyle(fontSize: 13, color: muted),
+                  Text(
+                    trLocale(
+                      '输入邮箱地址，信屿会自动配置连接。',
+                      'Enter your email address and MailIsle will configure the connection.',
+                    ),
+                    style: const TextStyle(fontSize: 13, color: muted),
                   ),
                   const SizedBox(height: 22),
                   Flexible(
@@ -615,17 +683,20 @@ class _AccountDialogState extends State<AccountDialog> {
                               textInputAction: TextInputAction.next,
                               autocorrect: false,
                               enableSuggestions: false,
-                              decoration: const InputDecoration(
-                                labelText: '邮箱地址',
+                              decoration: InputDecoration(
+                                labelText: trLocale('邮箱地址', 'Email Address'),
                                 hintText: 'name@example.com',
-                                prefixIcon: Icon(
+                                prefixIcon: const Icon(
                                   Icons.alternate_email,
                                   size: 20,
                                 ),
                               ),
                               validator: (v) => _validEmail((v ?? '').trim())
                                   ? null
-                                  : '请输入完整的邮箱地址',
+                                  : trLocale(
+                                      '请输入完整的邮箱地址',
+                                      'Enter a valid email address',
+                                    ),
                               onChanged: _emailChanged,
                             ),
                             if (_discovering || _discoveryNote != null) ...[
@@ -662,7 +733,10 @@ class _AccountDialogState extends State<AccountDialog> {
                                     Expanded(
                                       child: Text(
                                         _discovering
-                                            ? '正在识别邮箱…'
+                                            ? trLocale(
+                                                '正在识别邮箱…',
+                                                'Detecting mail provider…',
+                                              )
                                             : _discoveryNote!,
                                         style: const TextStyle(
                                           fontSize: 12,
@@ -683,17 +757,28 @@ class _AccountDialogState extends State<AccountDialog> {
                               autocorrect: false,
                               decoration: InputDecoration(
                                 labelText: _auth == 'OAUTH2'
-                                    ? '访问令牌'
-                                    : '密码 / 授权码',
+                                    ? trLocale('访问令牌', 'Access Token')
+                                    : trLocale(
+                                        '密码 / 授权码',
+                                        'Password / App Password',
+                                      ),
                                 helperText: widget.account == null
-                                    ? 'QQ、网易等邮箱请使用客户端授权码'
-                                    : '留空保留原凭据；修改连接后需重新填写',
+                                    ? trLocale(
+                                        'QQ、网易等邮箱请使用客户端授权码',
+                                        'Use an app password for QQ, NetEase, etc.',
+                                      )
+                                    : trLocale(
+                                        '留空保留原凭据；修改连接后需重新填写',
+                                        'Leave blank to keep existing credentials; re-enter if connection changes',
+                                      ),
                                 helperMaxLines: 2,
                                 suffixIcon: IconButton(
                                   onPressed: () => setState(
                                     () => _showSecret = !_showSecret,
                                   ),
-                                  tooltip: _showSecret ? '隐藏授权码' : '显示授权码',
+                                  tooltip: _showSecret
+                                      ? trLocale('隐藏授权码', 'Hide secret')
+                                      : trLocale('显示授权码', 'Show secret'),
                                   icon: Icon(
                                     _showSecret
                                         ? Icons.visibility_off_outlined
@@ -705,7 +790,7 @@ class _AccountDialogState extends State<AccountDialog> {
                               validator: (v) =>
                                   widget.account == null &&
                                       (v == null || v.isEmpty)
-                                  ? '请输入授权凭据'
+                                  ? trLocale('请输入授权凭据', 'Enter credentials')
                                   : null,
                             ),
                             if (provider != null &&
@@ -725,9 +810,12 @@ class _AccountDialogState extends State<AccountDialog> {
                             TextButton.icon(
                               onPressed: _busy ? null : _oauth,
                               icon: const Icon(Icons.open_in_new, size: 16),
-                              label: const Text(
-                                'Gmail / Outlook：浏览器安全授权',
-                                style: TextStyle(fontSize: 12),
+                              label: Text(
+                                trLocale(
+                                  'Gmail / Outlook：浏览器安全授权',
+                                  'Gmail / Outlook: Secure Browser OAuth',
+                                ),
+                                style: const TextStyle(fontSize: 12),
                               ),
                             ),
                             Row(
@@ -749,7 +837,15 @@ class _AccountDialogState extends State<AccountDialog> {
                                       size: 17,
                                     ),
                                     label: Text(
-                                      _advanced ? '收起更多选项' : '手动配置与更多选项',
+                                      _advanced
+                                          ? trLocale(
+                                              '收起更多选项',
+                                              'Hide advanced options',
+                                            )
+                                          : trLocale(
+                                              '手动配置与更多选项',
+                                              'Manual setup & more options',
+                                            ),
                                       style: const TextStyle(fontSize: 12),
                                     ),
                                   ),
@@ -765,9 +861,9 @@ class _AccountDialogState extends State<AccountDialog> {
                                             );
                                           }
                                         : null,
-                                    child: const Text(
-                                      '自动识别',
-                                      style: TextStyle(fontSize: 12),
+                                    child: Text(
+                                      trLocale('自动识别', 'Auto-detect'),
+                                      style: const TextStyle(fontSize: 12),
                                     ),
                                   ),
                               ],
@@ -801,17 +897,27 @@ class _AccountDialogState extends State<AccountDialog> {
                         : const Icon(Icons.link, size: 18),
                     label: Text(
                       _busy
-                          ? (_verify ? '正在检查连接…' : '正在保存…')
+                          ? (_verify
+                                ? trLocale('正在检查连接…', 'Checking connection…')
+                                : trLocale('正在保存…', 'Saving…'))
                           : widget.account == null
-                          ? '连接邮箱'
-                          : '保存邮箱',
+                          ? trLocale('连接邮箱', 'Connect Mailbox')
+                          : trLocale('保存邮箱', 'Save Mailbox'),
                     ),
                   ),
                   if (!_advanced)
                     Padding(
                       padding: const EdgeInsets.only(top: 10),
                       child: Text(
-                        _verify ? '连接时自动检查收信与发信' : '已关闭连接检查，可在更多选项中开启',
+                        _verify
+                            ? trLocale(
+                                '连接时自动检查收信与发信',
+                                'Automatically checks incoming & outgoing mail on connect',
+                              )
+                            : trLocale(
+                                '已关闭连接检查，可在更多选项中开启',
+                                'Connection check is off; enable it in advanced options',
+                              ),
                         textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 11, color: muted),
                       ),

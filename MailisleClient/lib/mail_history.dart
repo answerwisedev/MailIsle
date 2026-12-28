@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'api_client.dart';
 import 'app_state.dart';
+import 'locale.dart';
 import 'models.dart';
 
 class MailHistory {
@@ -104,7 +105,10 @@ class MailHistory {
         }
       } on TypeError {
         if (!active()) return;
-        errors[id] = '${account.email}：历史搜索返回的数据无效，请重试';
+        errors[id] = trLocale(
+          '${account.email}：历史搜索返回的数据无效，请重试',
+          '${account.email}: History search returned invalid data. Please try again',
+        );
       } on ApiFailure catch (e) {
         if (!active()) return;
         if (e.status == 409) _pending[id] = {};

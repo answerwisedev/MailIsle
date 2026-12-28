@@ -10,10 +10,12 @@ import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
+import 'locale.dart';
 import 'models.dart';
 
 const maxMailMediaBytes = 10 * 1024 * 1024;
-const _previewLimitExceeded = MailPreviewLimitExceeded();
+MailPreviewLimitExceeded get _previewLimitExceeded =>
+    MailPreviewLimitExceeded();
 const _backgroundEmbeddedImageThreshold = 256 * 1024;
 // The HTML parser also accepts the legacy <image> spelling.
 final _imageTag = RegExp(
@@ -90,7 +92,7 @@ String safeAttachmentName(String value) {
 }
 
 String attachmentSize(int size) => size < 0
-    ? '大小未知'
+    ? trLocale('大小未知', 'Unknown size')
     : size < 1024
     ? '$size B'
     : size < 1024 * 1024
@@ -143,7 +145,9 @@ class MailImageAsset {
     ),
     _ => ('bin', 'application/octet-stream'),
   };
-  final label = image.label.trim().isEmpty ? '邮件图片' : image.label;
+  final label = image.label.trim().isEmpty
+      ? trLocale('邮件图片', 'Email image')
+      : image.label;
   final name =
       label.toLowerCase().endsWith('.$extension') ||
           (extension == 'jpg' && label.toLowerCase().endsWith('.jpeg'))
@@ -165,7 +169,9 @@ bool isMailDataImage(String source) => _mailDataImage.hasMatch(source);
 
 Uint8List _decodeEmbeddedImage(String source) {
   final match = _mailDataImage.firstMatch(source);
-  if (match == null) throw const ApiFailure('图片地址不可用');
+  if (match == null) {
+    throw ApiFailure(trLocale('图片地址不可用', 'Image URL is unavailable'));
+  }
   const marker = 'base64,';
   if (source.startsWith(marker, match.end - marker.length)) {
     try {
@@ -309,7 +315,8 @@ List<MailImageAsset> _collectMailImages(
 }
 
 class MailPreviewLimitExceeded extends ApiFailure {
-  const MailPreviewLimitExceeded() : super('文件超过预览限制（10 MB）');
+  MailPreviewLimitExceeded()
+    : super(trLocale('文件超过预览限制（10 MB）', 'File exceeds preview limit (10 MB)'));
 }
 
 class MailAttachmentRequest {
@@ -379,11 +386,13 @@ class MailAttachmentRequest {
     _readers.clear();
   }
 
-  void cancel({ApiFailure reason = const ApiFailure('请求已取消')}) {
+  void cancel({ApiFailure? reason}) {
     if (_completion.isCompleted) return;
     _abort.complete();
     // Release readers even if the loader takes longer to acknowledge cancellation.
-    _completion.completeError(reason);
+    _completion.completeError(
+      reason ?? ApiFailure(trLocale('请求已取消', 'Request cancelled')),
+    );
   }
 }
 
@@ -583,7 +592,7 @@ class MailMediaSession {
     Completer<void>? lifetime,
   }) {
     if (lifetime?.isCompleted == true) {
-      return Future.error(const ApiFailure('请求已取消'));
+      return Future.error(ApiFailure(trLocale('请求已取消', 'Request cancelled')));
     }
     final key = _fileKey(file);
     final preview = _cache[key];
@@ -605,7 +614,7 @@ class MailMediaSession {
     Completer<void>? lifetime,
   ) {
     if (lifetime?.isCompleted == true) {
-      return Future.error(const ApiFailure('请求已取消'));
+      return Future.error(ApiFailure(trLocale('请求已取消', 'Request cancelled')));
     }
     final saved = _savedBytes(key);
     if (saved != null) return Future.value(saved);
@@ -672,7 +681,7 @@ class MailMediaSession {
 
     Future<Uint8List> start() {
       if (lifetime.isCompleted) {
-        return Future.error(const ApiFailure('请求已取消'));
+        return Future.error(ApiFailure(trLocale('请求已取消', 'Request cancelled')));
       }
       if (hasDownload()) return load();
       final slot = _activeThumbnails[key] = Object();
@@ -694,7 +703,7 @@ class MailMediaSession {
       final waiting = _waitingThumbnails[key];
       if (waiting == null || !waiting.remove(resume)) return;
       if (waiting.isEmpty) _waitingThumbnails.remove(key);
-      result.completeError(const ApiFailure('请求已取消'));
+      result.completeError(ApiFailure(trLocale('请求已取消', 'Request cancelled')));
     });
     return result.future;
   }
@@ -706,7 +715,11 @@ class MailMediaSession {
   }) {
     if (asset.attachment != null) return file(asset.attachment!, until: until);
     if (asset.external) {
-      if (!allowExternal) return Future.error(const ApiFailure('请先加载外部图片'));
+      if (!allowExternal) {
+        return Future.error(
+          ApiFailure(trLocale('请先加载外部图片', 'Please load external images first')),
+        );
+      }
       return _load(
         asset.source,
         () => MailAttachmentRequest((abort) {
@@ -748,14 +761,20 @@ Future<Uint8List> fetchPublicMailImage(Uri uri, Future<void> cancelled) async {
       ..headers['Accept'] =
           'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8';
     final response = await client.send(req);
-    if (response.statusCode != 200) throw const ApiFailure('图片加载失败');
+    if (response.statusCode != 200) {
+      throw ApiFailure(trLocale('图片加载失败', 'Failed to load image'));
+    }
     if ((response.contentLength ?? 0) > maxMailMediaBytes) {
-      throw const ApiFailure('图片超过预览限制（10 MB）');
+      throw ApiFailure(
+        trLocale('图片超过预览限制（10 MB）', 'Image exceeds preview limit (10 MB)'),
+      );
     }
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in response.stream) {
       if (bytes.length + chunk.length > maxMailMediaBytes) {
-        throw const ApiFailure('图片超过预览限制（10 MB）');
+        throw ApiFailure(
+          trLocale('图片超过预览限制（10 MB）', 'Image exceeds preview limit (10 MB)'),
+        );
       }
       bytes.add(chunk);
     }
@@ -765,7 +784,9 @@ Future<Uint8List> fetchPublicMailImage(Uri uri, Future<void> cancelled) async {
   try {
     return await load().timeout(
       const Duration(seconds: 25),
-      onTimeout: () => throw const ApiFailure('图片加载超时，请重试'),
+      onTimeout: () => throw ApiFailure(
+        trLocale('图片加载超时，请重试', 'Image loading timed out. Please try again'),
+      ),
     );
   } finally {
     abort.complete();
@@ -781,7 +802,7 @@ bool _hasUtf16Bom(Uint8List bytes) =>
 ({String text, bool truncated}) decodeAttachmentTextPreview(Uint8List bytes) {
   const limit = 200000;
   final utf16 = _hasUtf16Bom(bytes);
-  if (utf16 && bytes.length.isOdd) throw const FormatException('文本编码不完整');
+  if (utf16 && bytes.length.isOdd) throw FormatException(trLocale('文本编码不完整', 'Incomplete text encoding'));
   // Leave room for a BOM and a full code point at the preview boundary.
   var end = min(bytes.length, utf16 ? (limit + 3) * 2 : (limit + 4) * 3);
   if (!utf16 && end < bytes.length) {
@@ -806,7 +827,7 @@ bool _hasUtf16Bom(Uint8List bytes) =>
 String decodeAttachmentText(Uint8List bytes) {
   String text;
   if (_hasUtf16Bom(bytes)) {
-    if (bytes.length.isOdd) throw const FormatException('文本编码不完整');
+    if (bytes.length.isOdd) throw FormatException(trLocale('文本编码不完整', 'Incomplete text encoding'));
     final endian = bytes[0] == 0xff ? Endian.little : Endian.big;
     if (endian == Endian.host && bytes.offsetInBytes.isEven) {
       text = String.fromCharCodes(Uint16List.sublistView(bytes, 2));
@@ -820,7 +841,9 @@ String decodeAttachmentText(Uint8List bytes) {
     }
   } else {
     if (bytes.take(4096).contains(0)) {
-      throw const FormatException('此文件不适合按文本预览');
+      throw FormatException(
+        trLocale('此文件不适合按文本预览', 'This file cannot be previewed as text'),
+      );
     }
     text = utf8.decode(bytes);
   }
