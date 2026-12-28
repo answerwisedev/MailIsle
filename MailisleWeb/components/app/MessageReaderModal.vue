@@ -843,7 +843,7 @@ async function handlePreview(att: AttachmentView) {
           {{ preferPlainText ? 'HTML' : t('Plain Text', '纯文本') }}
         </button>
         <button
-          v-if="ui.isDark && detail.bodyHtml && !preferPlainText"
+          v-if="ui.isDark.value && detail.bodyHtml && !preferPlainText"
           type="button"
           class="rounded-lg border px-2.5 py-1.5 font-medium"
           :class="forceLightCanvas ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
@@ -1229,7 +1229,7 @@ async function handlePreview(att: AttachmentView) {
           <div
             v-if="!preferPlainText && sanitized.html"
             class="mail-html-body overflow-x-auto leading-relaxed text-[#142e2a]"
-            :class="{ 'mail-light-paper': forceLightCanvas && ui.isDark }"
+            :class="{ 'mail-light-paper': forceLightCanvas && ui.isDark.value }"
             :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
             v-html="sanitized.html"
           />
