@@ -19,7 +19,7 @@ useHead({
     <h1>Privacy Policy · 隐私与数据</h1>
     <p class="lead">
       Effective Date / 生效日期: December 12, 2026 · Operator / 运营方: Hefei Answer Zhiqi Network Technology Co., Ltd. (MailIsle) · Contact / 联系邮箱:
-      <a href="mailto:feedback@answer.ac.cn">feedback@answer.ac.cn</a>
+      <a href="mailto:support@mailisle.com">support@mailisle.com</a>
     </p>
 
     <section>
@@ -84,7 +84,7 @@ useHead({
       <h2>5. Contact Us / 联系我们</h2>
       <p>
         For privacy inquiries, data export, or deletion requests, please email
-        <a href="mailto:feedback@answer.ac.cn">feedback@answer.ac.cn</a>.
+        <a href="mailto:support@mailisle.com">support@mailisle.com</a>.
       </p>
     </section>
   </main>

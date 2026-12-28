@@ -19,7 +19,7 @@ useHead({
     <h1>Support &amp; Help · 技术支持</h1>
     <p class="lead">
       Need help with MailIsle on iOS, macOS, Android, HarmonyOS, or Web? Reach us anytime at
-      <a href="mailto:feedback@answer.ac.cn">feedback@answer.ac.cn</a>
+      <a href="mailto:support@mailisle.com">support@mailisle.com</a>
       or open an issue on
       <a href="https://github.com/answerwisedev/MailIsle/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.
     </p>
@@ -50,7 +50,7 @@ useHead({
       </p>
       <p>
         If you cannot sign in and want us to manually process a deletion request, email
-        <a href="mailto:feedback@answer.ac.cn">feedback@answer.ac.cn</a>
+        <a href="mailto:support@mailisle.com">support@mailisle.com</a>
         with your MailIsle username.
       </p>
     </section>
