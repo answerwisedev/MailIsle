@@ -104,6 +104,7 @@ class MessageReader extends StatefulWidget {
 
 class _MessageReaderState extends State<MessageReader> {
   bool _html = true;
+  bool _forceLightCanvas = false;
   bool _deleting = false;
   bool _unsubscribing = false;
   bool _rsvping = false;
@@ -1397,6 +1398,24 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                           size: 20,
                         ),
                       ),
+                      if (Theme.of(context).brightness == Brightness.dark &&
+                          mail.bodyHtml != null &&
+                          _html)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => setState(
+                            () => _forceLightCanvas = !_forceLightCanvas,
+                          ),
+                          tooltip: _forceLightCanvas
+                              ? trLocale('恢复深色背景', 'Return to dark canvas')
+                              : trLocale('浅色底阅读原文', 'Read on light canvas'),
+                          icon: Icon(
+                            _forceLightCanvas
+                                ? Icons.dark_mode_outlined
+                                : Icons.wb_sunny_outlined,
+                            size: 19,
+                          ),
+                        ),
                       if (state != null && wide)
                         PopupMenuButton<double>(
                           tooltip: trCode(
@@ -2325,14 +2344,48 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                         fontScale = 1.0;
                                       }
                                       if (plain == null) {
+                                        final htmlBody = MailHtmlBody(
+                                          key: ValueKey(m.id),
+                                          mail: displayMail,
+                                        );
+                                        final useLightPaper =
+                                            Theme.of(bodyCtx).brightness ==
+                                                Brightness.dark &&
+                                            _forceLightCanvas;
                                         return MediaQuery(
                                           data: MediaQuery.of(bodyCtx).copyWith(
                                             textScaler: TextScaler.linear(fontScale),
                                           ),
-                                          child: MailHtmlBody(
-                                            key: ValueKey(m.id),
-                                            mail: displayMail,
-                                          ),
+                                          child: useLightPaper
+                                              ? Theme(
+                                                  data: mailTheme(),
+                                                  child: Container(
+                                                    width: double.infinity,
+                                                    padding:
+                                                        const EdgeInsets.all(16),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.white,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            12,
+                                                          ),
+                                                      border: Border.all(
+                                                        color: const Color(
+                                                          0xFFD4DED5,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    child:
+                                                        DefaultTextStyle.merge(
+                                                          style:
+                                                              const TextStyle(
+                                                                color: ink,
+                                                              ),
+                                                          child: htmlBody,
+                                                        ),
+                                                  ),
+                                                )
+                                              : htmlBody,
                                         );
                                       }
                                       return Text(

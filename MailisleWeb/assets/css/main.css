@@ -246,6 +246,17 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
   color: #e4efe9 !important;
   border-color: #2f453d !important;
 }
+.mailisle-dark .mail-light-paper {
+  color-scheme: light;
+  background-color: #ffffff !important;
+  color: #142e2a !important;
+  padding: 1.1rem 1.25rem;
+  border-radius: 0.75rem;
+  border: 1px solid #d4ded5 !important;
+}
+.mailisle-dark .mail-light-paper a {
+  color: #145a46 !important;
+}
 
 @media print {
   header, aside, nav, button, .no-print {

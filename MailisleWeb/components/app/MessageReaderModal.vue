@@ -42,7 +42,9 @@ const mail = useMailStore()
 const { t, isZh } = useI18n()
 
 const showExternalImages = ref(true)
+const ui = useUiPrefs()
 const preferPlainText = ref(false)
+const forceLightCanvas = ref(false)
 const cidBlobUrls = ref<Record<string, string>>({})
 const downloadingPart = ref<string | null>(null)
 const previewAttachment = ref<{ name: string; url: string; kind: 'image' | 'pdf' } | null>(null)
@@ -577,6 +579,7 @@ async function loadCidImages(detail: MessageDetail) {
   revokeBlobUrls()
   showExternalImages.value = true
   preferPlainText.value = !detail.bodyHtml
+  forceLightCanvas.value = false
   confirmDelete.value = false
 
   const inlineImages = (detail.attachments || []).filter(
@@ -838,6 +841,16 @@ async function handlePreview(att: AttachmentView) {
           @click="preferPlainText = !preferPlainText"
         >
           {{ preferPlainText ? 'HTML' : t('Plain Text', '纯文本') }}
+        </button>
+        <button
+          v-if="ui.isDark && detail.bodyHtml && !preferPlainText"
+          type="button"
+          class="rounded-lg border px-2.5 py-1.5 font-medium"
+          :class="forceLightCanvas ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+          :title="forceLightCanvas ? t('Return to dark canvas', '恢复深色背景') : t('Read HTML email on a light canvas', '浅色底阅读原文')"
+          @click="forceLightCanvas = !forceLightCanvas"
+        >
+          {{ forceLightCanvas ? t('Dark Canvas', '恢复深底') : t('Light Canvas', '浅底阅读') }}
         </button>
         <div class="inline-flex items-center rounded-lg border border-[#c3d3c6] bg-white">
           <button
@@ -1216,6 +1229,7 @@ async function handlePreview(att: AttachmentView) {
           <div
             v-if="!preferPlainText && sanitized.html"
             class="mail-html-body overflow-x-auto leading-relaxed text-[#142e2a]"
+            :class="{ 'mail-light-paper': forceLightCanvas && ui.isDark }"
             :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
             v-html="sanitized.html"
           />
