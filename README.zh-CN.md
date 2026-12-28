@@ -85,9 +85,9 @@
 | :--- | :--- | :--- |
 | **iOS & macOS** | Flutter | 已上架 [App Store](https://apps.apple.com/app/id6846308443) — APNs 后台推送、macOS 原生桌面横幅与 Dock 未读角标、深浅主题自适应 |
 | **Android** | Flutter | 已上架 [Google Play](https://play.google.com/store/apps/details?id=ac.answer.mailisle) 与 [GitHub Release APK](https://github.com/answerwisedev/MailIsle/releases/latest) — FCM 推送支持、左滑归档 + 3 秒撤销、Material 3 响应式布局 |
-| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — 可拖拽三栏工作台、完整键盘快捷键、右键上下文菜单 |
+| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Windows `.exe` 安装向导与便携 `.zip`、Linux `.tar.gz`、可拖拽三栏工作台、完整键盘快捷键 |
 | **HarmonyOS** | Flutter | 原生 HMS Push Kit 推送接入与多端共享 UI |
-| **Web (`/app`)** | Nuxt 3 | SSR 官网与合规页 + CSR 全功能网页邮箱，支持剪贴板粘图与拖拽附件 |
+| **Web (`/app`)** | Nuxt 3 | SSR 官网与合规页 + 中英双语全功能网页邮箱（支持 Google/Apple 登录、深色模式与浅底阅读、拖拽附件） |
 
 | 协议 / 服务商 | 支持情况 |
 | :--- | :--- |
@@ -143,6 +143,24 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
 
 - **Web 端**：`http://127.0.0.1:3000`
 - **后端 API**：`http://127.0.0.1:8086`
+
+<details>
+<summary><b>生产 HTTPS 反向代理（Caddy）与可选 Google / Apple 登录配置</b></summary>
+
+<br />
+
+```caddy
+mail.example.com {
+  reverse_proxy 127.0.0.1:3000
+}
+api.mail.example.com {
+  reverse_proxy 127.0.0.1:8086
+}
+```
+
+如需在自托管实例开启 **Google 登录** 与 **Apple 登录**，参考 [`deploy/application-local.properties.example`](deploy/application-local.properties.example) 配置 `MAILISLE_AUTH_SOCIAL_GOOGLE_*` 与 `MAILISLE_AUTH_SOCIAL_APPLE_*` 环境变量即可。
+
+</details>
 
 > 生产 HTTPS 反向代理、MySQL 接入与镜像构建见 **[docs/cnb-deployment.md](docs/cnb-deployment.md)**。
 
@@ -242,6 +260,6 @@ scripts/          本地启动与三端一键校验脚本
 
 ## 🤝 参与贡献与开源协议
 
-欢迎提交 Issue、PR 或功能建议，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
+欢迎在 [GitHub Issues](https://github.com/answerwisedev/MailIsle/issues) 提交反馈、PR 或功能建议，也可发邮件至 [support@mailisle.com](mailto:support@mailisle.com)。详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 
 本项目基于 **[Apache-2.0 协议](LICENSE)** 开源 · [第三方许可说明](third-party/README.md)。

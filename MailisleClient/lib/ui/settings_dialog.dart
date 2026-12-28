@@ -27,7 +27,7 @@ class SettingsDialog extends StatefulWidget {
   State<SettingsDialog> createState() => _SettingsDialogState();
 }
 
-const _currentAppVersion = '1.0.3';
+const _currentAppVersion = '1.0.4';
 
 bool _isNewerVersion(String latestTag, String current) {
   List<int> parse(String raw) => raw
