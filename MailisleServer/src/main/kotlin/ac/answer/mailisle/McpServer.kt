@@ -527,3 +527,22 @@ class McpController(
         "error" to mapOf("code" to code, "message" to message),
     )
 }
+
+@RestController
+class WellKnownGlamaController(private val properties: MailProperties) {
+    @GetMapping(
+        "/.well-known/glama.json",
+        "/api/v1/mcp/.well-known/glama.json",
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    fun glamaClaim(): ResponseEntity<Map<String, String>> {
+        val token = properties.glamaClaimToken.trim()
+        if (token.isEmpty()) return ResponseEntity.notFound().build()
+        return ResponseEntity.ok(
+            mapOf(
+                "\$schema" to "https://glama.ai/mcp/schemas/connector.json",
+                "claim" to token,
+            ),
+        )
+    }
+}

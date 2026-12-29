@@ -29,4 +29,5 @@ data class MailProperties(
     val allowPrivateMailHosts: Boolean = false,
     val allowInsecureMail: Boolean = false,
     val allowRegistration: Boolean = false,
+    val glamaClaimToken: String = "",
 )

@@ -11,6 +11,7 @@ import 'account_dialog.dart';
 import 'account_security_dialog.dart';
 import 'mail_check_dialog.dart';
 import 'mail_storage_dialog.dart';
+import 'mcp_tokens_dialog.dart';
 import 'productivity_dialog.dart';
 import 'push_settings_dialog.dart';
 import 'theme.dart';
@@ -646,6 +647,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   Wrap(
                     spacing: 4,
                     children: [
+                      TextButton(
+                        onPressed: () => showMcpTokensDialog(context),
+                        child: Text(t('AI / MCP 接入', 'AI / MCP Access')),
+                      ),
                       TextButton(
                         onPressed: () => showAccountSecurity(context),
                         child: Text(t('账户安全', 'Account Security')),

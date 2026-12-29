@@ -38,5 +38,18 @@ class MailHtmlTest {
         val document = Jsoup.parse(mailHtml("<style>p.card{margin-top:40px}*{margin:0}</style><p class='card' style='padding:10px 20px;padding-left:30px'>正文</p>"))
         assertThat(document.selectFirst("p")!!.attr("style")).contains("margin-top:40px","margin-bottom:0","padding-top:10px","padding-right:20px","padding-left:30px")
     }
+    @Test fun `extractCleanMailSnippet strips logo alt lines, dividers, URLs, and hidden preheaders`() {
+        val textSnippet = extractCleanMailSnippet(
+            "MicrosoftEdge horizontal logo\nYour product, LeafRead Web Clipper, is now available\n=========================\n[image: badge] https://example.com/track\n> quoted old text",
+            null,
+        )
+        assertThat(textSnippet).isEqualTo("Your product, LeafRead Web Clipper, is now available")
+
+        val htmlSnippet = extractCleanMailSnippet(
+            null,
+            """<html><body><div style="display:none">Hidden preheader</div><img alt="Brand Logo" src="https://x.test/a.png"><p>Hello from MailIsle</p><p>--------</p></body></html>""",
+        )
+        assertThat(htmlSnippet).isEqualTo("Hello from MailIsle")
+    }
 
 }

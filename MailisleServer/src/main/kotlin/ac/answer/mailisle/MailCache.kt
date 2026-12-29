@@ -603,21 +603,8 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
     }
 
-    private fun extractMailSnippet(bodyText: String?, bodyHtml: String?): String? {
-        val raw = bodyText?.takeIf { it.isNotBlank() }
-            ?: bodyHtml?.takeIf { it.isNotBlank() }?.let { org.jsoup.Jsoup.parse(it).text() }
-            ?: return null
-        val cleaned = raw
-            .replace(Regex("[\u034F\u200B-\u200F\uFEFF\u00AD\u061C]"), "")
-            .lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith(">") }
-            .joinToString(" ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (cleaned.isEmpty()) return null
-        return if (cleaned.length <= 160) cleaned else cleaned.take(159).trimEnd() + "…"
-    }
+    private fun extractMailSnippet(bodyText: String?, bodyHtml: String?): String? =
+        extractCleanMailSnippet(bodyText, bodyHtml)
 
     private fun writeSummary(account: StoredAccount, input: MessageSummary, keys: CacheKeys,
         previous: Map<String,PreviousMail>, detail: MessageDetail? = null, notifyNewMail: Boolean = false, processRules: Boolean = false): CachedMail {
@@ -1072,5 +1059,42 @@ class ContactIndexBackfill(private val cache: MailCache) : ApplicationRunner {
         val indexed = cache.indexMissingContacts()
         if (indexed > 0) log.info("Indexed contacts for {} cached messages",indexed)
     }
+}
+
+private val SNIPPET_INVISIBLE_CHARS = Regex("[\u034F\u200B-\u200F\uFEFF\u00AD\u061C]")
+private val SNIPPET_DIVIDER_LINE = Regex("^[=\\-_~*•·━─═+|:#]{3,}$")
+private val SNIPPET_INLINE_DIVIDERS = Regex("[=\\-_~*━─═]{4,}")
+private val SNIPPET_BRACKET_IMAGE = Regex("\\[(?:image|cid|logo|icon|img)[^\\]]*\\]", RegexOption.IGNORE_CASE)
+private val SNIPPET_BARE_URL = Regex("<?https?://[^\\s>]+>?", RegexOption.IGNORE_CASE)
+private val SNIPPET_LOGO_ALT_LINE = Regex("^[\\w\\s.&-]{1,40}\\b(?:horizontal\\s+)?(?:logo|wordmark|banner|header\\s+image|brand\\s+icon)\\.?$", RegexOption.IGNORE_CASE)
+private val SNIPPET_HIDDEN_STYLE = Regex("(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|opacity\\s*:\\s*0(?:\\D|$)|max-height\\s*:\\s*0(?:px|em|rem|%)?(?:;|\\s|$)|font-size\\s*:\\s*0(?:px|pt|em|rem)?(?:;|\\s|$))", RegexOption.IGNORE_CASE)
+
+internal fun extractCleanMailSnippet(bodyText: String?, bodyHtml: String?): String? {
+    val raw = bodyText?.takeIf { it.isNotBlank() }
+        ?: bodyHtml?.takeIf { it.isNotBlank() }?.let { html ->
+            val doc = org.jsoup.Jsoup.parse(html)
+            doc.select("style,script,head,title,noscript,img,svg").remove()
+            doc.select("[style]").filter { el -> SNIPPET_HIDDEN_STYLE.containsMatchIn(el.attr("style")) }.forEach { it.remove() }
+            doc.body()?.text() ?: doc.text()
+        }
+        ?: return null
+    val cleaned = raw
+        .replace(SNIPPET_INVISIBLE_CHARS, "")
+        .lines()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotEmpty() &&
+                !line.startsWith(">") &&
+                !SNIPPET_DIVIDER_LINE.matches(line) &&
+                !SNIPPET_LOGO_ALT_LINE.matches(line)
+        }
+        .joinToString(" ")
+        .replace(SNIPPET_BRACKET_IMAGE, " ")
+        .replace(SNIPPET_BARE_URL, " ")
+        .replace(SNIPPET_INLINE_DIVIDERS, " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    if (cleaned.isEmpty()) return null
+    return if (cleaned.length <= 160) cleaned else cleaned.take(159).trimEnd() + "…"
 }
 
