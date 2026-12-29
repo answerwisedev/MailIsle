@@ -1595,4 +1595,31 @@ class MailTransportTest {
         assertThat(unread.single().snippet).contains("较早的未读正文预览")
     }
 
+    @Test fun `stale UIDVALIDITY detaches expired folder generation and folder sync refreshes valid IDs`() {
+        val repository = AccountRepository(fixtureJdbc,jacksonObjectMapper())
+        repository.save(account,updating=false)
+        val mail = MailService(repository,GatewayRegistry(listOf(gateway)),ids,cache)
+        connectedStore().use { store -> store.getFolder("Trash").create(Folder.HOLDS_MESSAGES) }
+
+        val live = gateway.messages(account,"INBOX",10).single()
+        val liveLocator = ids.decode(live.id)
+        val staleId = ids.encode(liveLocator.copy(uidValidity=liveLocator.uidValidity + 99))
+        cache.upsert(account,live.copy(id=staleId,subject="过期标识邮件"))
+
+        assertThat(cache.search(account.ownerId,"过期标识",account.view.id)).hasSize(1)
+
+        assertThatThrownBy { mail.trash(account.ownerId,staleId) }
+            .isInstanceOf(RemoteMessageMissing::class.java)
+            .hasMessageContaining("标识已变化")
+
+        // The expired UIDVALIDITY generation is detached so search no longer returns dead IDs.
+        assertThat(cache.search(account.ownerId,"过期标识",account.view.id)).isEmpty()
+
+        // Syncing the folder restores the live message ID so trash succeeds.
+        val synced = mail.inbox(account.ownerId,account.view.id,"INBOX",20)
+        assertThat(synced.failures).isEmpty()
+        assertThat(synced.messages.map { it.id }).contains(live.id)
+        mail.trash(account.ownerId,live.id)
+    }
+
 }

@@ -61,6 +61,20 @@ class McpController(
             ),
         ),
         ToolDef(
+            name = "sync_folder",
+            scope = ApiTokenScopes.READ,
+            description = "Force a live sync of a mailbox folder from the remote IMAP/JMAP server into MailIsle's cache and return refreshed messages with up-to-date IDs. Call this when an operation fails with a stale UIDValidity / changed identifier error (409) or to refresh non-INBOX folders such as Archive or Sent.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("accountId"),
+                "properties" to mapOf(
+                    "accountId" to mapOf("type" to "string", "description" to "Mailbox account ID from list_accounts."),
+                    "folder" to mapOf("type" to "string", "description" to "Folder path to sync (default 'INBOX'; e.g. 'Archive', 'Sent', '[Gmail]/All Mail')."),
+                    "limit" to mapOf("type" to "integer", "description" to "Max recent messages to sync and return (1-100, default 50)."),
+                ),
+            ),
+        ),
+        ToolDef(
             name = "search_emails",
             scope = ApiTokenScopes.READ,
             description = "Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).",
@@ -261,7 +275,7 @@ class McpController(
                         "protocolVersion" to MCP_PROTOCOL_VERSION,
                         "capabilities" to mapOf("tools" to mapOf("listChanged" to false)),
                         "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.0"),
-                        "instructions" to "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft over send_email unless the user explicitly asked to send.",
+                        "instructions" to "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft over send_email unless the user explicitly asked to send. If an action fails because server message identifiers changed (stale UIDValidity), call sync_folder for that accountId and folder, then retry with the refreshed message IDs.",
                     ),
                 ),
             )
@@ -321,6 +335,19 @@ class McpController(
             val limit = args.path("limit").asInt(20).coerceIn(1, 50)
             val view = mail.cachedInbox(ownerId, accountId, "INBOX", limit)
             mapOf("messages" to view.messages.map(::compactSummary), "failures" to view.failures)
+        }
+        "sync_folder" -> {
+            val accountId = requireArg(args, "accountId")
+            val folder = args.path("folder").asText("").trim().ifEmpty { "INBOX" }
+            val limit = args.path("limit").asInt(50).coerceIn(1, 100)
+            val view = mail.inbox(ownerId, accountId, folder, limit)
+            mapOf(
+                "accountId" to accountId,
+                "folder" to folder,
+                "syncedCount" to view.messages.size,
+                "messages" to view.messages.map(::compactSummary),
+                "failures" to view.failures,
+            )
         }
         "search_emails" -> {
             val query = args.path("query").asText("").trim()

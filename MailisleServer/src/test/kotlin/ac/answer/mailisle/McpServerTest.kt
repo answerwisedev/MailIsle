@@ -89,7 +89,7 @@ class McpServerTest {
                 .content("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""),
         ).andExpect(status().isOk).andReturn().response.contentAsString
         val toolNames = mapper.readTree(listToolsRes).path("result").path("tools").map { it.path("name").asText() }
-        assertThat(toolNames).contains("list_accounts", "list_inbox", "search_emails", "read_email", "create_draft")
+        assertThat(toolNames).contains("list_accounts", "list_inbox", "sync_folder", "search_emails", "read_email", "create_draft")
         assertThat(toolNames).doesNotContain("send_email", "trash_email", "archive_email", "mark_read")
 
         // 6. Calling a permitted tool (list_accounts) succeeds.
@@ -100,6 +100,15 @@ class McpServerTest {
                 .content("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
         ).andExpect(status().isOk).andReturn().response.contentAsString
         assertThat(mapper.readTree(callReadRes).path("result").path("isError").asBoolean()).isFalse()
+
+        // 6b. sync_folder validates accountId and fails cleanly on missing accountId.
+        val callSyncMissingRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $plainToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"sync_folder","arguments":{"folder":"Archive"}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(callSyncMissingRes).path("result").path("isError").asBoolean()).isTrue()
 
         // 7. Calling an ungranted tool (send_email) returns isError=true permission denied.
         val callDeniedRes = mvc.perform(

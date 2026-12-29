@@ -186,6 +186,11 @@ internal class MailLocations(private val jdbc: JdbcTemplate, private val mapper:
             AND folder_key=? AND uid_validity=? ORDER BY remote_uid DESC LIMIT 5001""",
             { rs,_ -> rs.getLong(1) to rs.getString(2) },account.ownerId,account.view.id,sha256(folder),validity).toMap()
 
+    fun locatorsForGeneration(owner: String, account: String, folder: String, validity: Long): Set<String> =
+        jdbc.query("""SELECT locator_id FROM mail_membership WHERE owner_id=? AND account_id=?
+            AND folder_key=? AND uid_validity=?""",
+            { rs,_ -> rs.getString(1) },owner,account,sha256(folder),validity).toSet()
+
     fun position(account: StoredAccount): InboxPosition? =
         jdbc.query("""SELECT uid_validity,next_uid FROM mailbox_sync_state WHERE account_id=? AND folder_key=?
             AND account_version=? AND next_uid IS NOT NULL""",{ rs,_ -> InboxPosition(rs.getLong(1),rs.getLong(2)) },

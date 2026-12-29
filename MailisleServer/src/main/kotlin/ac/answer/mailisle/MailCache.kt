@@ -378,6 +378,12 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         if (keys.isNotEmpty()) changes?.bump(owner)
     }
 
+    fun detachFolderGeneration(owner: String, account: String, folder: String, uidValidity: Long) {
+        if (uidValidity <= 0 || folder.isBlank()) return
+        val stale = locations.locatorsForGeneration(owner,account,folder,uidValidity)
+        if (stale.isNotEmpty()) detach(owner,account,stale)
+    }
+
     @org.springframework.transaction.annotation.Transactional
     @Synchronized
     fun removeMissing(ownerId: String, accountId: String, locators: Set<String>) {

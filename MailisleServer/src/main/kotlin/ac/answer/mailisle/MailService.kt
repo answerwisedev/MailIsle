@@ -79,9 +79,17 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         cache.cachedDetailBySummaryId(ownerId,locator.accountId,id)?.let { return it }
         return fetchDetail(account,locator,id)
     }
+    private inline fun <T> detachOnStaleGeneration(ownerId: String, locator: MessageLocator, block: () -> T): T = try {
+        block()
+    } catch (error: RemoteMessageMissing) {
+        if (error.status == 409 && locator.remoteId == null) {
+            runCatching { cache.detachFolderGeneration(ownerId,locator.accountId,locator.folder,locator.uidValidity) }
+        }
+        throw error
+    }
     private fun fetchDetail(account: StoredAccount, locator: MessageLocator, id: String): MessageDetail {
         val key = cache.locations.find(account.ownerId,account.view.id,listOf(id))[id]
-        val detail = gateways.forAccount(account).detail(account,locator)
+        val detail = detachOnStaleGeneration(account.ownerId,locator) { gateways.forAccount(account).detail(account,locator) }
         runCatching { cache.storeFetchedDetail(account,key,detail) }
         return detail
     }
@@ -101,7 +109,7 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val locator = ids.decode(id)
         mailboxLocks.withAccount(locator.accountId) {
             val account = accounts.get(ownerId,locator.accountId)
-            gateways.forAccount(account).setSeen(account,locator,value)
+            detachOnStaleGeneration(ownerId,locator) { gateways.forAccount(account).setSeen(account,locator,value) }
             cache.updateFlagsBySummaryId(ownerId,locator.accountId,id,unread=!value)
         }
     }
@@ -110,7 +118,7 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val locator=ids.decode(id)
         val account=accounts.get(ownerId,locator.accountId)
         mailboxLocks.withAccount(account.view.id) {
-            gateways.forAccount(account).setStarred(account,locator,value)
+            detachOnStaleGeneration(ownerId,locator) { gateways.forAccount(account).setStarred(account,locator,value) }
             cache.updateFlagsBySummaryId(ownerId,locator.accountId,id,starred=value)
         }
     }
@@ -124,7 +132,7 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val locator = ids.decode(id)
         return mailboxLocks.withAccount(locator.accountId) {
             val account = accounts.get(ownerId,locator.accountId)
-            val moved = gateways.forAccount(account).relocate(account,locator,action,target)
+            val moved = detachOnStaleGeneration(ownerId,locator) { gateways.forAccount(account).relocate(account,locator,action,target) }
             cache.relocated(account,id,moved,ids.encode(locator),if (recordUndo) UUID.randomUUID().toString() else null)
         }
     }
@@ -143,7 +151,7 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val locator = ids.decode(id)
         mailboxLocks.withAccount(locator.accountId) {
             val account = accounts.get(ownerId,locator.accountId)
-            gateways.forAccount(account).permanentlyDelete(account,locator)
+            detachOnStaleGeneration(ownerId,locator) { gateways.forAccount(account).permanentlyDelete(account,locator) }
             cache.purge(ownerId,locator.accountId,id,ids.encode(locator))
         }
     }
