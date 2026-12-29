@@ -510,11 +510,34 @@ function closeContextMenu() {
   contextMenu.value = null
 }
 
+let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleHoverPrefetch(messageId: string) {
+  if (hoverPrefetchTimer) clearTimeout(hoverPrefetchTimer)
+  hoverPrefetchTimer = setTimeout(() => {
+    mail.prefetchMailDetail(messageId).catch(() => {})
+  }, 120)
+}
+
+function cancelHoverPrefetch() {
+  if (hoverPrefetchTimer) {
+    clearTimeout(hoverPrefetchTimer)
+    hoverPrefetchTimer = null
+  }
+}
+
+function openMailRow(msg: MessageSummary) {
+  cancelHoverPrefetch()
+  focusedId.value = msg.id
+  emit('openMessage', msg)
+  mail.prefetchAdjacentMails(msg.id)
+}
+
 function runContextAction(action: 'open' | 'seen' | 'star' | 'pin' | 'snooze' | 'archive' | 'spam' | 'trash') {
   const target = contextMenu.value?.msg
   contextMenu.value = null
   if (!target) return
-  if (action === 'open') emit('openMessage', target)
+  if (action === 'open') openMailRow(target)
   else if (action === 'seen') quickToggleSeen(target)
   else if (action === 'star') quickToggleStar(target)
   else if (action === 'pin') quickTogglePin(target)
@@ -976,6 +999,8 @@ onBeforeUnmount(() => {
           selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : '',
           focusedId === msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : ''
         ]"
+        @mouseenter="scheduleHoverPrefetch(msg.id)"
+        @mouseleave="cancelHoverPrefetch()"
         @contextmenu="openRowContextMenu($event, msg)"
       >
         <input
@@ -987,7 +1012,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
-          @click="focusedId = msg.id; emit('openMessage', msg)"
+          @click="openMailRow(msg)"
         >
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">

@@ -70,6 +70,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   const selectedFolder = ref<string>('INBOX')
   const foldersByAccount = ref<Record<string, FolderView[]>>({})
   const mailMessages = ref<MessageSummary[]>([])
+  const pendingRemovalIds = new Set<string>()
+  const prefetchingMessageIds = new Set<string>()
   const mailFailures = ref<MailboxFailure[]>([])
   const loadingMail = ref(false)
 
@@ -253,6 +255,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     syncFailures.value = []
     syncWarnings.value = []
     mailMessages.value = []
+    pendingRemovalIds.clear()
+    prefetchingMessageIds.clear()
     mailFailures.value = []
     foldersByAccount.value = {}
     drafts.value = []
@@ -645,7 +649,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
       if (request !== listRequest || accountId !== selectedMailAccountId.value || folder !== selectedFolder.value) return
       mailFailures.value = view.failures || []
       if (requireFresh && mailFailures.value.length) throw new Error(tr('Mailbox list not synced yet', '邮箱列表尚未同步'))
-      mailMessages.value = view.messages || []
+      mailMessages.value = (view.messages || []).filter(m => !pendingRemovalIds.has(m.id))
     } catch (err) {
       // Keep the old revision so the change loop can replay the update after reconnect.
       if (requireFresh && request === listRequest) throw err
@@ -655,23 +659,67 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  async function prefetchMailDetail(messageId: string) {
+    if (!messageId || detailCache.value[messageId] || prefetchingMessageIds.has(messageId) || pendingRemovalIds.has(messageId)) {
+      return
+    }
+    prefetchingMessageIds.add(messageId)
+    try {
+      const detail = await auth.api.getMessageDetail(messageId)
+      if (!pendingRemovalIds.has(messageId)) {
+        detailCache.value[messageId] = detail
+      }
+    } catch {
+      // Best-effort prefetch
+    } finally {
+      prefetchingMessageIds.delete(messageId)
+    }
+  }
+
+  function prefetchAdjacentMails(messageId: string) {
+    const idx = mailMessages.value.findIndex(m => m.id === messageId)
+    if (idx < 0) return
+    const neighbors = [
+      mailMessages.value[idx + 1]?.id,
+      mailMessages.value[idx - 1]?.id,
+      mailMessages.value[idx + 2]?.id
+    ].filter(Boolean) as string[]
+    for (const id of neighbors) {
+      prefetchMailDetail(id).catch(() => {})
+    }
+  }
+
   async function setMailSeen(messageId: string, seen: boolean) {
-    await auth.api.setMessageSeen(messageId, seen)
     const msg = mailMessages.value.find(m => m.id === messageId)
+    const prevUnread = msg?.unread
+    const cached = detailCache.value[messageId]
+    const prevDetailUnread = cached?.summary.unread
     if (msg) msg.unread = !seen
-    if (detailCache.value[messageId]) {
-      detailCache.value[messageId].summary.unread = !seen
+    if (cached) cached.summary.unread = !seen
+    try {
+      await auth.api.setMessageSeen(messageId, seen)
+    } catch (err) {
+      if (msg && prevUnread !== undefined) msg.unread = prevUnread
+      if (cached && prevDetailUnread !== undefined) cached.summary.unread = prevDetailUnread
+      throw err
     }
   }
 
   async function setMailStarred(messageId: string, starred: boolean) {
-    await auth.api.setMessageStarred(messageId, starred)
     const msg = mailMessages.value.find(m => m.id === messageId)
+    const prevStarred = msg?.starred
+    const cached = detailCache.value[messageId]
+    const prevDetailStarred = cached?.summary.starred
     if (msg) msg.starred = starred
-    if (detailCache.value[messageId]) {
-      detailCache.value[messageId].summary.starred = starred
+    if (cached) cached.summary.starred = starred
+    try {
+      await auth.api.setMessageStarred(messageId, starred)
+      showToast(starred ? tr('Starred', '已添加星标') : tr('Removed star', '已取消星标'), 'success')
+    } catch (err) {
+      if (msg && prevStarred !== undefined) msg.starred = prevStarred
+      if (cached && prevDetailStarred !== undefined) cached.summary.starred = prevDetailStarred
+      throw err
     }
-    showToast(starred ? tr('Starred', '已添加星标') : tr('Removed star', '已取消星标'), 'success')
   }
 
   async function refreshMessageTriageState() {
@@ -723,40 +771,65 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     }
   }
 
+  async function optimisticRemoveMail(
+    messageId: string,
+    action: () => Promise<MoveReceipt | true>,
+    successMsg: string
+  ) {
+    const idx = mailMessages.value.findIndex(m => m.id === messageId)
+    const removed = idx >= 0 ? mailMessages.value[idx] : null
+    pendingRemovalIds.add(messageId)
+    if (idx >= 0) {
+      mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
+    }
+    try {
+      const result = await action()
+      pendingRemovalIds.delete(messageId)
+      invalidateLocations()
+      delete detailCache.value[messageId]
+      refreshMovedPreferences(messageId)
+      showToast(successMsg, 'success', moveToken(result))
+    } catch (err) {
+      pendingRemovalIds.delete(messageId)
+      if (removed && !mailMessages.value.some(m => m.id === messageId)) {
+        const next = [...mailMessages.value]
+        next.splice(Math.min(idx, next.length), 0, removed)
+        mailMessages.value = next
+      }
+      throw err
+    }
+  }
+
   async function trashMail(messageId: string) {
-    const result = await auth.api.trashMessage(messageId)
-    invalidateLocations()
-    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
-    delete detailCache.value[messageId]
-    refreshMovedPreferences(messageId)
-    showToast(tr('Moved to Trash', '已移入原邮箱垃圾箱'), 'success', moveToken(result))
+    await optimisticRemoveMail(
+      messageId,
+      () => auth.api.trashMessage(messageId),
+      tr('Moved to Trash', '已移入原邮箱垃圾箱')
+    )
   }
 
   async function archiveMail(messageId: string) {
-    const result = await auth.api.archiveMessage(messageId)
-    invalidateLocations()
-    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
-    delete detailCache.value[messageId]
-    refreshMovedPreferences(messageId)
-    showToast(tr('Archived message', '已归档邮件'), 'success', moveToken(result))
+    await optimisticRemoveMail(
+      messageId,
+      () => auth.api.archiveMessage(messageId),
+      tr('Archived message', '已归档邮件')
+    )
   }
 
   async function spamMail(messageId: string) {
-    const result = await auth.api.spamMessage(messageId)
-    invalidateLocations()
-    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
-    delete detailCache.value[messageId]
-    refreshMovedPreferences(messageId)
-    showToast(tr('Marked as Spam', '已标记为垃圾邮件'), 'success', moveToken(result))
+    await optimisticRemoveMail(
+      messageId,
+      () => auth.api.spamMessage(messageId),
+      tr('Marked as Spam', '已标记为垃圾邮件')
+    )
   }
 
   async function moveMail(messageId: string, targetFolder: string) {
-    const result = await auth.api.moveMessage(messageId, targetFolder)
-    invalidateLocations()
-    mailMessages.value = mailMessages.value.filter(m => m.id !== messageId)
-    delete detailCache.value[messageId]
-    refreshMovedPreferences(messageId)
-    showToast(tr('Moved to folder', '已移动到指定文件夹'), 'success', moveToken(result))
+    await optimisticRemoveMail(
+      messageId,
+      () => auth.api.moveMessage(messageId, targetFolder),
+      tr('Moved to folder', '已移动到指定文件夹')
+    )
   }
 
   function getSignatureForSender(accountId: string, fromEmail?: string | null): string {
@@ -1455,6 +1528,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     moveConversationMessage,
     loadFolders,
     loadMailList,
+    prefetchMailDetail,
+    prefetchAdjacentMails,
     setMailSeen,
     setMailStarred,
     refreshMessageTriageState,

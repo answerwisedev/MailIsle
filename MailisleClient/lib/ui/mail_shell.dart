@@ -418,6 +418,13 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final inTrash = state.isTrashMessage(summary);
     final preview = state.messagePreview(summary);
     final future = state.openMessage(summary);
+    if (widget.autoSync) {
+      unawaited(
+        future
+            .then((_) => state.prefetchAdjacentMessages(summary.id))
+            .catchError((Object _) {}),
+      );
+    }
     void cancel() => state.cancelMessageLoad(future);
     void showDeleted() {
       if (!mounted) return;

@@ -116,6 +116,8 @@ class AppState extends ChangeNotifier {
   final _inboxFilters = Expando<Map<String, List<MailSummary>>>();
   final _inboxSearchText = Expando<String>();
   final _recentInboxes = <String, List<MailSummary>>{};
+  final _pendingRemovalKeys = <(String, String)>{};
+  final _prefetchingKeys = <(String, String)>{};
   List<ProviderPreset> providers = [];
   List<Json> folders = [];
   final _folderSnapshots =
@@ -1071,6 +1073,8 @@ class AppState extends ChangeNotifier {
     cancelMessageLoad();
     if (clearPreviews) {
       _recentInboxes.clear();
+    _pendingRemovalKeys.clear();
+    _prefetchingKeys.clear();
       _messagePreviews.clear();
     }
   }
@@ -1317,15 +1321,23 @@ class AppState extends ChangeNotifier {
         version == _sessionVersion &&
         inboxKey == key;
     List<MailSummary> applyReadUpdates(List<MailSummary> list) {
-      if (readUpdates.isEmpty) return list;
+      final base = _pendingRemovalKeys.isEmpty
+          ? list
+          : list
+              .where(
+                (mail) =>
+                    !_pendingRemovalKeys.contains((mail.accountId, mail.id)),
+              )
+              .toList();
+      if (readUpdates.isEmpty) return base;
       List<MailSummary>? updated;
-      for (final (index, mail) in list.indexed) {
+      for (final (index, mail) in base.indexed) {
         final unread = readUpdates[(mail.accountId, mail.id)];
         if (unread != null && unread != mail.unread) {
-          (updated ??= List.of(list))[index] = mail.withUnread(unread);
+          (updated ??= List.of(base))[index] = mail.withUnread(unread);
         }
       }
-      return updated ?? list;
+      return updated ?? base;
     }
 
     refreshing = true;
@@ -1546,24 +1558,35 @@ class AppState extends ChangeNotifier {
 
   /// Silently warms local SQLite cached bodies and prefetches top recent emails
   /// via the server's cache-first endpoint without marking them read.
-  Future<void> prefetchTopMessages({int count = 6}) {
+  Future<void> prefetchTopMessages({int count = 16}) {
     if (!authenticated || messages.isEmpty || _prefetchTask != null) {
       return _prefetchTask ?? Future.value();
     }
     final version = _sessionVersion;
     final currentScope = scope;
     final client = api;
-    final candidates = messages.take(24).toList(growable: false);
+    final candidates = messages.take(30).toList(growable: false);
     final task = () async {
       bool current() => authenticated && version == _sessionVersion;
-      try {
-        await _warmDiskBodies(currentScope, version, candidates);
-        var fetched = 0;
-        for (final m in candidates.take(count)) {
-          if (!current()) return;
+      await _warmDiskBodies(currentScope, version, candidates);
+      final queue = [
+        for (final m in candidates)
+          if (!_messagePreviews.containsKey((m.accountId, m.id)) &&
+              !_prefetchedPreviews.containsKey((m.accountId, m.id)) &&
+              !_prefetchingKeys.contains((m.accountId, m.id)))
+            m,
+      ].take(count).toList(growable: false);
+      if (queue.isEmpty) return;
+      var cursor = 0;
+      const concurrency = 3;
+      Future<void> worker() async {
+        while (current()) {
+          if (cursor >= queue.length) return;
+          final m = queue[cursor++];
           final key = (m.accountId, m.id);
           if (_messagePreviews.containsKey(key) ||
-              _prefetchedPreviews.containsKey(key)) {
+              _prefetchedPreviews.containsKey(key) ||
+              !_prefetchingKeys.add(key)) {
             continue;
           }
           try {
@@ -1587,19 +1610,77 @@ class AppState extends ChangeNotifier {
                     .cache(currentScope, 'body:${m.id}', result)
                     .catchError((Object _) {}),
               );
-              fetched++;
-              if (fetched >= count) break;
             }
           } catch (_) {
             // Prefetch is strictly best-effort and must never surface errors.
+          } finally {
+            _prefetchingKeys.remove(key);
           }
         }
-      } finally {}
+      }
+
+      await Future.wait([
+        for (var i = 0; i < concurrency && i < queue.length; i++) worker(),
+      ]);
     }();
     _prefetchTask = task.whenComplete(() {
       if (identical(_prefetchTask, task)) _prefetchTask = null;
     });
     return _prefetchTask!;
+  }
+
+  /// Prefetches immediate neighbor messages around [messageId] so J/K stepping
+  /// and delete-then-next feel instantaneous.
+  Future<void> prefetchAdjacentMessages(String messageId) async {
+    if (!authenticated || messages.isEmpty) return;
+    final idx = messages.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+    final version = _sessionVersion;
+    final currentScope = scope;
+    final client = api;
+    final neighbors = <MailSummary>[
+      if (idx + 1 < messages.length) messages[idx + 1],
+      if (idx - 1 >= 0) messages[idx - 1],
+      if (idx + 2 < messages.length) messages[idx + 2],
+    ];
+    await _warmDiskBodies(currentScope, version, neighbors);
+    await Future.wait([
+      for (final m in neighbors)
+        () async {
+          if (!authenticated || version != _sessionVersion) return;
+          final key = (m.accountId, m.id);
+          if (_messagePreviews.containsKey(key) ||
+              _prefetchedPreviews.containsKey(key) ||
+              !_prefetchingKeys.add(key)) {
+            return;
+          }
+          try {
+            String? etag;
+            final result = await client.request(
+              'GET',
+              '/messages/${Uri.encodeComponent(m.id)}',
+              query: const {'cached': 'true'},
+              timeout: const Duration(seconds: 12),
+              onETag: (value) => etag =
+                  value?.startsWith('W/"mailisle-message-') == true
+                  ? value
+                  : null,
+            );
+            if (!authenticated || version != _sessionVersion) return;
+            if (result is Json) {
+              _storePrefetchedPreview(key, MailDetail.fromJson(result), etag);
+              unawaited(
+                storage
+                    .cache(currentScope, 'body:${m.id}', result)
+                    .catchError((Object _) {}),
+              );
+            }
+          } catch (_) {
+          } finally {
+            _prefetchingKeys.remove(key);
+          }
+        }(),
+    ]);
   }
 
   void _storePrefetchedPreview(
@@ -2020,6 +2101,7 @@ class AppState extends ChangeNotifier {
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/trash',
+    optimistic: true,
     unconfirmedMessage: trLocale(
       '移入垃圾箱的结果待确认，请刷新并检查原邮箱',
       'Move to Trash result unconfirmed. Please refresh and check the original mailbox',
@@ -2030,6 +2112,7 @@ class AppState extends ChangeNotifier {
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/archive',
+    optimistic: true,
     unconfirmedMessage: trLocale(
       '归档结果待确认，请刷新并检查原邮箱',
       'Archive result unconfirmed. Please refresh and check the original mailbox',
@@ -2040,6 +2123,7 @@ class AppState extends ChangeNotifier {
     summary,
     method: 'POST',
     path: '/messages/${Uri.encodeComponent(summary.id)}/spam',
+    optimistic: true,
     unconfirmedMessage: trLocale(
       '标记垃圾邮件的结果待确认，请刷新并检查原邮箱',
       'Mark as spam result unconfirmed. Please refresh and check the original mailbox',
@@ -2052,6 +2136,7 @@ class AppState extends ChangeNotifier {
         method: 'POST',
         path: '/messages/${Uri.encodeComponent(summary.id)}/move',
         body: {'folder': targetFolder},
+        optimistic: true,
         unconfirmedMessage: trLocale(
           '移动邮件的结果待确认，请刷新并检查原邮箱',
           'Move message result unconfirmed. Please refresh and check the original mailbox',
@@ -2159,24 +2244,14 @@ class AppState extends ChangeNotifier {
     required String method,
     required String path,
     Json? body,
+    bool optimistic = false,
     required String unconfirmedMessage,
   }) async {
     if (!authenticated) {
       throw ApiFailure(trLocale('请先登录', 'Please sign in first'));
     }
     final key = inboxKey, version = _sessionVersion, currentScope = scope;
-    final result = await api.request(
-      method,
-      path,
-      body: body,
-      query: method == 'POST' ? const {'receipt': 'true'} : null,
-    );
-    if (result != true && !(result is Json && result['ok'] == true)) {
-      throw ApiFailure(unconfirmedMessage);
-    }
-    if (version != _sessionVersion || account(summary.accountId) == null) {
-      return null;
-    }
+    final targetKey = (summary.accountId, summary.id);
 
     List<MailSummary> withoutMessage(List<MailSummary> items) => items
         .where(
@@ -2185,45 +2260,136 @@ class AppState extends ChangeNotifier {
         )
         .toList();
 
-    _messagePreviews.remove((summary.accountId, summary.id));
-    _prefetchedPreviews.remove((summary.accountId, summary.id));
-    if (labelAssignments.containsKey(summary.id)) {
-      unawaited(this.loadLabels().catchError((_) {}));
-    }
-    if (pinnedMessageIds.contains(summary.id) || snoozedMessages.containsKey(summary.id)) {
-      unawaited(this.loadMessageTriageState());
-    }
-    if (selectedMessageId == summary.id) {
-      cancelMessageLoad();
-      selectedMessageId = null;
-    }
-    final cached = <String, List<MailSummary>>{};
-    void discardValidator(String key, List<MailSummary> items) {
+    void discardValidator(String k, List<MailSummary> items) {
       _inboxSnapshots[items] = (
         version: version,
-        key: key,
+        key: k,
         rows: null,
         etag: null,
       );
     }
 
-    _recentInboxes.updateAll((key, items) {
-      final next = withoutMessage(items);
-      if (next.length == items.length) return items;
-      discardValidator(key, next);
-      return cached[key] = next;
-    });
-    final displayedKey = inboxKey;
-    final next = withoutMessage(messages);
-    final reload = displayedKey == key || next.length != messages.length;
-    if (reload) {
-      // A refresh started before mutation can still contain the old row.
-      _generation++;
-      _cancelInboxRequest();
-      refreshing = false;
-      messages = cached[displayedKey] = next;
-      discardValidator(displayedKey, next);
+    int? removedIndex;
+    final prevRecentIndices = <String, int>{};
+    String? prevSelectedId;
+    final cached = <String, List<MailSummary>>{};
+
+    void applyLocalRemoval() {
+      _messagePreviews.remove(targetKey);
+      _prefetchedPreviews.remove(targetKey);
+      if (selectedMessageId == summary.id) {
+        prevSelectedId = selectedMessageId;
+        cancelMessageLoad();
+        selectedMessageId = null;
+      }
+      _recentInboxes.updateAll((k, items) {
+        final idx = items.indexWhere(
+          (item) =>
+              item.accountId == summary.accountId && item.id == summary.id,
+        );
+        if (idx < 0) return items;
+        prevRecentIndices.putIfAbsent(k, () => idx);
+        final next = withoutMessage(items);
+        discardValidator(k, next);
+        return cached[k] = next;
+      });
+      final displayedKey = inboxKey;
+      final idx = messages.indexWhere(
+        (item) => item.accountId == summary.accountId && item.id == summary.id,
+      );
+      if (idx >= 0) {
+        removedIndex ??= idx;
+      }
+      final next = withoutMessage(messages);
+      if (displayedKey == key || next.length != messages.length) {
+        _generation++;
+        _cancelInboxRequest();
+        refreshing = false;
+        messages = cached[displayedKey] = next;
+        discardValidator(displayedKey, next);
+      }
     }
+
+    void rollbackLocalRemoval() {
+      if (version != _sessionVersion || account(summary.accountId) == null) {
+        return;
+      }
+      for (final entry in prevRecentIndices.entries) {
+        final items = _recentInboxes[entry.key];
+        if (items == null) continue;
+        final exists = items.any(
+          (item) =>
+              item.accountId == summary.accountId && item.id == summary.id,
+        );
+        if (!exists) {
+          final restored = List.of(items);
+          restored.insert(entry.value.clamp(0, restored.length), summary);
+          _recentInboxes[entry.key] = restored;
+          discardValidator(entry.key, restored);
+        }
+      }
+      if (removedIndex != null && inboxKey == key) {
+        final exists = messages.any(
+          (item) =>
+              item.accountId == summary.accountId && item.id == summary.id,
+        );
+        if (!exists) {
+          final restored = List.of(messages);
+          restored.insert(removedIndex!.clamp(0, restored.length), summary);
+          messages = restored;
+          discardValidator(inboxKey, restored);
+        }
+      }
+      if (prevSelectedId == summary.id && selectedMessageId == null) {
+        selectedMessageId = prevSelectedId;
+      }
+      notifyListeners();
+    }
+
+    if (optimistic) {
+      _pendingRemovalKeys.add(targetKey);
+      applyLocalRemoval();
+      notifyListeners();
+    }
+
+    final dynamic result;
+    try {
+      result = await api.request(
+        method,
+        path,
+        body: body,
+        query: method == 'POST' ? const {'receipt': 'true'} : null,
+      );
+      if (result != true && !(result is Json && result['ok'] == true)) {
+        throw ApiFailure(unconfirmedMessage);
+      }
+    } catch (_) {
+      if (optimistic) {
+        _pendingRemovalKeys.remove(targetKey);
+        rollbackLocalRemoval();
+      }
+      rethrow;
+    }
+
+    if (optimistic) {
+      _pendingRemovalKeys.remove(targetKey);
+    }
+    if (version != _sessionVersion || account(summary.accountId) == null) {
+      return null;
+    }
+
+    if (labelAssignments.containsKey(summary.id)) {
+      unawaited(this.loadLabels().catchError((_) {}));
+    }
+    if (pinnedMessageIds.contains(summary.id) ||
+        snoozedMessages.containsKey(summary.id)) {
+      unawaited(this.loadMessageTriageState());
+    }
+    if (!optimistic) {
+      applyLocalRemoval();
+      notifyListeners();
+    }
+    final reload = inboxKey == key && (!optimistic || messages.isEmpty);
     final writes = [
       storage.cache(currentScope, 'body:${summary.id}', null),
       for (final entry in cached.entries)
@@ -2235,7 +2401,6 @@ class AppState extends ChangeNotifier {
       if (!cached.containsKey(key) && !_recentInboxes.containsKey(key))
         storage.cache(currentScope, key, null),
     ];
-    notifyListeners();
     if (reload) unawaited(loadInbox());
     try {
       await Future.wait(writes);
@@ -2261,6 +2426,8 @@ class AppState extends ChangeNotifier {
         _messagePreviews.clear();
         _prefetchedPreviews.clear();
         _recentInboxes.clear();
+    _pendingRemovalKeys.clear();
+    _prefetchingKeys.clear();
         syncRevision++;
         notifyListeners();
         unawaited(loadInbox().catchError((_) {}));
