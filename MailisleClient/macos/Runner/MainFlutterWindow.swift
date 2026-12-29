@@ -17,6 +17,9 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerDesktopNotificationChannel(flutterViewController)
+    DispatchQueue.main.async {
+      (NSApp.delegate as? AppDelegate)?.ensureStatusItem()
+    }
 
     super.awakeFromNib()
   }

@@ -11,15 +11,18 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   override func applicationDidFinishLaunching(_ notification: Notification) {
     super.applicationDidFinishLaunching(notification)
     UNUserNotificationCenter.current().delegate = self
-    setupStatusItem()
+    ensureStatusItem()
   }
 
   private func isChineseLocale() -> Bool {
     return Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
   }
 
-  private func setupStatusItem() {
+  func ensureStatusItem() {
+    if statusItem != nil { return }
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    item.autosaveName = "MailIsleStatusItem"
+    item.isVisible = true
     statusItem = item
 
     let menu = NSMenu()
@@ -56,21 +59,39 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     refreshStatusItemAppearance()
   }
 
+  private func buildMenuBarLogoImage() -> NSImage? {
+    let targetSize = NSSize(width: 18, height: 18)
+    guard let source = NSImage(named: NSImage.applicationIconName) ?? NSApp.applicationIconImage else {
+      return nil
+    }
+    let rendered = NSImage(size: targetSize, flipped: false) { rect in
+      NSGraphicsContext.current?.imageInterpolation = .high
+      let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+      path.addClip()
+      source.draw(
+        in: rect,
+        from: NSRect(origin: .zero, size: source.size),
+        operation: .sourceOver,
+        fraction: 1.0
+      )
+      return true
+    }
+    rendered.isTemplate = false
+    return rendered
+  }
+
   private func refreshStatusItemAppearance() {
     guard let button = statusItem?.button else { return }
-    let image: NSImage?
-    if #available(macOS 11.0, *) {
+    if let logo = buildMenuBarLogoImage() {
+      button.image = logo
+    } else if #available(macOS 11.0, *) {
       let symbolName = unreadCount > 0 ? "envelope.badge.fill" : "envelope.fill"
       let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-      image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "MailIsle")?
+      let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "MailIsle")?
         .withSymbolConfiguration(config)
       image?.isTemplate = true
-    } else {
-      let fallback = NSApp.applicationIconImage?.copy() as? NSImage
-      fallback?.size = NSSize(width: 18, height: 18)
-      image = fallback
+      button.image = image
     }
-    button.image = image
     if unreadCount > 0 {
       let label = unreadCount > 99 ? "99+" : "\(unreadCount)"
       button.title = " \(label)"
