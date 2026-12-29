@@ -1,0 +1,13 @@
+{
+  "name": "@mailisle/mcp-server",
+  "version": "1.0.5",
+  "description": "MailIsle MCP stdio bridge for unified multi-account email (IMAP, SMTP, JMAP, Gmail, Outlook)",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "mailisle-mcp": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

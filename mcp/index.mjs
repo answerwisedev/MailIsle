@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+/**
+ * MailIsle MCP stdio bridge.
+ *
+ * Responds to MCP introspection (`initialize`, `ping`, `tools/list`) locally without
+ * requiring credentials, and forwards `tools/call` over Streamable HTTP to your
+ * MailIsle server (`MAILISLE_API_URL`, default `https://api.mailisle.com/api/v1/mcp`)
+ * authenticated with a scoped Personal Access Token (`MAILISLE_API_TOKEN`).
+ */
+
+import readline from 'node:readline';
+
+const PROTOCOL_VERSION = '2025-03-26';
+const SERVER_INFO = { name: 'mailisle-mcp', version: '1.0.5' };
+const API_URL = (process.env.MAILISLE_API_URL || 'https://api.mailisle.com').replace(/\/+$/, '');
+const MCP_ENDPOINT = API_URL.endsWith('/api/v1/mcp') ? API_URL : `${API_URL}/api/v1/mcp`;
+const API_TOKEN = (process.env.MAILISLE_API_TOKEN || '').trim();
+
+const TOOLS = [
+  {
+    name: 'list_accounts',
+    description: 'List all connected email accounts in MailIsle (id, name, email, protocol). Never returns credentials.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_inbox',
+    description: 'List recent INBOX messages across all accounts or a specific accountId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional mailbox account ID to filter by.' },
+        limit: { type: 'integer', description: 'Max messages to return (1-50, default 20).' },
+      },
+    },
+  },
+  {
+    name: 'search_emails',
+    description: 'Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'Search query text and/or operators.' },
+        accountId: { type: 'string', description: 'Optional mailbox account ID.' },
+        unreadOnly: { type: 'boolean', description: 'Only return unread messages.' },
+        hasAttachment: { type: 'boolean', description: 'Only return messages with attachments.' },
+        limit: { type: 'integer', description: 'Max results (1-50, default 20).' },
+      },
+    },
+  },
+  {
+    name: 'read_email',
+    description: 'Read the full content (headers, plain text body, attachment metadata) of an email by its message id.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: 'Encoded message ID from list_inbox or search_emails.' },
+      },
+    },
+  },
+  {
+    name: 'list_conversations',
+    description: 'List recent contact conversations with unread counts and latest subjects.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', description: 'Max conversations to return (1-50, default 20).' },
+      },
+    },
+  },
+  {
+    name: 'get_contact_history',
+    description: 'Get email history exchanged with a specific contact email address.',
+    inputSchema: {
+      type: 'object',
+      required: ['email'],
+      properties: {
+        email: { type: 'string', description: 'Contact email address.' },
+        limit: { type: 'integer', description: 'Max items (1-30, default 15).' },
+      },
+    },
+  },
+  {
+    name: 'list_labels',
+    description: 'List custom mail labels configured by the user.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'mark_read',
+    description: 'Mark an email as read (seen=true) or unread (seen=false).',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'seen'],
+      properties: {
+        id: { type: 'string', description: 'Message ID.' },
+        seen: { type: 'boolean', description: 'True to mark read, false to mark unread.' },
+      },
+    },
+  },
+  {
+    name: 'star_email',
+    description: 'Star or unstar an email.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'starred'],
+      properties: {
+        id: { type: 'string', description: 'Message ID.' },
+        starred: { type: 'boolean', description: 'True to star, false to unstar.' },
+      },
+    },
+  },
+  {
+    name: 'archive_email',
+    description: 'Archive an email (moves it out of INBOX to Archive; reversible).',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'string', description: 'Message ID.' } },
+    },
+  },
+  {
+    name: 'trash_email',
+    description: 'Move an email to Trash (reversible; never permanently deletes).',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'string', description: 'Message ID.' } },
+    },
+  },
+  {
+    name: 'set_email_labels',
+    description: 'Assign custom label IDs to an email.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'labelIds'],
+      properties: {
+        id: { type: 'string', description: 'Message ID.' },
+        labelIds: { type: 'array', items: { type: 'string' }, description: 'List of label IDs from list_labels.' },
+      },
+    },
+  },
+  {
+    name: 'create_draft',
+    description: 'Save a reply or new email as a draft in MailIsle so the user can review and send it manually.',
+    inputSchema: {
+      type: 'object',
+      required: ['accountId', 'to', 'subject', 'bodyText'],
+      properties: {
+        accountId: { type: 'string', description: 'Mailbox account ID to send from.' },
+        to: { type: 'string', description: 'Comma-separated recipient email addresses.' },
+        cc: { type: 'string', description: 'Optional comma-separated CC addresses.' },
+        subject: { type: 'string', description: 'Email subject.' },
+        bodyText: { type: 'string', description: 'Plain-text email body.' },
+        inReplyTo: { type: 'string', description: 'Optional Message-ID header when drafting a reply.' },
+      },
+    },
+  },
+  {
+    name: 'send_email',
+    description: 'Send an email immediately via SMTP/JMAP (requires send scope). Pass a stable requestId UUID to prevent duplicate sends.',
+    inputSchema: {
+      type: 'object',
+      required: ['accountId', 'to', 'subject', 'bodyText'],
+      properties: {
+        accountId: { type: 'string', description: 'Mailbox account ID.' },
+        to: { type: 'array', items: { type: 'string' }, description: 'Recipient email addresses.' },
+        cc: { type: 'array', items: { type: 'string' }, description: 'Optional CC addresses.' },
+        subject: { type: 'string', description: 'Email subject.' },
+        bodyText: { type: 'string', description: 'Plain-text body.' },
+        inReplyTo: { type: 'string', description: 'Optional Message-ID header.' },
+        requestId: { type: 'string', description: 'Optional UUID for idempotent deduplication.' },
+      },
+    },
+  },
+];
+
+function send(msg) {
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+async function forwardRemote(msg) {
+  const res = await fetch(MCP_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${API_TOKEN}`,
+    },
+    body: JSON.stringify(msg),
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {
+      jsonrpc: '2.0',
+      id: msg.id ?? null,
+      result: {
+        content: [{ type: 'text', text: `Upstream MailIsle MCP returned HTTP ${res.status}` }],
+        isError: true,
+      },
+    };
+  }
+}
+
+async function handleMessage(msg) {
+  const id = msg?.id;
+  const method = msg?.method || '';
+
+  // Notifications have no id and expect no response.
+  if (method.startsWith('notifications/') || id === undefined || id === null) {
+    return;
+  }
+
+  if (method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+        instructions:
+          'MailIsle unified multi-mailbox MCP server. Set MAILISLE_API_TOKEN (create at https://mailisle.com/app -> Account & AI Access) and optionally MAILISLE_API_URL for self-hosted servers.',
+      },
+    });
+    return;
+  }
+
+  if (method === 'ping') {
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+
+  if (method === 'tools/list') {
+    if (API_TOKEN) {
+      try {
+        const remote = await forwardRemote(msg);
+        if (remote?.result?.tools) {
+          send(remote);
+          return;
+        }
+      } catch {
+        // Fall back to static tool schema if remote is unreachable.
+      }
+    }
+    send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+    return;
+  }
+
+  if (method === 'tools/call') {
+    if (!API_TOKEN) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: 'MAILISLE_API_TOKEN is not configured. Generate a scoped API token in MailIsle (Account & AI Access -> AI / MCP Access) and pass it as MAILISLE_API_TOKEN.',
+            },
+          ],
+          isError: true,
+        },
+      });
+      return;
+    }
+    try {
+      send(await forwardRemote(msg));
+    } catch (err) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: `Failed to reach MailIsle server: ${err?.message || 'network error'}` }],
+          isError: true,
+        },
+      });
+    }
+    return;
+  }
+
+  send({
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: `Method not found: ${method}` },
+  });
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    return;
+  }
+  Promise.resolve(handleMessage(parsed)).catch(() => {});
+});
