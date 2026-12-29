@@ -60,46 +60,38 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   }
 
   private func buildMenuBarLogoImage() -> NSImage {
-    // Draw MailIsle's signature envelope + wave + sun-dot silhouette as a native macOS template icon
-    // (automatically renders crisp white on dark menu bars and black on light menu bars).
+    // Minimal bold monochrome template silhouette: solid envelope with V-flap cutout + single wave.
     let size = NSSize(width: 18, height: 18)
     let image = NSImage(size: size, flipped: true) { _ in
       NSColor.black.setFill()
       NSColor.black.setStroke()
 
-      // 1. Small sun / notification dot at top-right (matches mark.png)
-      let dotRect = NSRect(x: 13.0, y: 1.5, width: 3.0, height: 3.0)
-      NSBezierPath(ovalIn: dotRect).fill()
+      // 1. Solid rounded envelope (y: 2.5 .. 12.2, x: 1.5 .. 16.5)
+      let envRect = NSRect(x: 1.5, y: 2.5, width: 15.0, height: 9.7)
+      NSBezierPath(roundedRect: envRect, xRadius: 2.2, yRadius: 2.2).fill()
 
-      // 2. Envelope body with V-flap cutout (y: 5.0 .. 12.6, x: 1.5 .. 16.5)
-      let envRect = NSRect(x: 1.5, y: 5.2, width: 15.0, height: 7.4)
-      let envPath = NSBezierPath(roundedRect: envRect, xRadius: 1.6, yRadius: 1.6)
-      envPath.lineWidth = 1.55
-      envPath.stroke()
-
+      // Crisp V-flap cutout using destinationOut
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current?.compositingOperation = .destinationOut
       let flap = NSBezierPath()
-      flap.lineWidth = 1.55
+      flap.lineWidth = 1.8
       flap.lineCapStyle = .round
       flap.lineJoinStyle = .round
-      flap.move(to: NSPoint(x: 2.4, y: 6.1))
-      flap.line(to: NSPoint(x: 9.0, y: 10.1))
-      flap.line(to: NSPoint(x: 15.6, y: 6.1))
+      flap.move(to: NSPoint(x: 2.6, y: 3.9))
+      flap.line(to: NSPoint(x: 9.0, y: 8.6))
+      flap.line(to: NSPoint(x: 15.4, y: 3.9))
       flap.stroke()
+      NSGraphicsContext.restoreGraphicsState()
 
-      // 3. Signature island wave underneath (y: ~15.2)
+      // 2. Single clean wave underneath
       let wave = NSBezierPath()
-      wave.lineWidth = 1.75
+      wave.lineWidth = 1.9
       wave.lineCapStyle = .round
-      wave.move(to: NSPoint(x: 1.8, y: 15.6))
+      wave.move(to: NSPoint(x: 2.2, y: 15.4))
       wave.curve(
-        to: NSPoint(x: 9.0, y: 15.4),
-        controlPoint1: NSPoint(x: 4.2, y: 13.8),
-        controlPoint2: NSPoint(x: 6.6, y: 13.8)
-      )
-      wave.curve(
-        to: NSPoint(x: 16.2, y: 15.2),
-        controlPoint1: NSPoint(x: 11.4, y: 17.0),
-        controlPoint2: NSPoint(x: 13.8, y: 17.0)
+        to: NSPoint(x: 15.8, y: 15.4),
+        controlPoint1: NSPoint(x: 6.2, y: 13.4),
+        controlPoint2: NSPoint(x: 11.8, y: 17.4)
       )
       wave.stroke()
       return true
