@@ -59,39 +59,58 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     refreshStatusItemAppearance()
   }
 
-  private func buildMenuBarLogoImage() -> NSImage? {
-    let targetSize = NSSize(width: 18, height: 18)
-    guard let source = NSImage(named: NSImage.applicationIconName) ?? NSApp.applicationIconImage else {
-      return nil
-    }
-    let rendered = NSImage(size: targetSize, flipped: false) { rect in
-      NSGraphicsContext.current?.imageInterpolation = .high
-      let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
-      path.addClip()
-      source.draw(
-        in: rect,
-        from: NSRect(origin: .zero, size: source.size),
-        operation: .sourceOver,
-        fraction: 1.0
+  private func buildMenuBarLogoImage() -> NSImage {
+    // Draw MailIsle's signature envelope + wave + sun-dot silhouette as a native macOS template icon
+    // (automatically renders crisp white on dark menu bars and black on light menu bars).
+    let size = NSSize(width: 18, height: 18)
+    let image = NSImage(size: size, flipped: true) { _ in
+      NSColor.black.setFill()
+      NSColor.black.setStroke()
+
+      // 1. Small sun / notification dot at top-right (matches mark.png)
+      let dotRect = NSRect(x: 13.0, y: 1.5, width: 3.0, height: 3.0)
+      NSBezierPath(ovalIn: dotRect).fill()
+
+      // 2. Envelope body with V-flap cutout (y: 5.0 .. 12.6, x: 1.5 .. 16.5)
+      let envRect = NSRect(x: 1.5, y: 5.2, width: 15.0, height: 7.4)
+      let envPath = NSBezierPath(roundedRect: envRect, xRadius: 1.6, yRadius: 1.6)
+      envPath.lineWidth = 1.55
+      envPath.stroke()
+
+      let flap = NSBezierPath()
+      flap.lineWidth = 1.55
+      flap.lineCapStyle = .round
+      flap.lineJoinStyle = .round
+      flap.move(to: NSPoint(x: 2.4, y: 6.1))
+      flap.line(to: NSPoint(x: 9.0, y: 10.1))
+      flap.line(to: NSPoint(x: 15.6, y: 6.1))
+      flap.stroke()
+
+      // 3. Signature island wave underneath (y: ~15.2)
+      let wave = NSBezierPath()
+      wave.lineWidth = 1.75
+      wave.lineCapStyle = .round
+      wave.move(to: NSPoint(x: 1.8, y: 15.6))
+      wave.curve(
+        to: NSPoint(x: 9.0, y: 15.4),
+        controlPoint1: NSPoint(x: 4.2, y: 13.8),
+        controlPoint2: NSPoint(x: 6.6, y: 13.8)
       )
+      wave.curve(
+        to: NSPoint(x: 16.2, y: 15.2),
+        controlPoint1: NSPoint(x: 11.4, y: 17.0),
+        controlPoint2: NSPoint(x: 13.8, y: 17.0)
+      )
+      wave.stroke()
       return true
     }
-    rendered.isTemplate = false
-    return rendered
+    image.isTemplate = true
+    return image
   }
 
   private func refreshStatusItemAppearance() {
     guard let button = statusItem?.button else { return }
-    if let logo = buildMenuBarLogoImage() {
-      button.image = logo
-    } else if #available(macOS 11.0, *) {
-      let symbolName = unreadCount > 0 ? "envelope.badge.fill" : "envelope.fill"
-      let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-      let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "MailIsle")?
-        .withSymbolConfiguration(config)
-      image?.isTemplate = true
-      button.image = image
-    }
+    button.image = buildMenuBarLogoImage()
     if unreadCount > 0 {
       let label = unreadCount > 99 ? "99+" : "\(unreadCount)"
       button.title = " \(label)"
