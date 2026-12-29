@@ -300,7 +300,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   }
 
   void _handleDesktopNotifications(AppState state) {
-    if (!DesktopNotifications.supported || !widget.autoSync) return;
+    if (!DesktopNotifications.badgeSupported || !widget.autoSync) return;
     if (state.selectedAccountId != null || state.folder != 'INBOX') return;
     final list = state.messages;
     final unreadCount = list.where((m) => m.unread && m.inInbox).length;
@@ -308,6 +308,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       _lastDesktopBadge = unreadCount;
       unawaited(DesktopNotifications.setBadge(unreadCount));
     }
+    if (!DesktopNotifications.supported) return;
     if (!_desktopSeeded) {
       if (list.isNotEmpty) {
         for (final m in list) {

@@ -65,7 +65,11 @@ class MainFlutterWindow: NSWindow {
       case "setBadge":
         let count = (call.arguments as? [String: Any])?["count"] as? Int ?? 0
         DispatchQueue.main.async {
-          NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+          if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.updateUnreadBadge(count)
+          } else {
+            NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+          }
           result(true)
         }
       default:

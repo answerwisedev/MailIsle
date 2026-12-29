@@ -10,6 +10,13 @@ class DesktopNotifications {
   static bool get supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
+  /// Tray / Dock unread badge is supported on all desktop platforms.
+  static bool get badgeSupported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux);
+
   static Future<bool> requestPermission() async {
     if (!supported) return false;
     try {
@@ -42,7 +49,7 @@ class DesktopNotifications {
   }
 
   static Future<void> setBadge(int unreadCount) async {
-    if (!supported) return;
+    if (!badgeSupported) return;
     try {
       await _channel.invokeMethod<void>('setBadge', {'count': unreadCount});
     } on MissingPluginException {
