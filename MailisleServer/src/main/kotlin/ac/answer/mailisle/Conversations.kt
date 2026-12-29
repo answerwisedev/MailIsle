@@ -2,6 +2,7 @@ package ac.answer.mailisle
 
 import com.fasterxml.jackson.annotation.JsonIgnore
 import jakarta.annotation.PreDestroy
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.stereotype.Service
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -153,7 +154,8 @@ object ConversationKeys {
 class ConversationService(private val accounts: AccountRepository, private val gateways: GatewayRegistry,
     private val cache: MailCache, private val mail: MailService, private val mailboxLocks: MailboxLocks = MailboxLocks(),
     private val mailboxReads: MailboxReads = MailboxReads(),
-    private val preferences: ConversationPreferenceRepository? = null) {
+    private val preferences: ConversationPreferenceRepository? = null,
+    private val prewarmer: ObjectProvider<MailBodyPrewarmer>? = null) {
     private val syncLocks = ConcurrentHashMap<String,ReentrantLock>()
     private val syncWorkers = Executors.newFixedThreadPool(2)
     private val syncReports = ConcurrentHashMap<String,ConversationSync>()
@@ -217,6 +219,7 @@ class ConversationService(private val accounts: AccountRepository, private val g
             if (messages.isNotEmpty()) {
                 cache.upsertSummaries(account,messages,notifyNewMail=true)
                 publishSyncProgress(ownerId)
+                runCatching { prewarmer?.ifAvailable?.enqueue(ownerId,accountId) }
             }
         }
         if (next != null) cache.locations.save(account,FolderCheckpoint("INBOX",next))
@@ -245,8 +248,12 @@ class ConversationService(private val accounts: AccountRepository, private val g
             else cache.removeMissing(account.ownerId,account.view.id,snapshot.missingLocators)
             snapshot.checkpoints.forEach { cache.locations.save(account,it) }
             warnings.addAll(snapshot.warnings.map { MailboxFailure(account.view.id,account.view.name,it) })
-            if (!snapshot.more) return ConversationSync(emptyList(),warnings)
+            if (!snapshot.more) {
+                runCatching { prewarmer?.ifAvailable?.enqueue(account.ownerId,account.view.id) }
+                return ConversationSync(emptyList(),warnings)
+            }
         }
+        runCatching { prewarmer?.ifAvailable?.enqueue(account.ownerId,account.view.id) }
         return ConversationSync(emptyList(),warnings + MailboxFailure(account.view.id,account.view.name,"变更较多，将在下轮继续同步"))
     }
 

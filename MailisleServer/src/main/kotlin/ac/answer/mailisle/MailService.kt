@@ -17,7 +17,8 @@ data class InboxView(val messages: List<MessageSummary>, val failures: List<Mail
 class MailService(private val accounts: AccountRepository, private val gateways: GatewayRegistry, private val ids: MessageIds,
     private val cache: MailCache, private val mailboxLocks: MailboxLocks = MailboxLocks(),
     private val mailboxReads: MailboxReads = MailboxReads(),
-    private val conversations: ObjectProvider<ConversationService>? = null) {
+    private val conversations: ObjectProvider<ConversationService>? = null,
+    private val prewarmer: ObjectProvider<MailBodyPrewarmer>? = null) {
     internal fun locator(id: String): MessageLocator = ids.decode(id)
     fun inbox(ownerId: String, accountId: String?, folder: String, limit: Int): InboxView {
         if (accountId == null && folder != "INBOX") throw ApiException(400,"统一收件箱仅聚合 INBOX，其他文件夹请选择具体账户")
@@ -30,6 +31,9 @@ class MailService(private val accounts: AccountRepository, private val gateways:
                 // path or a later background sync would see a duplicate and never deliver the alert.
                 cache.upsertSummaries(current,messages,notifyNewMail=folder.equals("INBOX",true),processRules=true)
                 if (page.positionsOnly) cache.detach(ownerId,id,page.missingLocators)
+                if (folder.equals("INBOX",true) && messages.isNotEmpty()) {
+                    runCatching { prewarmer?.ifAvailable?.enqueue(ownerId,id) }
+                }
                 val visible = if (folder.equals("INBOX",true)) cache.settledInbox(ownerId,id,messages) else messages
                 InboxView(cache.hydrateSnippets(ownerId,visible),emptyList())
             }

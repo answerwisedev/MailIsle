@@ -853,6 +853,30 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
     }
 
+    /** Return the newest INBOX rows for one account that do not have a cached body yet. */
+    fun uncachedRecentInbox(ownerId: String, accountId: String, limit: Int): List<Pair<String, MessageSummary>> {
+        if (limit <= 0) return emptyList()
+        return jdbc.query(
+            """SELECT c.id, c.summary_json
+            FROM mail_membership m JOIN mail_cache c ON m.cache_id=c.id
+            WHERE m.owner_id=? AND m.account_id=? AND m.folder_role='inbox'
+              AND c.detached=FALSE AND c.detail_json IS NULL
+              AND NOT EXISTS (SELECT 1 FROM mail_rule_job j WHERE j.cache_id=c.id)
+              AND NOT EXISTS (SELECT 1 FROM mail_membership h WHERE h.cache_id=c.id AND h.folder_role IN ('trash','junk'))
+            ORDER BY m.owner_id,m.folder_role,m.received_at DESC,m.cache_id LIMIT ?""",
+            { rs, _ ->
+                val id = rs.getString(1)
+                val summary = runCatching { mapper.readValue(rs.getString(2), MessageSummary::class.java) }.getOrNull()
+                if (summary == null || summary.hiddenFromContacts ||
+                    summary.id.startsWith("local:") || summary.id.startsWith("pending:")
+                ) null else id to summary
+            },
+            ownerId,
+            accountId,
+            limit,
+        ).filterNotNull()
+    }
+
     /** O(1) lookup of a cached body by encoded message summary ID, preserving latest summary flags. */
     fun pendingDetail(owner: String, id: String): MessageDetail {
         val entry = get(owner,id.removePrefix("pending:"),true,false)
