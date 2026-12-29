@@ -48,12 +48,22 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⌨️ Desktop-Class Speed</h3>
-      Full keyboard navigation (<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>), hover quick actions, right-click context menus, draggable 3-pane split layout, density toggle, and font scaling.
+      <h3>🤖 Built-in Remote MCP Server</h3>
+      Connect <b>ChatGPT, Claude, Gemini / Antigravity, Cursor, VS Code, Windsurf, Codex, n8n, or Dify</b> to read, search, triage, and draft emails across all your mailboxes via standard Streamable HTTP MCP (<code>/api/v1/mcp</code>) with scoped API tokens (<code>read</code> / <code>triage</code> / <code>draft</code> / opt-in <code>send</code>). Mailbox credentials are never exposed and permanent deletion is always blocked.
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ Instant-Open &amp; Instant-Delete</h3>
+      Server-side background body pre-warming on IMAP IDLE / JMAP sync makes even your very first open feel local, paired with 0ms optimistic delete/archive (with rollback &amp; undo), concurrent/hover/neighbor prefetch, and full keyboard navigation (<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>).
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🖥️ Native Desktop Tray &amp; Auto-Update</h3>
+      Monochrome macOS menu bar icon with live unread count, Windows &amp; Linux native system tray with close-to-tray, draggable 3-pane split layout, density toggle, and silent startup update checks.
     </td>
     <td width="50%" valign="top">
       <h3>🔄 Cross-Device Continuity</h3>
-      Sign in anywhere to sync connected mailboxes, drafts & attachments, read state, pins, snoozes, colored labels, filter rules, and templates across mobile, desktop, and web.
+      Sign in anywhere with Google, Apple, or username to sync connected mailboxes, drafts &amp; attachments, read state, pins, snoozes, colored labels, filter rules, and templates across mobile, desktop, and web.
     </td>
   </tr>
   <tr>
@@ -83,11 +93,11 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
 
 | Platform | Stack | Highlights |
 | :--- | :--- | :--- |
-| **iOS & macOS** | Flutter | Live on the [App Store](https://apps.apple.com/app/id6846308443) — APNs push notifications, macOS native banners & Dock badge, swipe gestures, dark/light themes |
+| **iOS & macOS** | Flutter | Live on the [App Store](https://apps.apple.com/app/id6846308443) & Homebrew Cask — APNs push alerts, macOS monochrome menu bar icon & unread badge, silent update checks, dark/light themes |
 | **Android** | Flutter | Live on [Google Play](https://play.google.com/store/apps/details?id=ac.answer.mailisle) & [GitHub Release APK](https://github.com/answerwisedev/MailIsle/releases/latest) — FCM push support, swipe-to-archive with Undo, Material 3 adaptive UI |
-| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Windows `.exe` installer & portable `.zip`, Linux `.tar.gz`, draggable 3-pane workspace, full keyboard shortcuts |
+| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Windows `.exe` installer & portable `.zip`, Linux `.tar.gz`, native system tray & close-to-tray, silent update checks, full keyboard shortcuts |
 | **HarmonyOS** | Flutter | Native HMS Push Kit integration & shared cross-platform UI |
-| **Web (`/app`)** | Nuxt 3 | SSR landing & legal pages + full English/Chinese CSR webmail client with Google & Apple Sign-In, dark mode, and drag-drop |
+| **Web (`/app`)** | Nuxt 3 | SSR landing & legal pages + full English/Chinese CSR webmail client with Google & Apple Sign-In, built-in AI / MCP token manager, optimistic actions, and hover prefetch |
 
 | Protocol / Provider | Support |
 | :--- | :--- |

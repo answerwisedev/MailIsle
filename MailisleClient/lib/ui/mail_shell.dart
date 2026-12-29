@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../models.dart';
 import '../offline_outbox.dart';
 import '../platform/desktop_notifications.dart';
+import '../platform/desktop_update_checker.dart';
 import 'account_dialog.dart';
 import 'compose_dialog.dart';
 import 'desktop_efficiency.dart';
@@ -58,6 +60,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   final _translateSignal = ValueNotifier<int>(0);
   final _shellFocus = FocusNode();
   int _lastDesktopBadge = -1;
+  DesktopUpdateInfo? _availableUpdate;
   Timer? _syncTimer;
   bool _monitored = false;
   int _watchGeneration = 0;
@@ -118,6 +121,15 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         }
         unawaited(state.loadMessageTriageState());
         unawaited(state.registerMobilePush());
+        if (DesktopUpdateChecker.supported) {
+          unawaited(
+            DesktopUpdateChecker.checkSilentlyIfDue().then((info) {
+              if (mounted && info != null) {
+                setState(() => _availableUpdate = info);
+              }
+            }),
+          );
+        }
         _scheduleAutoSync();
         unawaited(_watchChanges());
       }
@@ -3056,6 +3068,71 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             sidebar = constraints.maxWidth >= 820;
         final content = Column(
           children: [
+            if (_availableUpdate != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primaryContainer
+                      .withValues(alpha: 0.45),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.system_update_alt_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        t(
+                          '发现信屿新版本 ${_availableUpdate!.version}（当前 v${DesktopUpdateChecker.currentAppVersion}）',
+                          'MailIsle ${_availableUpdate!.version} is available (current v${DesktopUpdateChecker.currentAppVersion})',
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        final uri = Uri.tryParse(_availableUpdate!.downloadUrl);
+                        if (uri != null) {
+                          unawaited(
+                            launchUrl(
+                              uri,
+                              mode: LaunchMode.externalApplication,
+                            ),
+                          );
+                        }
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: Text(t('前往下载', 'Download')),
+                    ),
+                    IconButton(
+                      onPressed: () {
+                        final ver = _availableUpdate!.version;
+                        setState(() => _availableUpdate = null);
+                        unawaited(DesktopUpdateChecker.dismissVersion(ver));
+                      },
+                      icon: const Icon(Icons.close, size: 16),
+                      tooltip: t('忽略此版本', 'Dismiss this version'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+              ),
             Container(
               padding: EdgeInsets.fromLTRB(
                 sidebar ? 28 : 8,

@@ -29,7 +29,7 @@ useHead({
         operatingSystem: 'iOS, macOS, Android, Windows, Linux, Web',
         url: `${siteUrl}/`,
         downloadUrl: 'https://apps.apple.com/app/id6846308443',
-        softwareVersion: '1.0.4',
+        softwareVersion: '1.0.5',
         license: 'https://www.apache.org/licenses/LICENSE-2.0',
         offers: {
           '@type': 'Offer',
@@ -121,6 +121,10 @@ useHead({
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
         Google &amp; Apple Sign-In
       </span>
+      <span class="provider-pill">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+        Built-in Remote MCP
+      </span>
     </section>
 
     <section id="features" class="features wrap" aria-label="Core Features">
@@ -177,20 +181,22 @@ useHead({
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
           </svg>
         </span>
-        <h2>Desktop-Class Speed</h2>
-        <p>Full keyboard navigation (<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>), hover quick actions, right-click menus, draggable 3-pane split layout, and 5-second Undo Send.</p>
+        <h2>Instant-Open &amp; Instant-Delete</h2>
+        <p>Background body pre-warming on sync makes your very first open feel local, paired with 0ms optimistic delete/archive, hover &amp; neighbor prefetch, native desktop tray icons, and full keyboard triage (<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>).</p>
       </article>
 
       <article class="feature-card">
         <span class="icon-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="14" rx="2" />
-            <line x1="8" y1="21" x2="16" y2="21" />
-            <line x1="12" y1="17" x2="12" y2="21" />
+            <rect x="3" y="11" width="18" height="10" rx="2" />
+            <circle cx="12" cy="5" r="2" />
+            <path d="M12 7v4" />
+            <line x1="8" y1="16" x2="8" y2="16" />
+            <line x1="16" y1="16" x2="16" y2="16" />
           </svg>
         </span>
-        <h2>Cross-Device Continuity</h2>
-        <p>Sign in once with Google, Apple, or username to sync connected mailboxes, drafts, colored labels, filter rules, templates, and native push alerts across mobile, desktop, and web.</p>
+        <h2>Built-in Remote MCP Server</h2>
+        <p>Connect ChatGPT, Claude, Gemini, Cursor, VS Code, Windsurf, Codex, n8n, or Dify to read, search, triage, and draft emails across all your mailboxes via scoped API tokens — zero mailbox passwords exposed and permanent delete always blocked.</p>
       </article>
     </section>
 

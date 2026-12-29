@@ -48,12 +48,22 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⌨️ 桌面旗舰效率</h3>
-      全套快捷键（<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>）、悬停快捷操作、右键菜单、可拖拽三栏布局、列表密度切换与字号缩放。
+      <h3>🤖 内置远程 MCP Server（外部 AI 接入）</h3>
+      支持 <b>ChatGPT、Claude、Gemini / Antigravity、Cursor、VS Code、Windsurf、Codex、n8n、Dify</b> 等任意标准 MCP Agent，通过 <code>/api/v1/mcp</code> 与分级权限令牌（<code>read</code> / <code>triage</code> / <code>draft</code> / 可选 <code>send</code>）安全读取、搜索、整理或起草多邮箱邮件；绝不暴露底层邮箱密码，永久禁止彻底删除。
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ 首次即秒开 &amp; 0ms 秒删</h3>
+      服务端在 IMAP IDLE / JMAP 同步后后台静默预热新邮件正文，配合客户端 0ms 乐观删除/归档（含防回弹与失败回滚）、并发/悬停/邻近预取以及全套键盘快捷键（<code>J</code>/<code>K</code>/<code>E</code>/<code>S</code>/<code>P</code>/<code>B</code>/<code>T</code>/<code>?</code>），体验接近本地离线软件。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🖥️ 原生桌面托盘 &amp; 自动检测更新</h3>
+      macOS 原生纯白单色顶栏图标与未读数显示、Windows / Linux 原生系统托盘与关窗最小化到托盘、可拖拽三栏布局、列表密度切换及启动静默检查更新。
     </td>
     <td width="50%" valign="top">
       <h3>🔄 跨设备无缝同步</h3>
-      同一账号登录即同步所有已连接邮箱、草稿与附件、已读状态、置顶、稍后提醒、彩色标签、过滤规则与常用模板。
+      支持 Google / Apple / 账号登录，同一账号即同步所有已连接邮箱、草稿与附件、已读状态、置顶、稍后提醒、彩色标签、过滤规则与常用模板。
     </td>
   </tr>
   <tr>
@@ -83,11 +93,11 @@
 
 | 平台 | 技术栈 | 亮点 |
 | :--- | :--- | :--- |
-| **iOS & macOS** | Flutter | 已上架 [App Store](https://apps.apple.com/app/id6846308443) — APNs 后台推送、macOS 原生桌面横幅与 Dock 未读角标、深浅主题自适应 |
+| **iOS & macOS** | Flutter | 已上架 [App Store](https://apps.apple.com/app/id6846308443) 与 Homebrew Cask — APNs 后台推送、macOS 原生顶栏单色图标与未读角标、静默更新检测、深浅主题自适应 |
 | **Android** | Flutter | 已上架 [Google Play](https://play.google.com/store/apps/details?id=ac.answer.mailisle) 与 [GitHub Release APK](https://github.com/answerwisedev/MailIsle/releases/latest) — FCM 推送支持、左滑归档 + 3 秒撤销、Material 3 响应式布局 |
-| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Windows `.exe` 安装向导与便携 `.zip`、Linux `.tar.gz`、可拖拽三栏工作台、完整键盘快捷键 |
+| **Windows & Linux** | Flutter | [GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest) — Windows `.exe` 安装向导与便携 `.zip`、Linux `.tar.gz`、原生系统托盘与关窗隐藏到托盘、静默更新检测 |
 | **HarmonyOS** | Flutter | 原生 HMS Push Kit 推送接入与多端共享 UI |
-| **Web (`/app`)** | Nuxt 3 | SSR 官网与合规页 + 中英双语全功能网页邮箱（支持 Google/Apple 登录、深色模式与浅底阅读、拖拽附件） |
+| **Web (`/app`)** | Nuxt 3 | SSR 官网与合规页 + 中英双语全功能网页邮箱（支持 Google/Apple 登录、内置 AI / MCP 令牌管理、0ms 乐观操作与悬停预取） |
 
 | 协议 / 服务商 | 支持情况 |
 | :--- | :--- |

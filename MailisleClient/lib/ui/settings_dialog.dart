@@ -1,15 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../models.dart';
+import '../platform/desktop_update_checker.dart';
 import 'account_dialog.dart';
 import 'account_security_dialog.dart';
 import 'mail_check_dialog.dart';
@@ -27,26 +24,7 @@ class SettingsDialog extends StatefulWidget {
   State<SettingsDialog> createState() => _SettingsDialogState();
 }
 
-const _currentAppVersion = '1.0.4';
-
-bool _isNewerVersion(String latestTag, String current) {
-  List<int> parse(String raw) => raw
-      .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
-      .split('+')[0]
-      .split('-')[0]
-      .split('.')
-      .map((p) => int.tryParse(p) ?? 0)
-      .toList();
-  final a = parse(latestTag);
-  final b = parse(current);
-  final maxLen = a.length > b.length ? a.length : b.length;
-  for (var i = 0; i < maxLen; i++) {
-    final av = i < a.length ? a[i] : 0;
-    final bv = i < b.length ? b[i] : 0;
-    if (av != bv) return av > bv;
-  }
-  return false;
-}
+const _currentAppVersion = DesktopUpdateChecker.currentAppVersion;
 
 class _SettingsDialogState extends State<SettingsDialog> {
   final _capabilitiesAbort = Completer<void>();
@@ -55,11 +33,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
   String? _updateStatus;
   String? _updateDownloadUrl;
 
-  bool get _isDesktop =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.macOS ||
-          defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux);
+  bool get _isDesktop => DesktopUpdateChecker.supported;
 
   Future<void> _checkForUpdates() async {
     if (_checkingUpdate) return;
@@ -71,52 +45,33 @@ class _SettingsDialogState extends State<SettingsDialog> {
       _updateDownloadUrl = null;
     });
     try {
-      final res = await http
-          .get(
-            Uri.parse(
-              'https://api.github.com/repos/answerwisedev/MailIsle/releases/latest',
-            ),
-            headers: const {'Accept': 'application/vnd.github+json'},
-          )
-          .timeout(const Duration(seconds: 10));
+      final latest = await DesktopUpdateChecker.fetchLatestRelease();
       if (!mounted) return;
-      if (res.statusCode != 200) {
+      if (latest == null) {
         setState(
           () => _updateStatus = t(
-            '检查更新失败（HTTP ${res.statusCode}）',
-            'Update check failed (HTTP ${res.statusCode})',
+            '暂时无法连接更新服务器，请稍后重试',
+            'Unable to reach update server, please try again later',
           ),
         );
         return;
       }
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final tag = (data['tag_name'] as String? ?? '').trim();
-      final htmlUrl =
-          (data['html_url'] as String? ??
-                  'https://github.com/answerwisedev/MailIsle/releases/latest')
-              .trim();
-      if (tag.isNotEmpty && _isNewerVersion(tag, _currentAppVersion)) {
+      if (DesktopUpdateChecker.isNewerVersion(
+        latest.version,
+        _currentAppVersion,
+      )) {
         setState(() {
           _updateStatus = t(
-            '发现新版本 $tag（当前 v$_currentAppVersion）',
-            'New version $tag available (current v$_currentAppVersion)',
+            '发现新版本 ${latest.version}（当前 v$_currentAppVersion）',
+            'New version ${latest.version} available (current v$_currentAppVersion)',
           );
-          _updateDownloadUrl = htmlUrl;
+          _updateDownloadUrl = latest.downloadUrl;
         });
       } else {
         setState(
           () => _updateStatus = t(
             '当前已是最新版本（v$_currentAppVersion）',
             'Up to date (v$_currentAppVersion)',
-          ),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _updateStatus = t(
-            '暂时无法连接 GitHub 检查更新',
-            'Unable to reach GitHub to check for updates',
           ),
         );
       }
