@@ -64,11 +64,46 @@ class McpServerTest {
             get("/api/v1/api-tokens").header("Authorization", "Bearer $plainToken"),
         ).andExpect(status().isUnauthorized)
 
-        // 3. Unauthenticated MCP request returns 401.
+        // 3. Unauthenticated MCP discovery (initialize, notifications/initialized, ping, tools/list) succeeds for health checks,
+        //    while unauthenticated tools/call and invalid Bearer tokens return 401.
+        val anonInitRes = mvc.perform(
+            post("/api/v1/mcp")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(anonInitRes).path("result").path("serverInfo").path("name").asText()).isEqualTo("mailisle-mcp")
+
         mvc.perform(
             post("/api/v1/mcp")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"jsonrpc":"2.0","id":1,"method":"initialize"}"""),
+                .content("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""),
+        ).andExpect(status().isAccepted)
+
+        mvc.perform(
+            post("/api/v1/mcp")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":10,"method":"ping"}"""),
+        ).andExpect(status().isOk)
+
+        val anonToolsRes = mvc.perform(
+            post("/api/v1/mcp")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":11,"method":"tools/list"}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val anonToolNames = mapper.readTree(anonToolsRes).path("result").path("tools").map { it.path("name").asText() }
+        assertThat(anonToolNames).contains("list_accounts", "list_inbox", "sync_folder", "create_draft", "send_email")
+
+        mvc.perform(
+            post("/api/v1/mcp")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
+        ).andExpect(status().isUnauthorized)
+
+        mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer mi_pat_invalid_token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":13,"method":"initialize","params":{}}"""),
         ).andExpect(status().isUnauthorized)
 
         // 4. MCP initialize succeeds with API token.

@@ -16,9 +16,12 @@ private const val MCP_MAX_BODY_CHARS = 60_000
 /**
  * Built-in remote MCP (Model Context Protocol) Streamable HTTP server at `/api/v1/mcp`.
  *
- * Authenticates exclusively via scoped Personal Access Tokens (`Authorization: Bearer mi_pat_...`),
- * enforces per-tool scopes (`read`, `triage`, `draft`, `send`), never exposes underlying mailbox
- * credentials, and never exposes permanent deletion.
+ * Allows unauthenticated MCP introspection (`initialize`, `notifications/initialized`, `ping`, `tools/list`)
+ * so MCP clients and directories (such as Glama) can perform health checks and tool discovery
+ * without credentials. Tool execution (`tools/call`) and scoped tool filtering authenticate
+ * exclusively via scoped Personal Access Tokens (`Authorization: Bearer mi_pat_...`), enforce
+ * per-tool scopes (`read`, `triage`, `draft`, `send`), never expose underlying mailbox
+ * credentials, and never expose permanent deletion.
  */
 @RestController
 @RequestMapping("/api/v1/mcp")
@@ -33,6 +36,7 @@ class McpController(
     private val mapper: ObjectMapper,
 ) {
     private val rateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 5_000)
+    private val anonRateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 2_000)
 
     private data class ToolDef(
         val name: String,
@@ -249,18 +253,28 @@ class McpController(
         @RequestBody body: JsonNode,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
-        val principal = tokens.authenticate(bearer(request))
-            ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                .body(jsonRpcError(body.get("id"), -32001, "Invalid or missing MailIsle API token"))
-
-        if (!rateLimiter.allow(principal.owner.id)) {
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                .body(jsonRpcError(body.get("id"), -32029, "Rate limit exceeded, please retry later"))
-        }
-
         val idNode = body.get("id")
         val method = body.path("method").asText("")
         val params = body.path("params")
+
+        val authHeader = request.getHeader("Authorization")?.trim()?.ifEmpty { null }
+        val principal = if (authHeader != null) {
+            tokens.authenticate(bearer(request))
+                ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+        } else {
+            null
+        }
+
+        val allowed = if (principal != null) {
+            rateLimiter.allow(principal.owner.id)
+        } else {
+            anonRateLimiter.allow("anon:${request.remoteAddr ?: "unknown"}")
+        }
+        if (!allowed) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(jsonRpcError(idNode, -32029, "Rate limit exceeded, please retry later"))
+        }
 
         // JSON-RPC notifications have no id and expect 202 Accepted.
         if (method.startsWith("notifications/") || (idNode == null || idNode.isNull)) {
@@ -268,20 +282,27 @@ class McpController(
         }
 
         return when (method) {
-            "initialize" -> ResponseEntity.ok(
-                jsonRpcResult(
-                    idNode,
-                    mapOf(
-                        "protocolVersion" to MCP_PROTOCOL_VERSION,
-                        "capabilities" to mapOf("tools" to mapOf("listChanged" to false)),
-                        "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.0"),
-                        "instructions" to "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft over send_email unless the user explicitly asked to send. If an action fails because server message identifiers changed (stale UIDValidity), call sync_folder for that accountId and folder, then retry with the refreshed message IDs.",
+            "initialize" -> {
+                val instructions = if (principal != null) {
+                    "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft over send_email unless the user explicitly asked to send. If an action fails because server message identifiers changed (stale UIDValidity), call sync_folder for that accountId and folder, then retry with the refreshed message IDs."
+                } else {
+                    "MailIsle unified multi-mailbox MCP server. Authenticate tool calls with Authorization: Bearer <mi_pat_...> (create a scoped Personal Access Token in MailIsle under Account & AI Access -> AI / MCP Access). Prefer create_draft over send_email unless the user explicitly asked to send."
+                }
+                ResponseEntity.ok(
+                    jsonRpcResult(
+                        idNode,
+                        mapOf(
+                            "protocolVersion" to MCP_PROTOCOL_VERSION,
+                            "capabilities" to mapOf("tools" to mapOf("listChanged" to false)),
+                            "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.0"),
+                            "instructions" to instructions,
+                        ),
                     ),
-                ),
-            )
+                )
+            }
             "ping" -> ResponseEntity.ok(jsonRpcResult(idNode, emptyMap<String, Any>()))
             "tools/list" -> {
-                val visible = allTools.filter { it.scope in principal.scopes }.map { tool ->
+                val visible = (if (principal != null) allTools.filter { it.scope in principal.scopes } else allTools).map { tool ->
                     mapOf(
                         "name" to tool.name,
                         "description" to tool.description,
@@ -291,6 +312,10 @@ class McpController(
                 ResponseEntity.ok(jsonRpcResult(idNode, mapOf("tools" to visible)))
             }
             "tools/call" -> {
+                if (principal == null) {
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+                }
                 val toolName = params.path("name").asText("")
                 val args = params.path("arguments")
                 val tool = allTools.firstOrNull { it.name == toolName }
@@ -316,7 +341,13 @@ class McpController(
                 }
                 ResponseEntity.ok(jsonRpcResult(idNode, result))
             }
-            else -> ResponseEntity.ok(jsonRpcError(idNode, -32601, "Method not found: $method"))
+            else -> {
+                if (principal == null) {
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+                }
+                ResponseEntity.ok(jsonRpcError(idNode, -32601, "Method not found: $method"))
+            }
         }
     }
 

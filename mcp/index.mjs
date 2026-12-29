@@ -34,6 +34,19 @@ const TOOLS = [
     },
   },
   {
+    name: 'sync_folder',
+    description: "Force a live sync of a mailbox folder from the remote IMAP/JMAP server into MailIsle's cache and return refreshed messages with up-to-date IDs. Call this when an operation fails with a stale UIDValidity / changed identifier error (409) or to refresh non-INBOX folders such as Archive or Sent.",
+    inputSchema: {
+      type: 'object',
+      required: ['accountId'],
+      properties: {
+        accountId: { type: 'string', description: 'Mailbox account ID from list_accounts.' },
+        folder: { type: 'string', description: "Folder path to sync (default 'INBOX'; e.g. 'Archive', 'Sent', '[Gmail]/All Mail')." },
+        limit: { type: 'integer', description: 'Max recent messages to sync and return (1-100, default 50).' },
+      },
+    },
+  },
+  {
     name: 'search_emails',
     description: 'Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).',
     inputSchema: {
