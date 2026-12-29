@@ -15,7 +15,7 @@ class DesktopUpdateInfo {
 /// fallback to https://mailisle.com/version.json for regions where GitHub API
 /// is slow or unreachable.
 class DesktopUpdateChecker {
-  static const String currentAppVersion = '1.0.5';
+  static const String currentAppVersion = '1.0.6';
   static const String _defaultReleaseUrl =
       'https://github.com/answerwisedev/MailIsle/releases/latest';
   static const String _githubApiUrl =

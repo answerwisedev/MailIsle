@@ -11,7 +11,7 @@
 import readline from 'node:readline';
 
 const PROTOCOL_VERSION = '2025-03-26';
-const SERVER_INFO = { name: 'mailisle-mcp', version: '1.0.5' };
+const SERVER_INFO = { name: 'mailisle-mcp', version: '1.0.6' };
 const API_URL = (process.env.MAILISLE_API_URL || 'https://api.mailisle.com').replace(/\/+$/, '');
 const MCP_ENDPOINT = API_URL.endsWith('/api/v1/mcp') ? API_URL : `${API_URL}/api/v1/mcp`;
 const API_TOKEN = (process.env.MAILISLE_API_TOKEN || '').trim();
