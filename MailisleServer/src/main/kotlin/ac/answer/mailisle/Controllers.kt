@@ -105,6 +105,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "pushNotifications" to true,
         "translation" to (translator?.isEnabled() ?: false),
         "aiAssistant" to (aiAssistant?.isConfigured() ?: false),
+        "mcp" to true,
         "pin" to true,
         "messageSnooze" to true,
         "nativePushPlatforms" to (mobilePush?.platforms?.sorted() ?: emptyList<String>()),

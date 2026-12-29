@@ -1,0 +1,502 @@
+package ac.answer.mailisle
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import jakarta.servlet.http.HttpServletRequest
+import org.jsoup.Jsoup
+import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
+import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.*
+import java.util.UUID
+
+private const val MCP_PROTOCOL_VERSION = "2025-03-26"
+private const val MCP_MAX_BODY_CHARS = 60_000
+
+/**
+ * Built-in remote MCP (Model Context Protocol) Streamable HTTP server at `/api/v1/mcp`.
+ *
+ * Authenticates exclusively via scoped Personal Access Tokens (`Authorization: Bearer mi_pat_...`),
+ * enforces per-tool scopes (`read`, `triage`, `draft`, `send`), never exposes underlying mailbox
+ * credentials, and never exposes permanent deletion.
+ */
+@RestController
+@RequestMapping("/api/v1/mcp")
+class McpController(
+    private val tokens: ApiTokenService,
+    private val accounts: AccountRepository,
+    private val mail: MailService,
+    private val conversations: ConversationService,
+    private val drafts: DraftService,
+    private val send: SendService,
+    private val labels: LabelService,
+    private val mapper: ObjectMapper,
+) {
+    private val rateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 5_000)
+
+    private data class ToolDef(
+        val name: String,
+        val scope: String,
+        val description: String,
+        val inputSchema: Map<String, Any>,
+    )
+
+    private val allTools = listOf(
+        ToolDef(
+            name = "list_accounts",
+            scope = ApiTokenScopes.READ,
+            description = "List all connected email accounts in MailIsle (id, name, email, protocol). Never returns credentials.",
+            inputSchema = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
+        ),
+        ToolDef(
+            name = "list_inbox",
+            scope = ApiTokenScopes.READ,
+            description = "List recent INBOX messages across all accounts or a specific accountId.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "accountId" to mapOf("type" to "string", "description" to "Optional mailbox account ID to filter by."),
+                    "limit" to mapOf("type" to "integer", "description" to "Max messages to return (1-50, default 20)."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "search_emails",
+            scope = ApiTokenScopes.READ,
+            description = "Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("query"),
+                "properties" to mapOf(
+                    "query" to mapOf("type" to "string", "description" to "Search query text and/or operators."),
+                    "accountId" to mapOf("type" to "string", "description" to "Optional mailbox account ID."),
+                    "unreadOnly" to mapOf("type" to "boolean", "description" to "Only return unread messages."),
+                    "hasAttachment" to mapOf("type" to "boolean", "description" to "Only return messages with attachments."),
+                    "limit" to mapOf("type" to "integer", "description" to "Max results (1-50, default 20)."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "read_email",
+            scope = ApiTokenScopes.READ,
+            description = "Read the full content (headers, plain text body, attachment metadata) of an email by its message id.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Encoded message ID from list_inbox or search_emails."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "list_conversations",
+            scope = ApiTokenScopes.READ,
+            description = "List recent contact conversations with unread counts and latest subjects.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "properties" to mapOf(
+                    "limit" to mapOf("type" to "integer", "description" to "Max conversations to return (1-50, default 20)."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "get_contact_history",
+            scope = ApiTokenScopes.READ,
+            description = "Get email history exchanged with a specific contact email address.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("email"),
+                "properties" to mapOf(
+                    "email" to mapOf("type" to "string", "description" to "Contact email address."),
+                    "limit" to mapOf("type" to "integer", "description" to "Max items (1-30, default 15)."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "mark_read",
+            scope = ApiTokenScopes.TRIAGE,
+            description = "Mark an email as read (seen=true) or unread (seen=false).",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id", "seen"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Message ID."),
+                    "seen" to mapOf("type" to "boolean", "description" to "True to mark read, false to mark unread."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "star_email",
+            scope = ApiTokenScopes.TRIAGE,
+            description = "Star or unstar an email.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id", "starred"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Message ID."),
+                    "starred" to mapOf("type" to "boolean", "description" to "True to star, false to unstar."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "archive_email",
+            scope = ApiTokenScopes.TRIAGE,
+            description = "Archive an email (moves it out of INBOX to Archive; reversible).",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Message ID."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "trash_email",
+            scope = ApiTokenScopes.TRIAGE,
+            description = "Move an email to Trash (reversible; never permanently deletes).",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Message ID."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "list_labels",
+            scope = ApiTokenScopes.READ,
+            description = "List custom mail labels configured by the user.",
+            inputSchema = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
+        ),
+        ToolDef(
+            name = "set_email_labels",
+            scope = ApiTokenScopes.TRIAGE,
+            description = "Assign custom label IDs to an email.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id", "labelIds"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Message ID."),
+                    "labelIds" to mapOf(
+                        "type" to "array",
+                        "items" to mapOf("type" to "string"),
+                        "description" to "List of label IDs from list_labels.",
+                    ),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "create_draft",
+            scope = ApiTokenScopes.DRAFT,
+            description = "Save a reply or new email as a draft in MailIsle so the user can review and send it manually.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("accountId", "to", "subject", "bodyText"),
+                "properties" to mapOf(
+                    "accountId" to mapOf("type" to "string", "description" to "Mailbox account ID to send from."),
+                    "to" to mapOf("type" to "string", "description" to "Comma-separated recipient email addresses."),
+                    "cc" to mapOf("type" to "string", "description" to "Optional comma-separated CC addresses."),
+                    "subject" to mapOf("type" to "string", "description" to "Email subject."),
+                    "bodyText" to mapOf("type" to "string", "description" to "Plain-text email body."),
+                    "inReplyTo" to mapOf("type" to "string", "description" to "Optional Message-ID header when drafting a reply."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "send_email",
+            scope = ApiTokenScopes.SEND,
+            description = "Send an email immediately via SMTP/JMAP. Non-idempotent: pass a stable requestId UUID to prevent duplicate sends.",
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("accountId", "to", "subject", "bodyText"),
+                "properties" to mapOf(
+                    "accountId" to mapOf("type" to "string", "description" to "Mailbox account ID."),
+                    "to" to mapOf("type" to "array", "items" to mapOf("type" to "string"), "description" to "Recipient email addresses."),
+                    "cc" to mapOf("type" to "array", "items" to mapOf("type" to "string"), "description" to "Optional CC addresses."),
+                    "subject" to mapOf("type" to "string", "description" to "Email subject."),
+                    "bodyText" to mapOf("type" to "string", "description" to "Plain-text body."),
+                    "inReplyTo" to mapOf("type" to "string", "description" to "Optional Message-ID header."),
+                    "requestId" to mapOf("type" to "string", "description" to "Optional UUID for idempotent deduplication."),
+                ),
+            ),
+        ),
+    )
+
+    @GetMapping(produces = [MediaType.APPLICATION_JSON_VALUE])
+    fun getInfo(): ResponseEntity<Map<String, Any>> =
+        ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+            .body(mapOf("error" to "Use POST with JSON-RPC 2.0 and Authorization: Bearer <mi_pat_...>"))
+
+    @DeleteMapping
+    fun closeSession(): ResponseEntity<Void> = ResponseEntity.noContent().build()
+
+    @PostMapping(consumes = [MediaType.APPLICATION_JSON_VALUE], produces = [MediaType.APPLICATION_JSON_VALUE])
+    fun handle(
+        @RequestBody body: JsonNode,
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> {
+        val principal = tokens.authenticate(bearer(request))
+            ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(jsonRpcError(body.get("id"), -32001, "Invalid or missing MailIsle API token"))
+
+        if (!rateLimiter.allow(principal.owner.id)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(jsonRpcError(body.get("id"), -32029, "Rate limit exceeded, please retry later"))
+        }
+
+        val idNode = body.get("id")
+        val method = body.path("method").asText("")
+        val params = body.path("params")
+
+        // JSON-RPC notifications have no id and expect 202 Accepted.
+        if (method.startsWith("notifications/") || (idNode == null || idNode.isNull)) {
+            return ResponseEntity.accepted().build()
+        }
+
+        return when (method) {
+            "initialize" -> ResponseEntity.ok(
+                jsonRpcResult(
+                    idNode,
+                    mapOf(
+                        "protocolVersion" to MCP_PROTOCOL_VERSION,
+                        "capabilities" to mapOf("tools" to mapOf("listChanged" to false)),
+                        "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.0"),
+                        "instructions" to "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft over send_email unless the user explicitly asked to send.",
+                    ),
+                ),
+            )
+            "ping" -> ResponseEntity.ok(jsonRpcResult(idNode, emptyMap<String, Any>()))
+            "tools/list" -> {
+                val visible = allTools.filter { it.scope in principal.scopes }.map { tool ->
+                    mapOf(
+                        "name" to tool.name,
+                        "description" to tool.description,
+                        "inputSchema" to tool.inputSchema,
+                    )
+                }
+                ResponseEntity.ok(jsonRpcResult(idNode, mapOf("tools" to visible)))
+            }
+            "tools/call" -> {
+                val toolName = params.path("name").asText("")
+                val args = params.path("arguments")
+                val tool = allTools.firstOrNull { it.name == toolName }
+                    ?: return ResponseEntity.ok(jsonRpcError(idNode, -32602, "Unknown tool: $toolName"))
+                if (tool.scope !in principal.scopes) {
+                    return ResponseEntity.ok(
+                        jsonRpcResult(
+                            idNode,
+                            toolError("Permission denied: this API token does not have the '${tool.scope}' scope."),
+                        ),
+                    )
+                }
+                val result = try {
+                    val data = executeTool(principal.owner.id, toolName, args)
+                    mapOf(
+                        "content" to listOf(mapOf("type" to "text", "text" to mapper.writeValueAsString(data))),
+                        "isError" to false,
+                    )
+                } catch (error: ApiException) {
+                    toolError(ErrorLocalizer.localize(error.message, request.getHeader("Accept-Language")))
+                } catch (_: Exception) {
+                    toolError("Tool execution failed, please retry.")
+                }
+                ResponseEntity.ok(jsonRpcResult(idNode, result))
+            }
+            else -> ResponseEntity.ok(jsonRpcError(idNode, -32601, "Method not found: $method"))
+        }
+    }
+
+    private fun executeTool(ownerId: String, name: String, args: JsonNode): Any = when (name) {
+        "list_accounts" -> accounts.list(ownerId).map { a ->
+            mapOf(
+                "id" to a.id,
+                "name" to a.name,
+                "email" to a.email,
+                "providerId" to a.providerId,
+                "protocol" to a.protocol.name,
+            )
+        }
+        "list_inbox" -> {
+            val accountId = args.path("accountId").asText("").trim().ifEmpty { null }
+            val limit = args.path("limit").asInt(20).coerceIn(1, 50)
+            val view = mail.cachedInbox(ownerId, accountId, "INBOX", limit)
+            mapOf("messages" to view.messages.map(::compactSummary), "failures" to view.failures)
+        }
+        "search_emails" -> {
+            val query = args.path("query").asText("").trim()
+            if (query.isEmpty()) throw ApiException(400, "搜索关键词不能为空")
+            val accountId = args.path("accountId").asText("").trim().ifEmpty { null }
+            val unreadOnly = args.path("unreadOnly").asBoolean(false)
+            val hasAttachment = args.path("hasAttachment").asBoolean(false)
+            val limit = args.path("limit").asInt(20).coerceIn(1, 50)
+            mapOf("messages" to mail.search(ownerId, query, accountId, hasAttachment, unreadOnly, limit).map(::compactSummary))
+        }
+        "read_email" -> {
+            val id = requireArg(args, "id")
+            val detail = mail.cachedDetail(ownerId, id)
+            val textBody = detail.bodyText?.takeIf { it.isNotBlank() }
+                ?: detail.bodyHtml?.takeIf { it.isNotBlank() }?.let { Jsoup.parse(it).text() }
+                ?: ""
+            mapOf(
+                "id" to detail.summary.id,
+                "accountId" to detail.summary.accountId,
+                "accountEmail" to detail.summary.accountEmail,
+                "folder" to detail.summary.folder,
+                "subject" to detail.summary.subject,
+                "from" to detail.summary.from,
+                "to" to detail.to,
+                "cc" to detail.cc,
+                "receivedAt" to detail.summary.receivedAt,
+                "unread" to detail.summary.unread,
+                "starred" to detail.summary.starred,
+                "messageId" to detail.messageId,
+                "bodyText" to textBody.take(MCP_MAX_BODY_CHARS),
+                "truncated" to (textBody.length > MCP_MAX_BODY_CHARS),
+                "attachments" to detail.attachments.filterNot { it.inline }.map { a ->
+                    mapOf("part" to a.part, "name" to a.name, "contentType" to a.contentType, "size" to a.size)
+                },
+            )
+        }
+        "list_conversations" -> {
+            val limit = args.path("limit").asInt(20).coerceIn(1, 50)
+            conversations.list(ownerId).take(limit).map { c ->
+                mapOf(
+                    "id" to c.id,
+                    "title" to c.title,
+                    "participants" to c.participants,
+                    "lastSubject" to c.lastSubject,
+                    "lastAt" to c.lastAt,
+                    "unreadCount" to c.unreadCount,
+                    "messageCount" to c.messageCount,
+                    "category" to c.category,
+                )
+            }
+        }
+        "get_contact_history" -> {
+            val email = requireArg(args, "email")
+            val limit = args.path("limit").asInt(15).coerceIn(1, 30)
+            conversations.contactHistory(ownerId, email, null, limit)
+        }
+        "mark_read" -> {
+            val id = requireArg(args, "id")
+            val seen = args.path("seen").asBoolean(true)
+            mail.seen(ownerId, id, seen)
+            mapOf("ok" to true, "id" to id, "seen" to seen)
+        }
+        "star_email" -> {
+            val id = requireArg(args, "id")
+            val starred = args.path("starred").asBoolean(true)
+            mail.starred(ownerId, id, starred)
+            mapOf("ok" to true, "id" to id, "starred" to starred)
+        }
+        "archive_email" -> {
+            val id = requireArg(args, "id")
+            val receipt = mail.archive(ownerId, id)
+            mapOf("ok" to true, "id" to id, "undoToken" to receipt.undoToken)
+        }
+        "trash_email" -> {
+            val id = requireArg(args, "id")
+            val receipt = mail.trash(ownerId, id)
+            mapOf("ok" to true, "id" to id, "undoToken" to receipt.undoToken)
+        }
+        "list_labels" -> labels.list(ownerId)
+        "set_email_labels" -> {
+            val id = requireArg(args, "id")
+            val labelIds = args.path("labelIds").takeIf { it.isArray }?.map { it.asText() }.orEmpty()
+            labels.setMessageLabels(ownerId, id, labelIds)
+            mapOf("ok" to true, "id" to id, "labelIds" to labelIds)
+        }
+        "create_draft" -> {
+            val accountId = requireArg(args, "accountId")
+            val account = accounts.get(ownerId, accountId)
+            val toText = requireArg(args, "to")
+            val ccText = args.path("cc").asText("").trim()
+            val subject = args.path("subject").asText("").trim()
+            val bodyText = args.path("bodyText").asText("")
+            val inReplyTo = args.path("inReplyTo").asText("").trim().ifEmpty { null }
+            val draftId = UUID.randomUUID().toString()
+            val revision = UUID.randomUUID().toString()
+            val saved = drafts.save(
+                owner = ownerId,
+                id = draftId,
+                input = DraftWrite(
+                    slot = "draft",
+                    revision = revision,
+                    content = DraftContent(
+                        accountId = account.view.id,
+                        from = account.view.email,
+                        toText = toText,
+                        ccText = ccText,
+                        subject = subject,
+                        bodyText = bodyText,
+                        inReplyTo = inReplyTo,
+                    ),
+                ),
+                uploads = emptyList(),
+            )
+            mapOf("ok" to true, "draftId" to saved.id, "subject" to saved.subject, "recipient" to saved.recipient)
+        }
+        "send_email" -> {
+            val accountId = requireArg(args, "accountId")
+            val account = accounts.get(ownerId, accountId)
+            val to = args.path("to").takeIf { it.isArray }?.map { it.asText().trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            if (to.isEmpty()) throw ApiException(400, "请填写收件人邮箱")
+            val cc = args.path("cc").takeIf { it.isArray }?.map { it.asText().trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            val subject = args.path("subject").asText("")
+            val bodyText = args.path("bodyText").asText("")
+            val inReplyTo = args.path("inReplyTo").asText("").trim().ifEmpty { null }
+            val requestId = args.path("requestId").asText("").trim().ifEmpty { UUID.randomUUID().toString() }
+            send.send(
+                ownerId,
+                SendInput(
+                    requestId = requestId,
+                    accountId = account.view.id,
+                    from = account.view.email,
+                    to = to,
+                    cc = cc,
+                    subject = subject,
+                    bodyText = bodyText,
+                    inReplyTo = inReplyTo,
+                ),
+            )
+        }
+        else -> throw ApiException(400, "不支持的工具")
+    }
+
+    private fun compactSummary(s: MessageSummary): Map<String, Any?> = mapOf(
+        "id" to s.id,
+        "accountId" to s.accountId,
+        "accountEmail" to s.accountEmail,
+        "folder" to s.folder,
+        "subject" to s.subject,
+        "from" to s.from,
+        "receivedAt" to s.receivedAt,
+        "unread" to s.unread,
+        "starred" to s.starred,
+        "snippet" to s.snippet,
+        "attachmentNames" to s.attachmentNames,
+    )
+
+    private fun requireArg(args: JsonNode, field: String): String {
+        val value = args.path(field).asText("").trim()
+        if (value.isEmpty()) throw ApiException(400, "缺少必填参数: $field")
+        return value
+    }
+
+    private fun toolError(message: String): Map<String, Any> = mapOf(
+        "content" to listOf(mapOf("type" to "text", "text" to message)),
+        "isError" to true,
+    )
+
+    private fun jsonRpcResult(id: JsonNode?, result: Any): Map<String, Any?> = mapOf(
+        "jsonrpc" to "2.0",
+        "id" to id,
+        "result" to result,
+    )
+
+    private fun jsonRpcError(id: JsonNode?, code: Int, message: String): Map<String, Any?> = mapOf(
+        "jsonrpc" to "2.0",
+        "id" to id,
+        "error" to mapOf("code" to code, "message" to message),
+    )
+}

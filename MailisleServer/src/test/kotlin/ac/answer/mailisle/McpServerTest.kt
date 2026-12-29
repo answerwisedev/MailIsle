@@ -1,0 +1,134 @@
+package ac.answer.mailisle
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.http.MediaType
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
+import java.nio.file.Files
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class McpServerTest {
+    companion object {
+        private val dataDir = Files.createTempDirectory("mailisle-mcp-test-")
+
+        @JvmStatic
+        @DynamicPropertySource
+        fun props(registry: DynamicPropertyRegistry) {
+            registry.add("mailisle.data-directory") { dataDir.toAbsolutePath().toString() }
+            registry.add("mailisle.allow-registration") { "true" }
+            registry.add("mailisle.background-sync-seconds") { "0" }
+            registry.add("mailisle.body-prewarm-count") { "0" }
+        }
+    }
+
+    @Autowired lateinit var mvc: MockMvc
+    @Autowired lateinit var mapper: ObjectMapper
+
+    private fun registerSession(username: String): String {
+        val body = mvc.perform(
+            post("/api/v1/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(mapOf("username" to username, "password" to "StrongPass123!"))),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        return mapper.readTree(body).path("data").path("token").asText()
+    }
+
+    @Test
+    fun `API token lifecycle, scope isolation, and MCP initialize + tools work end-to-end`() {
+        val sessionToken = registerSession("mcp_user_1")
+
+        // 1. Create a read+draft API token (no triage, no send).
+        val createRes = mvc.perform(
+            post("/api/v1/api-tokens")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(mapOf("name" to "Claude Desktop", "scopes" to listOf("read", "draft")))),
+        ).andExpect(status().isCreated).andReturn().response.contentAsString
+        val created = mapper.readTree(createRes).path("data")
+        val tokenId = created.path("token").path("id").asText()
+        val plainToken = created.path("plainToken").asText()
+        assertThat(plainToken).startsWith("mi_pat_")
+        assertThat(created.path("token").path("tokenPrefix").asText()).isEqualTo(plainToken.take(14))
+
+        // 2. API token MUST NOT be accepted on session-only management endpoints.
+        mvc.perform(
+            get("/api/v1/api-tokens").header("Authorization", "Bearer $plainToken"),
+        ).andExpect(status().isUnauthorized)
+
+        // 3. Unauthenticated MCP request returns 401.
+        mvc.perform(
+            post("/api/v1/mcp")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":1,"method":"initialize"}"""),
+        ).andExpect(status().isUnauthorized)
+
+        // 4. MCP initialize succeeds with API token.
+        val initRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $plainToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val initJson = mapper.readTree(initRes)
+        assertThat(initJson.path("result").path("serverInfo").path("name").asText()).isEqualTo("mailisle-mcp")
+
+        // 5. tools/list ONLY exposes read & draft tools (hides send_email, trash_email, archive_email).
+        val listToolsRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $plainToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val toolNames = mapper.readTree(listToolsRes).path("result").path("tools").map { it.path("name").asText() }
+        assertThat(toolNames).contains("list_accounts", "list_inbox", "search_emails", "read_email", "create_draft")
+        assertThat(toolNames).doesNotContain("send_email", "trash_email", "archive_email", "mark_read")
+
+        // 6. Calling a permitted tool (list_accounts) succeeds.
+        val callReadRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $plainToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(callReadRes).path("result").path("isError").asBoolean()).isFalse()
+
+        // 7. Calling an ungranted tool (send_email) returns isError=true permission denied.
+        val callDeniedRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $plainToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send_email","arguments":{"accountId":"x","to":["a@b.com"],"subject":"hi","bodyText":"hi"}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val deniedResult = mapper.readTree(callDeniedRes).path("result")
+        assertThat(deniedResult.path("isError").asBoolean()).isTrue()
+        assertThat(deniedResult.path("content")[0].path("text").asText()).contains("Permission denied")
+
+        // 8. List tokens shows lastUsedAt populated and never returns plainToken.
+        val listRes = mvc.perform(
+            get("/api/v1/api-tokens").header("Authorization", "Bearer $sessionToken"),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(listRes).doesNotContain(plainToken)
+        assertThat(mapper.readTree(listRes).path("data")[0].path("lastUsedAt").asLong()).isGreaterThan(0L)
+
+        // 9. Revoking the token immediately blocks subsequent MCP calls.
+        mvc.perform(
+            delete("/api/v1/api-tokens/$tokenId").header("Authorization", "Bearer $sessionToken"),
+        ).andExpect(status().isOk)
+
+        mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $plainToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":5,"method":"ping"}"""),
+        ).andExpect(status().isUnauthorized)
+    }
+}

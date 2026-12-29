@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
-import type { AccountSecurity } from '~/types/mailisle'
+import type { AccountSecurity, ApiTokenScope, ApiTokenView } from '~/types/mailisle'
 
 const emit = defineEmits<{ close: [] }>()
 const auth = useAuthStore()
 const { t } = useI18n()
 
+const activeTab = ref<'security' | 'mcp'>('security')
 const security = ref<AccountSecurity | null>(null)
 const currentPassword = ref('')
 const newPassword = ref('')
@@ -21,6 +22,32 @@ let popup: Window | null = null
 // Bumped on cancel or a new attempt, so an old poll loop stops itself.
 let attempt = 0
 
+// AI / MCP Access Token state
+const apiTokens = ref<ApiTokenView[]>([])
+const tokenName = ref('')
+const tokenScopes = ref<ApiTokenScope[]>(['read', 'draft'])
+const createdPlainToken = ref('')
+const copiedKey = ref('')
+
+const mcpEndpointUrl = computed(() => `${auth.apiBase.replace(/\/+$/, '')}/api/v1/mcp`)
+const mcpConfigJson = computed(() => JSON.stringify({
+  mcpServers: {
+    mailisle: {
+      url: mcpEndpointUrl.value,
+      headers: {
+        Authorization: `Bearer ${createdPlainToken.value || 'YOUR_MAILISLE_API_TOKEN'}`
+      }
+    }
+  }
+}, null, 2))
+
+const scopeOptions: { value: ApiTokenScope; labelEn: string; labelZh: string; descEn: string; descZh: string; caution?: boolean }[] = [
+  { value: 'read', labelEn: 'Read', labelZh: '只读', descEn: 'List inbox, search mail, read bodies & history', descZh: '查看收件箱、全文搜索、阅读正文与往来记录' },
+  { value: 'triage', labelEn: 'Triage', labelZh: '整理', descEn: 'Mark read, star, archive, trash, apply labels', descZh: '标已读、星标、归档、移废纸篓、打标签' },
+  { value: 'draft', labelEn: 'Draft', labelZh: '起草草稿', descEn: 'Save reply drafts for you to review & send', descZh: '让 AI 写好草稿，由你确认后手动发送（推荐）' },
+  { value: 'send', labelEn: 'Send', labelZh: '直接发信', descEn: 'Send emails directly without manual review', descZh: '允许 AI 直接发送邮件（默认关闭，谨慎开启）', caution: true }
+]
+
 const ready = computed(() => !busy.value && !waiting.value && security.value !== null &&
   (verified.value || (security.value.hasPassword && currentPassword.value !== '')))
 
@@ -35,12 +62,61 @@ async function run(action: () => Promise<void>) {
   notice.value = ''
   try {
     await action()
-    if (auth.isAuthenticated) security.value = await auth.api.accountSecurity()
+    if (auth.isAuthenticated) {
+      security.value = await auth.api.accountSecurity()
+      apiTokens.value = await auth.api.listApiTokens().catch(() => apiTokens.value)
+    }
   } catch (err) {
     report(err)
   } finally {
     busy.value = false
   }
+}
+
+function toggleScope(scope: ApiTokenScope) {
+  if (tokenScopes.value.includes(scope)) {
+    tokenScopes.value = tokenScopes.value.filter(s => s !== scope)
+  } else {
+    tokenScopes.value = [...tokenScopes.value, scope]
+  }
+}
+
+async function createToken() {
+  const name = tokenName.value.trim() || 'AI Assistant'
+  if (tokenScopes.value.length === 0) {
+    errorMsg.value = t('Select at least one permission scope.', '请至少勾选一项权限。')
+    return
+  }
+  await run(async () => {
+    const created = await auth.api.createApiToken({ name, scopes: tokenScopes.value })
+    createdPlainToken.value = created.plainToken
+    tokenName.value = ''
+    notice.value = t('API token created. Copy it now — it will not be shown again.', 'API 令牌已生成，请立即复制保存，关闭后不再显示。')
+  })
+}
+
+async function revokeToken(id: string) {
+  await run(async () => {
+    await auth.api.revokeApiToken(id)
+    notice.value = t('API token revoked.', 'API 令牌已吊销。')
+  })
+}
+
+async function copyText(key: string, text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedKey.value = key
+    setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = ''
+    }, 2000)
+  } catch {
+    errorMsg.value = t('Copy failed, please select and copy manually.', '复制失败，请手动选中复制。')
+  }
+}
+
+function formatTokenDate(ts?: number | null) {
+  if (!ts) return t('Never', '从未使用')
+  return new Date(ts).toLocaleString()
 }
 
 function cancelVerification() {
@@ -115,9 +191,11 @@ onBeforeUnmount(cancelVerification)
 
 <template>
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 sm:p-6" @click.self="emit('close')">
-    <div role="dialog" aria-modal="true" aria-labelledby="security-title" class="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#d4ded5] bg-white shadow-2xl">
+    <div role="dialog" aria-modal="true" aria-labelledby="security-title" class="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#d4ded5] bg-white shadow-2xl">
       <div class="flex items-center justify-between border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-3.5">
-        <h2 id="security-title" class="text-base font-bold text-[#142e2a]">{{ t('Account Security', '账户安全') }}</h2>
+        <div class="flex items-center gap-2">
+          <h2 id="security-title" class="text-base font-bold text-[#142e2a]">{{ t('Account & AI Access', '账户安全与 AI 接入') }}</h2>
+        </div>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
@@ -127,12 +205,31 @@ onBeforeUnmount(cancelVerification)
         </button>
       </div>
 
+      <div class="flex gap-1 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-2">
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+          :class="activeTab === 'security' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:bg-[#e9f1e9]'"
+          @click="activeTab = 'security'"
+        >
+          {{ t('Account Security', '账户安全') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+          :class="activeTab === 'mcp' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:bg-[#e9f1e9]'"
+          @click="activeTab = 'mcp'"
+        >
+          {{ t('AI / MCP Access', 'AI / MCP 接入') }}
+        </button>
+      </div>
+
       <div class="space-y-6 overflow-y-auto p-5 text-sm text-[#142e2a]">
         <p v-if="!security && busy" class="text-[#52635c]">{{ t('Loading…', '加载中…') }}</p>
         <p v-if="errorMsg" role="alert" class="rounded-lg border border-[#e3c4b8] bg-[#fdf5f2] px-3 py-2 text-xs text-[#8a3a26]">{{ errorMsg }}</p>
         <p v-if="notice" role="status" class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-3 py-2 text-xs text-[#145a46]">{{ notice }}</p>
 
-        <template v-if="security">
+        <template v-if="security && activeTab === 'security'">
           <section class="space-y-2">
             <h3 class="font-bold">{{ t('Confirm it is you', '确认是你本人') }}</h3>
             <p v-if="verified" class="text-[#145a46]">{{ t('Identity verified. Valid for 10 minutes.', '身份已验证，10 分钟内有效。') }}</p>
@@ -188,6 +285,133 @@ onBeforeUnmount(cancelVerification)
               {{ t('I understand this is permanent', '我了解删除后无法恢复') }}
             </label>
             <button type="button" class="rounded-lg bg-[#b33a2b] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60" :disabled="!ready || !deleteConfirmed" @click="deleteAccount">{{ t('Delete Permanently', '确认永久注销') }}</button>
+          </section>
+        </template>
+
+        <template v-if="activeTab === 'mcp'">
+          <section class="space-y-2">
+            <h3 class="font-bold">{{ t('Connect external AI via MCP', '通过 MCP 接入外部 AI 助手') }}</h3>
+            <p class="text-xs text-[#52635c]">
+              {{ t('Connect Claude, Cursor, Antigravity, Windsurf, or n8n to read, search, triage, or draft emails across all your mailboxes without sharing mailbox passwords. Permanent delete is always disabled.', '让 Claude、Cursor、Antigravity、Windsurf 或 n8n 安全读取、搜索、整理或起草多邮箱邮件，绝不暴露底层邮箱密码，且永久禁止彻底删除。') }}
+            </p>
+            <div class="flex items-center justify-between gap-2 rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-3 py-2 text-xs">
+              <code class="truncate font-mono text-[#142e2a]">{{ mcpEndpointUrl }}</code>
+              <button
+                type="button"
+                class="shrink-0 rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+                @click="copyText('url', mcpEndpointUrl)"
+              >
+                {{ copiedKey === 'url' ? t('Copied', '已复制') : t('Copy URL', '复制地址') }}
+              </button>
+            </div>
+          </section>
+
+          <form class="space-y-3 border-t border-[#d4ded5] pt-4" @submit.prevent="createToken">
+            <h3 class="font-bold">{{ t('Create scoped API token', '创建分级权限令牌') }}</h3>
+            <label class="block text-xs font-semibold">
+              {{ t('Token name', '令牌名称') }}
+              <input
+                v-model="tokenName"
+                type="text"
+                maxlength="100"
+                :placeholder="t('e.g. Claude Desktop, Cursor', '例如 Claude Desktop、Cursor')"
+                :disabled="busy"
+                class="mt-1 w-full rounded-lg border border-[#b9cabd] bg-white px-3 py-2 text-sm font-normal text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+              >
+            </label>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label
+                v-for="opt in scopeOptions"
+                :key="opt.value"
+                class="flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-xs transition"
+                :class="tokenScopes.includes(opt.value) ? 'border-[#145a46] bg-[#f6f8f2]' : 'border-[#d4ded5] bg-white'"
+              >
+                <input
+                  type="checkbox"
+                  class="mt-0.5"
+                  :checked="tokenScopes.includes(opt.value)"
+                  :disabled="busy"
+                  @change="toggleScope(opt.value)"
+                >
+                <span>
+                  <strong :class="opt.caution ? 'text-[#8a3a26]' : 'text-[#142e2a]'">{{ t(opt.labelEn, opt.labelZh) }}</strong>
+                  <span class="block text-[11px] text-[#52635c]">{{ t(opt.descEn, opt.descZh) }}</span>
+                </span>
+              </label>
+            </div>
+            <button
+              type="submit"
+              class="rounded-lg bg-[#145a46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#104b3b] disabled:opacity-60"
+              :disabled="busy || tokenScopes.length === 0"
+            >
+              {{ t('Generate API Token', '生成 API 令牌') }}
+            </button>
+          </form>
+
+          <section v-if="createdPlainToken" class="space-y-2 rounded-xl border border-[#145a46]/40 bg-[#f6f8f2] p-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <strong class="text-xs text-[#145a46]">{{ t('New token (shown once)', '新令牌（仅显示这一次）') }}</strong>
+              <button
+                type="button"
+                class="rounded-md bg-[#145a46] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#104b3b]"
+                @click="copyText('token', createdPlainToken)"
+              >
+                {{ copiedKey === 'token' ? t('Copied', '已复制') : t('Copy Token', '复制令牌') }}
+              </button>
+            </div>
+            <code class="block break-all rounded-lg border border-[#d4ded5] bg-white px-3 py-2 font-mono text-xs text-[#142e2a]">{{ createdPlainToken }}</code>
+          </section>
+
+          <section class="space-y-2 border-t border-[#d4ded5] pt-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-bold">{{ t('MCP client configuration', 'MCP 客户端配置示例') }}</h3>
+              <button
+                type="button"
+                class="rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+                @click="copyText('json', mcpConfigJson)"
+              >
+                {{ copiedKey === 'json' ? t('Copied', '已复制') : t('Copy JSON', '一键复制配置') }}
+              </button>
+            </div>
+            <pre class="overflow-x-auto rounded-lg border border-[#d4ded5] bg-[#f6f8f2] p-3 font-mono text-[11px] text-[#142e2a]">{{ mcpConfigJson }}</pre>
+          </section>
+
+          <section class="space-y-2 border-t border-[#d4ded5] pt-4">
+            <h3 class="font-bold">{{ t('Active tokens', '已创建的令牌') }} ({{ apiTokens.length }})</h3>
+            <p v-if="apiTokens.length === 0" class="text-xs text-[#52635c]">{{ t('No API tokens yet.', '暂未创建 API 令牌。') }}</p>
+            <div v-else class="space-y-2">
+              <div
+                v-for="item in apiTokens"
+                :key="item.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#d4ded5] bg-white px-3 py-2.5 text-xs"
+              >
+                <div class="min-w-0 space-y-0.5">
+                  <div class="flex items-center gap-2">
+                    <strong class="text-[#142e2a]">{{ item.name }}</strong>
+                    <code class="rounded bg-[#f6f8f2] px-1.5 py-0.5 font-mono text-[11px] text-[#52635c]">{{ item.tokenPrefix }}…</code>
+                  </div>
+                  <div class="flex flex-wrap gap-1">
+                    <span
+                      v-for="sc in item.scopes"
+                      :key="sc"
+                      class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      :class="sc === 'send' ? 'bg-[#fdf5f2] text-[#8a3a26]' : 'bg-[#e9f1e9] text-[#145a46]'"
+                    >
+                      {{ sc }}
+                    </span>
+                  </div>
+                  <p class="text-[11px] text-[#52635c]">{{ t('Last used:', '最近使用：') }} {{ formatTokenDate(item.lastUsedAt) }}</p>
+                </div>
+                <button
+                  type="button"
+                  class="rounded-md border border-[#e3c4b8] bg-[#fdf5f2] px-2.5 py-1 text-[11px] font-semibold text-[#8a3a26] hover:bg-[#fae8e2] disabled:opacity-60"
+                  :disabled="busy"
+                  @click="revokeToken(item.id)"
+                >
+                  {{ t('Revoke', '吊销') }}
+                </button>
+              </div>
+            </div>
           </section>
         </template>
       </div>

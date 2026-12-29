@@ -379,3 +379,15 @@ CREATE TABLE IF NOT EXISTS social_auth_flow (
     expires_at BIGINT NOT NULL,
     reauth_session VARCHAR(64)
 );
+
+CREATE TABLE IF NOT EXISTS api_token (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    token_prefix VARCHAR(20) NOT NULL,
+    token_hash VARCHAR(64) NOT NULL UNIQUE,
+    scopes VARCHAR(200) NOT NULL,
+    created_at BIGINT NOT NULL,
+    last_used_at BIGINT,
+    expires_at BIGINT
+);

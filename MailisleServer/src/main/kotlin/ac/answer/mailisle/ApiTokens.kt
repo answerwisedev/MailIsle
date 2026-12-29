@@ -1,0 +1,188 @@
+package ac.answer.mailisle
+
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.validation.Valid
+import jakarta.validation.constraints.NotBlank
+import jakarta.validation.constraints.Size
+import org.springframework.http.ResponseEntity
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.stereotype.Service
+import org.springframework.web.bind.annotation.*
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+object ApiTokenScopes {
+    const val READ = "read"
+    const val TRIAGE = "triage"
+    const val DRAFT = "draft"
+    const val SEND = "send"
+
+    val ALL = linkedSetOf(READ, TRIAGE, DRAFT, SEND)
+    val DEFAULT = listOf(READ, DRAFT)
+}
+
+data class ApiTokenView(
+    val id: String,
+    val name: String,
+    val tokenPrefix: String,
+    val scopes: List<String>,
+    val createdAt: Long,
+    val lastUsedAt: Long?,
+    val expiresAt: Long?,
+)
+
+data class ApiTokenCreatedView(
+    val token: ApiTokenView,
+    val plainToken: String,
+)
+
+data class CreateApiTokenInput(
+    @field:NotBlank @field:Size(min = 1, max = 100) val name: String,
+    val scopes: List<String> = ApiTokenScopes.DEFAULT,
+    val expiresInDays: Int? = null,
+)
+
+data class ApiTokenPrincipal(
+    val owner: Owner,
+    val tokenId: String,
+    val scopes: Set<String>,
+)
+
+private const val MAX_API_TOKENS_PER_OWNER = 20
+private const val API_TOKEN_PREFIX = "mi_pat_"
+private const val LAST_USED_TOUCH_INTERVAL_MS = 60_000L
+
+@Service
+class ApiTokenService(private val jdbc: JdbcTemplate) {
+    private val lastTouched = ConcurrentHashMap<String, Long>()
+
+    fun list(ownerId: String): List<ApiTokenView> = jdbc.query(
+        """SELECT id,name,token_prefix,scopes,created_at,last_used_at,expires_at
+           FROM api_token WHERE owner_id=? ORDER BY created_at DESC""",
+        { rs, _ ->
+            ApiTokenView(
+                id = rs.getString("id"),
+                name = rs.getString("name"),
+                tokenPrefix = rs.getString("token_prefix"),
+                scopes = parseScopes(rs.getString("scopes")),
+                createdAt = rs.getLong("created_at"),
+                lastUsedAt = rs.getObject("last_used_at")?.let { (it as Number).toLong() },
+                expiresAt = rs.getObject("expires_at")?.let { (it as Number).toLong() },
+            )
+        },
+        ownerId,
+    )
+
+    fun create(ownerId: String, input: CreateApiTokenInput): ApiTokenCreatedView {
+        val name = input.name.trim()
+        if (name.isEmpty() || name.length > 100) {
+            throw ApiException(400, "令牌名称需为 1–100 个字符")
+        }
+        val normalizedScopes = input.scopes
+            .map { it.trim().lowercase(java.util.Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normalizedScopes.isEmpty() || normalizedScopes.any { it !in ApiTokenScopes.ALL }) {
+            throw ApiException(400, "权限范围无效，仅支持 read、triage、draft、send")
+        }
+        val days = input.expiresInDays
+        if (days != null && days !in 1..3650) {
+            throw ApiException(400, "过期天数需在 1 到 3650 之间")
+        }
+        val existingCount = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM api_token WHERE owner_id=?",
+            Int::class.java,
+            ownerId,
+        ) ?: 0
+        if (existingCount >= MAX_API_TOKENS_PER_OWNER) {
+            throw ApiException(400, "最多创建 $MAX_API_TOKENS_PER_OWNER 个 API 令牌，请先吊销不再使用的令牌")
+        }
+
+        val id = UUID.randomUUID().toString()
+        val plain = API_TOKEN_PREFIX + randomToken()
+        val prefix = plain.take(14)
+        val hash = sha256(plain)
+        val now = System.currentTimeMillis()
+        val expiresAt = days?.let { now + it.toLong() * 86_400_000L }
+        val scopeStr = normalizedScopes.joinToString(",")
+
+        jdbc.update(
+            """INSERT INTO api_token(id,owner_id,name,token_prefix,token_hash,scopes,created_at,last_used_at,expires_at)
+               VALUES(?,?,?,?,?,?,?,NULL,?)""",
+            id, ownerId, name, prefix, hash, scopeStr, now, expiresAt,
+        )
+        return ApiTokenCreatedView(
+            token = ApiTokenView(id, name, prefix, normalizedScopes, now, null, expiresAt),
+            plainToken = plain,
+        )
+    }
+
+    fun revoke(ownerId: String, id: String) {
+        val deleted = jdbc.update("DELETE FROM api_token WHERE id=? AND owner_id=?", id, ownerId)
+        if (deleted == 0) throw ApiException(404, "API 令牌不存在")
+        lastTouched.remove(id)
+    }
+
+    fun authenticate(rawToken: String?): ApiTokenPrincipal? {
+        if (rawToken.isNullOrBlank() || !rawToken.startsWith(API_TOKEN_PREFIX) || rawToken.length > 256) {
+            return null
+        }
+        val hash = sha256(rawToken)
+        val now = System.currentTimeMillis()
+        val tokenRow = jdbc.query(
+            """SELECT id,owner_id,scopes,expires_at FROM api_token WHERE token_hash=?""",
+            { rs, _ ->
+                val expiresAt = rs.getObject("expires_at")?.let { (it as Number).toLong() }
+                Quad(rs.getString("id"), rs.getString("owner_id"), rs.getString("scopes"), expiresAt)
+            },
+            hash,
+        ).firstOrNull() ?: return null
+        if (tokenRow.expiresAt != null && tokenRow.expiresAt <= now) return null
+
+        // Separate query avoids MySQL cross-table mixed-collation join errors.
+        val owner = jdbc.query(
+            "SELECT id,username FROM app_owner WHERE id=?",
+            { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
+            tokenRow.ownerId,
+        ).firstOrNull() ?: return null
+
+        val prevTouch = lastTouched[tokenRow.id] ?: 0L
+        if (now - prevTouch >= LAST_USED_TOUCH_INTERVAL_MS) {
+            lastTouched[tokenRow.id] = now
+            runCatching { jdbc.update("UPDATE api_token SET last_used_at=? WHERE id=?", now, tokenRow.id) }
+            if (lastTouched.size > 5000) lastTouched.clear()
+        }
+
+        return ApiTokenPrincipal(
+            owner = owner,
+            tokenId = tokenRow.id,
+            scopes = parseScopes(tokenRow.scopes).toSet(),
+        )
+    }
+
+    private fun parseScopes(raw: String?): List<String> =
+        raw.orEmpty().split(',').map { it.trim() }.filter { it in ApiTokenScopes.ALL }.distinct()
+
+    private data class Quad(val id: String, val ownerId: String, val scopes: String, val expiresAt: Long?)
+}
+
+@RestController
+@RequestMapping("/api/v1/api-tokens")
+class ApiTokenController(private val tokens: ApiTokenService) {
+    @GetMapping
+    fun list(request: HttpServletRequest): ApiResponse<List<ApiTokenView>> =
+        ApiResponse(data = tokens.list(owner(request).id))
+
+    @PostMapping
+    fun create(
+        @Valid @RequestBody input: CreateApiTokenInput,
+        request: HttpServletRequest,
+    ): ResponseEntity<ApiResponse<ApiTokenCreatedView>> =
+        ResponseEntity.status(201).body(ApiResponse(data = tokens.create(owner(request).id, input)))
+
+    @DeleteMapping("/{id}")
+    fun revoke(@PathVariable id: String, request: HttpServletRequest): ApiResponse<Boolean> {
+        tokens.revoke(owner(request).id, id)
+        return ApiResponse(data = true)
+    }
+}

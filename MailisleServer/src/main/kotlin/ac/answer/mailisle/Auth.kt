@@ -133,6 +133,7 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         jdbc.update("DELETE FROM send_attempt WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM mail_account WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM app_owner_identity WHERE owner_id=?", ownerId)
+        jdbc.update("DELETE FROM api_token WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM app_session WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM app_owner WHERE id=?", ownerId)
     }

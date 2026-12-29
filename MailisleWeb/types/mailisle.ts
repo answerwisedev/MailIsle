@@ -667,3 +667,26 @@ export interface SubscriptionHubPage {
   totalSenders: number
   totalMessages: number
 }
+
+export type ApiTokenScope = 'read' | 'triage' | 'draft' | 'send'
+
+export interface ApiTokenView {
+  id: string
+  name: string
+  tokenPrefix: string
+  scopes: ApiTokenScope[]
+  createdAt: number
+  lastUsedAt?: number | null
+  expiresAt?: number | null
+}
+
+export interface ApiTokenCreatedView {
+  token: ApiTokenView
+  plainToken: string
+}
+
+export interface CreateApiTokenInput {
+  name: string
+  scopes: ApiTokenScope[]
+  expiresInDays?: number | null
+}

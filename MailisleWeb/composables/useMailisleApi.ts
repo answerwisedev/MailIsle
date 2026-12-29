@@ -8,6 +8,9 @@ import type {
   ApiResponse,
   AttachmentHubPage,
   SubscriptionHubPage,
+  ApiTokenView,
+  ApiTokenCreatedView,
+  CreateApiTokenInput,
   AuthView,
   BatchMailInput,
   BatchMailResult,
@@ -717,7 +720,17 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         method: 'POST',
         body: input,
         timeoutMs: 60_000
-      })
+      }),
+
+    // AI / MCP Personal Access Tokens
+    listApiTokens: () => request<ApiTokenView[]>('/api/v1/api-tokens'),
+    createApiToken: (input: CreateApiTokenInput) =>
+      request<ApiTokenCreatedView>('/api/v1/api-tokens', {
+        method: 'POST',
+        body: input
+      }),
+    revokeApiToken: (id: string) =>
+      request<boolean>(`/api/v1/api-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 }
 
