@@ -38,10 +38,28 @@ class McpController(
     private val rateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 5_000)
     private val anonRateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 2_000)
 
+    private data class ToolAnnotations(
+        val title: String,
+        val readOnlyHint: Boolean,
+        val destructiveHint: Boolean,
+        val idempotentHint: Boolean,
+        val openWorldHint: Boolean,
+    ) {
+        fun toMap(): Map<String, Any> = mapOf(
+            "title" to title,
+            "readOnlyHint" to readOnlyHint,
+            "destructiveHint" to destructiveHint,
+            "idempotentHint" to idempotentHint,
+            "openWorldHint" to openWorldHint,
+        )
+    }
+
     private data class ToolDef(
         val name: String,
         val scope: String,
+        val title: String,
         val description: String,
+        val annotations: ToolAnnotations,
         val inputSchema: Map<String, Any>,
     )
 
@@ -49,13 +67,29 @@ class McpController(
         ToolDef(
             name = "list_accounts",
             scope = ApiTokenScopes.READ,
+            title = "List Email Accounts",
             description = "List all connected email accounts in MailIsle (id, name, email, protocol). Never returns credentials.",
+            annotations = ToolAnnotations(
+                title = "List Email Accounts",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
         ),
         ToolDef(
             name = "list_inbox",
             scope = ApiTokenScopes.READ,
+            title = "List Inbox Messages",
             description = "List recent INBOX messages across all accounts or a specific accountId.",
+            annotations = ToolAnnotations(
+                title = "List Inbox Messages",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "properties" to mapOf(
@@ -67,7 +101,15 @@ class McpController(
         ToolDef(
             name = "sync_folder",
             scope = ApiTokenScopes.READ,
+            title = "Sync Mailbox Folder",
             description = "Force a live sync of a mailbox folder from the remote IMAP/JMAP server into MailIsle's cache and return refreshed messages with up-to-date IDs. Call this when an operation fails with a stale UIDValidity / changed identifier error (409) or to refresh non-INBOX folders such as Archive or Sent.",
+            annotations = ToolAnnotations(
+                title = "Sync Mailbox Folder",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("accountId"),
@@ -81,7 +123,15 @@ class McpController(
         ToolDef(
             name = "search_emails",
             scope = ApiTokenScopes.READ,
+            title = "Search Emails",
             description = "Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).",
+            annotations = ToolAnnotations(
+                title = "Search Emails",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("query"),
@@ -97,7 +147,15 @@ class McpController(
         ToolDef(
             name = "read_email",
             scope = ApiTokenScopes.READ,
+            title = "Read Email",
             description = "Read the full content (headers, plain text body, attachment metadata) of an email by its message id.",
+            annotations = ToolAnnotations(
+                title = "Read Email",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("id"),
@@ -109,7 +167,15 @@ class McpController(
         ToolDef(
             name = "list_conversations",
             scope = ApiTokenScopes.READ,
+            title = "List Conversations",
             description = "List recent contact conversations with unread counts and latest subjects.",
+            annotations = ToolAnnotations(
+                title = "List Conversations",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "properties" to mapOf(
@@ -120,7 +186,15 @@ class McpController(
         ToolDef(
             name = "get_contact_history",
             scope = ApiTokenScopes.READ,
+            title = "Get Contact History",
             description = "Get email history exchanged with a specific contact email address.",
+            annotations = ToolAnnotations(
+                title = "Get Contact History",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("email"),
@@ -133,7 +207,15 @@ class McpController(
         ToolDef(
             name = "mark_read",
             scope = ApiTokenScopes.TRIAGE,
+            title = "Mark Email Read or Unread",
             description = "Mark an email as read (seen=true) or unread (seen=false).",
+            annotations = ToolAnnotations(
+                title = "Mark Email Read or Unread",
+                readOnlyHint = false,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("id", "seen"),
@@ -146,7 +228,15 @@ class McpController(
         ToolDef(
             name = "star_email",
             scope = ApiTokenScopes.TRIAGE,
+            title = "Star or Unstar Email",
             description = "Star or unstar an email.",
+            annotations = ToolAnnotations(
+                title = "Star or Unstar Email",
+                readOnlyHint = false,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("id", "starred"),
@@ -159,7 +249,15 @@ class McpController(
         ToolDef(
             name = "archive_email",
             scope = ApiTokenScopes.TRIAGE,
+            title = "Archive Email",
             description = "Archive an email (moves it out of INBOX to Archive; reversible).",
+            annotations = ToolAnnotations(
+                title = "Archive Email",
+                readOnlyHint = false,
+                destructiveHint = false,
+                idempotentHint = false,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("id"),
@@ -171,7 +269,15 @@ class McpController(
         ToolDef(
             name = "trash_email",
             scope = ApiTokenScopes.TRIAGE,
+            title = "Move Email to Trash",
             description = "Move an email to Trash (reversible; never permanently deletes).",
+            annotations = ToolAnnotations(
+                title = "Move Email to Trash",
+                readOnlyHint = false,
+                destructiveHint = true,
+                idempotentHint = false,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("id"),
@@ -183,13 +289,29 @@ class McpController(
         ToolDef(
             name = "list_labels",
             scope = ApiTokenScopes.READ,
+            title = "List Labels",
             description = "List custom mail labels configured by the user.",
+            annotations = ToolAnnotations(
+                title = "List Labels",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
         ),
         ToolDef(
             name = "set_email_labels",
             scope = ApiTokenScopes.TRIAGE,
+            title = "Set Email Labels",
             description = "Assign custom label IDs to an email.",
+            annotations = ToolAnnotations(
+                title = "Set Email Labels",
+                readOnlyHint = false,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("id", "labelIds"),
@@ -206,7 +328,15 @@ class McpController(
         ToolDef(
             name = "create_draft",
             scope = ApiTokenScopes.DRAFT,
+            title = "Create Email Draft",
             description = "Save a reply or new email as a draft in MailIsle so the user can review and send it manually.",
+            annotations = ToolAnnotations(
+                title = "Create Email Draft",
+                readOnlyHint = false,
+                destructiveHint = false,
+                idempotentHint = false,
+                openWorldHint = false,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("accountId", "to", "subject", "bodyText"),
@@ -223,7 +353,15 @@ class McpController(
         ToolDef(
             name = "send_email",
             scope = ApiTokenScopes.SEND,
+            title = "Send Email",
             description = "Send an email immediately via SMTP/JMAP. Non-idempotent: pass a stable requestId UUID to prevent duplicate sends.",
+            annotations = ToolAnnotations(
+                title = "Send Email",
+                readOnlyHint = false,
+                destructiveHint = true,
+                idempotentHint = false,
+                openWorldHint = true,
+            ),
             inputSchema = mapOf(
                 "type" to "object",
                 "required" to listOf("accountId", "to", "subject", "bodyText"),
@@ -305,8 +443,10 @@ class McpController(
                 val visible = (if (principal != null) allTools.filter { it.scope in principal.scopes } else allTools).map { tool ->
                     mapOf(
                         "name" to tool.name,
+                        "title" to tool.title,
                         "description" to tool.description,
                         "inputSchema" to tool.inputSchema,
+                        "annotations" to tool.annotations.toMap(),
                     )
                 }
                 ResponseEntity.ok(jsonRpcResult(idNode, mapOf("tools" to visible)))

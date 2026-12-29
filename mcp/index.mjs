@@ -19,12 +19,28 @@ const API_TOKEN = (process.env.MAILISLE_API_TOKEN || '').trim();
 const TOOLS = [
   {
     name: 'list_accounts',
+    title: 'List Email Accounts',
     description: 'List all connected email accounts in MailIsle (id, name, email, protocol). Never returns credentials.',
+    annotations: {
+      title: 'List Email Accounts',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'list_inbox',
+    title: 'List Inbox Messages',
     description: 'List recent INBOX messages across all accounts or a specific accountId.',
+    annotations: {
+      title: 'List Inbox Messages',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -35,7 +51,15 @@ const TOOLS = [
   },
   {
     name: 'sync_folder',
+    title: 'Sync Mailbox Folder',
     description: "Force a live sync of a mailbox folder from the remote IMAP/JMAP server into MailIsle's cache and return refreshed messages with up-to-date IDs. Call this when an operation fails with a stale UIDValidity / changed identifier error (409) or to refresh non-INBOX folders such as Archive or Sent.",
+    annotations: {
+      title: 'Sync Mailbox Folder',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['accountId'],
@@ -48,7 +72,15 @@ const TOOLS = [
   },
   {
     name: 'search_emails',
+    title: 'Search Emails',
     description: 'Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).',
+    annotations: {
+      title: 'Search Emails',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['query'],
@@ -63,7 +95,15 @@ const TOOLS = [
   },
   {
     name: 'read_email',
+    title: 'Read Email',
     description: 'Read the full content (headers, plain text body, attachment metadata) of an email by its message id.',
+    annotations: {
+      title: 'Read Email',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -74,7 +114,15 @@ const TOOLS = [
   },
   {
     name: 'list_conversations',
+    title: 'List Conversations',
     description: 'List recent contact conversations with unread counts and latest subjects.',
+    annotations: {
+      title: 'List Conversations',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -84,7 +132,15 @@ const TOOLS = [
   },
   {
     name: 'get_contact_history',
+    title: 'Get Contact History',
     description: 'Get email history exchanged with a specific contact email address.',
+    annotations: {
+      title: 'Get Contact History',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['email'],
@@ -96,12 +152,28 @@ const TOOLS = [
   },
   {
     name: 'list_labels',
+    title: 'List Labels',
     description: 'List custom mail labels configured by the user.',
+    annotations: {
+      title: 'List Labels',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'mark_read',
+    title: 'Mark Email Read or Unread',
     description: 'Mark an email as read (seen=true) or unread (seen=false).',
+    annotations: {
+      title: 'Mark Email Read or Unread',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['id', 'seen'],
@@ -113,7 +185,15 @@ const TOOLS = [
   },
   {
     name: 'star_email',
+    title: 'Star or Unstar Email',
     description: 'Star or unstar an email.',
+    annotations: {
+      title: 'Star or Unstar Email',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['id', 'starred'],
@@ -125,7 +205,15 @@ const TOOLS = [
   },
   {
     name: 'archive_email',
+    title: 'Archive Email',
     description: 'Archive an email (moves it out of INBOX to Archive; reversible).',
+    annotations: {
+      title: 'Archive Email',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -134,7 +222,15 @@ const TOOLS = [
   },
   {
     name: 'trash_email',
+    title: 'Move Email to Trash',
     description: 'Move an email to Trash (reversible; never permanently deletes).',
+    annotations: {
+      title: 'Move Email to Trash',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -143,7 +239,15 @@ const TOOLS = [
   },
   {
     name: 'set_email_labels',
+    title: 'Set Email Labels',
     description: 'Assign custom label IDs to an email.',
+    annotations: {
+      title: 'Set Email Labels',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['id', 'labelIds'],
@@ -155,7 +259,15 @@ const TOOLS = [
   },
   {
     name: 'create_draft',
+    title: 'Create Email Draft',
     description: 'Save a reply or new email as a draft in MailIsle so the user can review and send it manually.',
+    annotations: {
+      title: 'Create Email Draft',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['accountId', 'to', 'subject', 'bodyText'],
@@ -171,7 +283,15 @@ const TOOLS = [
   },
   {
     name: 'send_email',
+    title: 'Send Email',
     description: 'Send an email immediately via SMTP/JMAP (requires send scope). Pass a stable requestId UUID to prevent duplicate sends.',
+    annotations: {
+      title: 'Send Email',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['accountId', 'to', 'subject', 'bodyText'],

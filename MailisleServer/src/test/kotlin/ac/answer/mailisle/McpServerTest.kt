@@ -90,8 +90,24 @@ class McpServerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""{"jsonrpc":"2.0","id":11,"method":"tools/list"}"""),
         ).andExpect(status().isOk).andReturn().response.contentAsString
-        val anonToolNames = mapper.readTree(anonToolsRes).path("result").path("tools").map { it.path("name").asText() }
+        val anonTools = mapper.readTree(anonToolsRes).path("result").path("tools")
+        val anonToolNames = anonTools.map { it.path("name").asText() }
         assertThat(anonToolNames).contains("list_accounts", "list_inbox", "sync_folder", "create_draft", "send_email")
+        assertThat(anonTools).allSatisfy { tool ->
+            assertThat(tool.path("title").asText()).isNotBlank()
+            val ann = tool.path("annotations")
+            assertThat(ann.path("title").asText()).isEqualTo(tool.path("title").asText())
+            assertThat(ann.has("readOnlyHint")).isTrue()
+            assertThat(ann.has("destructiveHint")).isTrue()
+            assertThat(ann.has("idempotentHint")).isTrue()
+            assertThat(ann.has("openWorldHint")).isTrue()
+        }
+        val listInboxTool = anonTools.first { it.path("name").asText() == "list_inbox" }
+        assertThat(listInboxTool.path("annotations").path("readOnlyHint").asBoolean()).isTrue()
+        val sendEmailTool = anonTools.first { it.path("name").asText() == "send_email" }
+        assertThat(sendEmailTool.path("annotations").path("readOnlyHint").asBoolean()).isFalse()
+        assertThat(sendEmailTool.path("annotations").path("destructiveHint").asBoolean()).isTrue()
+        assertThat(sendEmailTool.path("annotations").path("openWorldHint").asBoolean()).isTrue()
 
         mvc.perform(
             post("/api/v1/mcp")
