@@ -28,18 +28,35 @@ const tokenName = ref('')
 const tokenScopes = ref<ApiTokenScope[]>(['read', 'draft'])
 const createdPlainToken = ref('')
 const copiedKey = ref('')
+const jsonFormat = ref<'standard' | 'vscode'>('standard')
 
 const mcpEndpointUrl = computed(() => `${auth.apiBase.replace(/\/+$/, '')}/api/v1/mcp`)
-const mcpConfigJson = computed(() => JSON.stringify({
-  mcpServers: {
-    mailisle: {
-      url: mcpEndpointUrl.value,
-      headers: {
-        Authorization: `Bearer ${createdPlainToken.value || 'YOUR_MAILISLE_API_TOKEN'}`
+const authHeaderValue = computed(() => `Bearer ${createdPlainToken.value || 'YOUR_MAILISLE_API_TOKEN'}`)
+const mcpConfigJson = computed(() => {
+  if (jsonFormat.value === 'vscode') {
+    return JSON.stringify({
+      servers: {
+        mailisle: {
+          type: 'http',
+          url: mcpEndpointUrl.value,
+          headers: {
+            Authorization: authHeaderValue.value
+          }
+        }
+      }
+    }, null, 2)
+  }
+  return JSON.stringify({
+    mcpServers: {
+      mailisle: {
+        url: mcpEndpointUrl.value,
+        headers: {
+          Authorization: authHeaderValue.value
+        }
       }
     }
-  }
-}, null, 2))
+  }, null, 2)
+})
 
 const scopeOptions: { value: ApiTokenScope; labelEn: string; labelZh: string; descEn: string; descZh: string; caution?: boolean }[] = [
   { value: 'read', labelEn: 'Read', labelZh: '只读', descEn: 'List inbox, search mail, read bodies & history', descZh: '查看收件箱、全文搜索、阅读正文与往来记录' },
@@ -289,20 +306,38 @@ onBeforeUnmount(cancelVerification)
         </template>
 
         <template v-if="activeTab === 'mcp'">
-          <section class="space-y-2">
-            <h3 class="font-bold">{{ t('Connect external AI via MCP', '通过 MCP 接入外部 AI 助手') }}</h3>
+          <section class="space-y-2.5">
+            <h3 class="font-bold">{{ t('Connect any MCP-compatible AI Agent', '通过标准 MCP 接入任意 AI Agent') }}</h3>
             <p class="text-xs text-[#52635c]">
-              {{ t('Connect Claude, Cursor, Antigravity, Windsurf, or n8n to read, search, triage, or draft emails across all your mailboxes without sharing mailbox passwords. Permanent delete is always disabled.', '让 Claude、Cursor、Antigravity、Windsurf 或 n8n 安全读取、搜索、整理或起草多邮箱邮件，绝不暴露底层邮箱密码，且永久禁止彻底删除。') }}
+              {{ t('Works with ChatGPT, Claude, Gemini / Antigravity, Cursor, VS Code, Windsurf, Codex, n8n, Dify, and any future Agent supporting standard Remote MCP (Streamable HTTP). Mailbox passwords are never exposed and permanent deletion is always blocked.', '兼容 ChatGPT、Claude、Gemini / Antigravity、Cursor、VS Code、Windsurf、Codex、n8n、Dify 及任何支持标准 Remote MCP（Streamable HTTP）协议的 AI Agent。绝不暴露底层邮箱密码，且永久禁止彻底删除。') }}
             </p>
-            <div class="flex items-center justify-between gap-2 rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-3 py-2 text-xs">
-              <code class="truncate font-mono text-[#142e2a]">{{ mcpEndpointUrl }}</code>
-              <button
-                type="button"
-                class="shrink-0 rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
-                @click="copyText('url', mcpEndpointUrl)"
-              >
-                {{ copiedKey === 'url' ? t('Copied', '已复制') : t('Copy URL', '复制地址') }}
-              </button>
+            <div class="space-y-2 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <span class="block text-[10px] font-semibold uppercase tracking-wide text-[#52635c]">{{ t('MCP Server URL (Universal)', 'MCP 服务地址（全平台通用）') }}</span>
+                  <code class="block truncate font-mono text-[#142e2a]">{{ mcpEndpointUrl }}</code>
+                </div>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+                  @click="copyText('url', mcpEndpointUrl)"
+                >
+                  {{ copiedKey === 'url' ? t('Copied', '已复制') : t('Copy URL', '复制地址') }}
+                </button>
+              </div>
+              <div class="flex items-center justify-between gap-2 border-t border-[#d4ded5] pt-2">
+                <div class="min-w-0">
+                  <span class="block text-[10px] font-semibold uppercase tracking-wide text-[#52635c]">{{ t('Authorization Header (For ChatGPT / Form Connectors)', '认证头（适用于 ChatGPT / 表单类接入）') }}</span>
+                  <code class="block truncate font-mono text-[#142e2a]">{{ authHeaderValue }}</code>
+                </div>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+                  @click="copyText('auth', authHeaderValue)"
+                >
+                  {{ copiedKey === 'auth' ? t('Copied', '已复制') : t('Copy Header', '复制认证头') }}
+                </button>
+              </div>
             </div>
           </section>
 
@@ -363,15 +398,33 @@ onBeforeUnmount(cancelVerification)
           </section>
 
           <section class="space-y-2 border-t border-[#d4ded5] pt-4">
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="font-bold">{{ t('MCP client configuration', 'MCP 客户端配置示例') }}</h3>
-              <button
-                type="button"
-                class="rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
-                @click="copyText('json', mcpConfigJson)"
-              >
-                {{ copiedKey === 'json' ? t('Copied', '已复制') : t('Copy JSON', '一键复制配置') }}
-              </button>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-bold">{{ t('JSON configuration (for IDE & desktop Agents)', 'JSON 配置（适用于 IDE 与桌面 Agent）') }}</h3>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  class="rounded-md px-2 py-1 text-[11px] font-semibold transition"
+                  :class="jsonFormat === 'standard' ? 'bg-[#145a46] text-white' : 'border border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+                  @click="jsonFormat = 'standard'"
+                >
+                  {{ t('Standard (mcpServers)', '通用格式') }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md px-2 py-1 text-[11px] font-semibold transition"
+                  :class="jsonFormat === 'vscode' ? 'bg-[#145a46] text-white' : 'border border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+                  @click="jsonFormat = 'vscode'"
+                >
+                  VS Code
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+                  @click="copyText('json', mcpConfigJson)"
+                >
+                  {{ copiedKey === 'json' ? t('Copied', '已复制') : t('Copy JSON', '一键复制') }}
+                </button>
+              </div>
             </div>
             <pre class="overflow-x-auto rounded-lg border border-[#d4ded5] bg-[#f6f8f2] p-3 font-mono text-[11px] text-[#142e2a]">{{ mcpConfigJson }}</pre>
           </section>
