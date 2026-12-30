@@ -529,7 +529,7 @@ class McpController(
                         mapOf(
                             "protocolVersion" to MCP_PROTOCOL_VERSION,
                             "capabilities" to mapOf("tools" to mapOf("listChanged" to false)),
-                            "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.6"),
+                            "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.7"),
                             "instructions" to instructions,
                         ),
                     ),

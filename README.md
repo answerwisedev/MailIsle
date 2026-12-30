@@ -49,7 +49,7 @@ Unified inbox across **IMAP, SMTP, JMAP, Gmail & Outlook** — synced seamlessly
   <tr>
     <td width="50%" valign="top">
       <h3>🤖 Built-in Remote MCP Server</h3>
-      Connect <b>ChatGPT, Claude, Gemini / Antigravity, Cursor, VS Code, Windsurf, Codex, n8n, or Dify</b> to read, search, triage, and draft emails across all your mailboxes via standard Streamable HTTP MCP (<code>/api/v1/mcp</code>) with scoped API tokens (<code>read</code> / <code>triage</code> / <code>draft</code> / opt-in <code>send</code>). Mailbox credentials are never exposed and permanent deletion is always blocked.
+      Connect <b>ChatGPT, Claude, Gemini / Antigravity, Cursor, VS Code, Windsurf, Codex, n8n, or Dify</b> to read, search, extract attachment text, triage, and draft emails across all your mailboxes via Streamable HTTP MCP (OAuth 2.1 at <code>/api/v1/mcp/oauth</code> or scoped API tokens at <code>/api/v1/mcp</code>). Mailbox credentials are never exposed, every tool call is audited, and permanent deletion is always blocked.
     </td>
     <td width="50%" valign="top">
       <h3>⚡ Instant-Open &amp; Instant-Delete</h3>
@@ -183,6 +183,25 @@ brew install --cask answerwisedev/tap/mailisle
 ```
 
 Or download desktop/Android packages from **[GitHub Releases](https://github.com/answerwisedev/MailIsle/releases/latest)**, or sign up at **[mailisle.com/app](https://mailisle.com/app)** (default endpoint: `https://api.mailisle.com`). Zero ads, zero tracking SDKs, and permanent in-app account deletion (`Settings → Delete Account`).
+
+---
+
+## 🤖 MCP Server & AI Agent Integration
+
+MailIsle ships a built-in **Streamable HTTP MCP server** (plus an installable stdio/Docker bridge in [`mcp/`](mcp/)) exposing **18 annotated tools** across all of your connected mailboxes (`read`, `triage`, `draft`, and opt-in `send`) with redacted audit logs and zero permanent deletion.
+
+- **OAuth 2.1 Endpoint (Claude / ChatGPT Custom Connectors)**: `https://api.mailisle.com/api/v1/mcp/oauth` (DCR + PKCE S256 + consent UI at `https://mailisle.com/oauth/mcp`)
+- **PAT / Streamable HTTP Endpoint (Cursor / VS Code / Antigravity / n8n)**: `https://api.mailisle.com/api/v1/mcp`
+- **Official MCP Registry**: `io.github.answerwisedev/mailisle`
+
+### Try & Inspect on Glama
+
+[![MailIsle MCP Server on Glama](https://glama.ai/mcp/servers/answerwisedev/MailIsle/badges/score.svg)](https://glama.ai/mcp/servers/answerwisedev/MailIsle)
+[![MailIsle Remote MCP Connector on Glama](https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle/badges/score.svg)](https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle)
+
+Visit our **[Glama MCP Server listing](https://glama.ai/mcp/servers/answerwisedev/MailIsle)** or **[Glama Remote Connector listing](https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle)** before installing to:
+- browse all 18 tools, schemas, and safety annotations and check the quality score
+- test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector)
 
 ---
 

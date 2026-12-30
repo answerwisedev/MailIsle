@@ -72,7 +72,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
     private val jdbc: JdbcTemplate? = null,
     private val changes: ChangeFeed? = null,
     private val mcp: McpController? = null) {
-    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.6"))
+    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.7"))
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
         "allowRegistration" to auth.allowRegistration(),

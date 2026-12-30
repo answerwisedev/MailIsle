@@ -109,7 +109,7 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
                 store.id(
                     mapOf(
                         "name" to "MailIsle",
-                        "version" to "1.0.6",
+                        "version" to "1.0.7",
                         "vendor" to "MailIsle",
                         "support-email" to "support@mailisle.com",
                     ),

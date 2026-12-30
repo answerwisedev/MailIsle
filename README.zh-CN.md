@@ -186,6 +186,25 @@ brew install --cask answerwisedev/tap/mailisle
 
 ---
 
+## 🤖 MCP 服务与 AI Agent 接入
+
+信屿内置标准 **Streamable HTTP MCP Server**（同时在 [`mcp/`](mcp/) 提供可独立运行的 stdio / Docker 桥接版），提供 **18 个带完整安全注解的工具**（`read` / `triage` / `draft` / 默认关闭的 `send`），具备脱敏审计日志且协议层永不支持永久删除。
+
+- **OAuth 2.1 端点（Claude / ChatGPT 远程连接器）**：`https://api.mailisle.com/api/v1/mcp/oauth`（支持 DCR + PKCE S256 与 `https://mailisle.com/oauth/mcp` 授权同意页）
+- **PAT / Streamable HTTP 端点（Cursor / VS Code / Antigravity / n8n）**：`https://api.mailisle.com/api/v1/mcp`
+- **Official MCP Registry**：`io.github.answerwisedev/mailisle`
+
+### 在 Glama 在线浏览与测试
+
+[![MailIsle MCP Server on Glama](https://glama.ai/mcp/servers/answerwisedev/MailIsle/badges/score.svg)](https://glama.ai/mcp/servers/answerwisedev/MailIsle)
+[![MailIsle Remote MCP Connector on Glama](https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle/badges/score.svg)](https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle)
+
+在安装前可直接访问 **[Glama MCP Server 页面](https://glama.ai/mcp/servers/answerwisedev/MailIsle)** 或 **[Glama 远程连接器页面](https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle)**：
+- 浏览全部 18 个工具的定义、安全注解与质量评分
+- 使用 [Glama MCP Inspector](https://glama.ai/mcp/inspector) 在线测试连接
+
+---
+
 ## 🛠 开发者指南
 
 <details>

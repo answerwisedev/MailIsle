@@ -8,8 +8,12 @@
     "url": "https://github.com/answerwisedev/MailIsle",
     "source": "github"
   },
-  "version": "1.0.6",
+  "version": "1.0.7",
   "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.mailisle.com/api/v1/mcp/oauth"
+    },
     {
       "type": "streamable-http",
       "url": "https://api.mailisle.com/api/v1/mcp",

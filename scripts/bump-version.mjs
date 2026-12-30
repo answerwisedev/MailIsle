@@ -21,6 +21,9 @@ const FILES = {
   mcpPackage: path.join(root, 'mcp/package.json'),
   mcpIndex: path.join(root, 'mcp/index.mjs'),
   serverJson: path.join(root, 'server.json'),
+  serverMcp: path.join(root, 'MailisleServer/src/main/kotlin/ac/answer/mailisle/McpServer.kt'),
+  serverControllers: path.join(root, 'MailisleServer/src/main/kotlin/ac/answer/mailisle/Controllers.kt'),
+  serverImap: path.join(root, 'MailisleServer/src/main/kotlin/ac/answer/mailisle/ImapSmtpGateway.kt'),
 };
 
 function readVersions() {
@@ -51,6 +54,21 @@ function readVersions() {
     const serverManifest = JSON.parse(fs.readFileSync(FILES.serverJson, 'utf8'));
     versions['server.json'] = serverManifest.version;
   }
+
+  const serverMcpText = fs.readFileSync(FILES.serverMcp, 'utf8');
+  const serverMcpMatch = serverMcpText.match(/"serverInfo"\s+to\s+mapOf\("name"\s+to\s+"mailisle-mcp",\s*"version"\s+to\s+"(\d+\.\d+\.\d+)"\)/);
+  if (!serverMcpMatch) throw new Error('Could not parse serverInfo version from McpServer.kt');
+  versions['MailisleServer/.../McpServer.kt'] = serverMcpMatch[1];
+
+  const controllersText = fs.readFileSync(FILES.serverControllers, 'utf8');
+  const controllersMatch = controllersText.match(/"application"\s+to\s+"MailIsle",\s*"version"\s+to\s+"(\d+\.\d+\.\d+)"/);
+  if (!controllersMatch) throw new Error('Could not parse health version from Controllers.kt');
+  versions['MailisleServer/.../Controllers.kt'] = controllersMatch[1];
+
+  const imapText = fs.readFileSync(FILES.serverImap, 'utf8');
+  const imapMatch = imapText.match(/"name"\s+to\s+"MailIsle",\s*\n\s*"version"\s+to\s+"(\d+\.\d+\.\d+)"/);
+  if (!imapMatch) throw new Error('Could not parse IMAP ID version from ImapSmtpGateway.kt');
+  versions['MailisleServer/.../ImapSmtpGateway.kt'] = imapMatch[1];
 
   return { versions, buildNumber: Number(pubMatch[2]) };
 }
@@ -112,6 +130,21 @@ function bumpMode(nextVersion, explicitBuild) {
     serverManifest.version = nextVersion;
     fs.writeFileSync(FILES.serverJson, `${JSON.stringify(serverManifest, null, 2)}\n`);
   }
+
+  // 7. MailisleServer McpServer.kt
+  const serverMcp = fs.readFileSync(FILES.serverMcp, 'utf8')
+    .replace(/("serverInfo"\s+to\s+mapOf\("name"\s+to\s+"mailisle-mcp",\s*"version"\s+to\s+")(\d+\.\d+\.\d+)("\))/, `$1${nextVersion}$3`);
+  fs.writeFileSync(FILES.serverMcp, serverMcp);
+
+  // 8. MailisleServer Controllers.kt
+  const controllers = fs.readFileSync(FILES.serverControllers, 'utf8')
+    .replace(/("application"\s+to\s+"MailIsle",\s*"version"\s+to\s+")(\d+\.\d+\.\d+)(")/, `$1${nextVersion}$3`);
+  fs.writeFileSync(FILES.serverControllers, controllers);
+
+  // 9. MailisleServer ImapSmtpGateway.kt
+  const imap = fs.readFileSync(FILES.serverImap, 'utf8')
+    .replace(/("name"\s+to\s+"MailIsle",\s*\n\s*"version"\s+to\s+")(\d+\.\d+\.\d+)(")/, `$1${nextVersion}$3`);
+  fs.writeFileSync(FILES.serverImap, imap);
 
   checkMode();
 }

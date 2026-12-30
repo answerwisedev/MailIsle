@@ -1,6 +1,6 @@
 {
   "name": "@mailisle/mcp-server",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "MailIsle MCP stdio bridge for unified multi-account email (IMAP, SMTP, JMAP, Gmail, Outlook)",
   "type": "module",
   "license": "Apache-2.0",
