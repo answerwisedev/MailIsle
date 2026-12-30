@@ -48,7 +48,8 @@ export default defineNuxtConfig({
     '/support': { ssr: true },
     '/delete-account': { redirect: { to: '/support#delete-account', statusCode: 302 } },
     '/app': noindexCsrRule,
-    '/app/**': noindexCsrRule
+    '/app/**': noindexCsrRule,
+    '/oauth/**': noindexCsrRule
   },
 
   app: {

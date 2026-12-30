@@ -8,6 +8,10 @@ const route = useRoute()
 const auth = useAuthStore()
 const { t } = useI18n()
 
+useHead({
+  title: computed(() => t('Authorize AI Access', '授权 AI 应用访问'))
+})
+
 const username = ref('')
 const password = ref('')
 const clientInfo = ref<McpOAuthClientInfoView | null>(null)
@@ -179,6 +183,18 @@ function deny() {
   window.location.href = `${redirectUri.value}${sep}error=access_denied${statePart}`
 }
 
+async function switchAccount() {
+  if (busy.value) return
+  busy.value = true
+  errorMsg.value = ''
+  try {
+    await auth.logout()
+    clientInfo.value = null
+  } finally {
+    busy.value = false
+  }
+}
+
 onMounted(async () => {
   await auth.hydrate()
   await loadClientInfo()
@@ -269,8 +285,16 @@ onBeforeUnmount(cancelSocialAuth)
         <div class="rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3.5 text-xs">
           <div class="font-semibold text-[#142e2a]">{{ clientInfo.clientName }}</div>
           <div class="mt-1 truncate font-mono text-[11px] text-[#52635c]">{{ clientInfo.redirectUri }}</div>
-          <div class="mt-1 text-[11px] text-[#52635c]">
-            {{ t('Signed in as', '当前账号：') }} <strong>{{ auth.username }}</strong>
+          <div class="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#52635c]">
+            <span>{{ t('Signed in as', '当前账号：') }} <strong class="text-[#142e2a]">{{ auth.owner?.username }}</strong></span>
+            <button
+              type="button"
+              :disabled="busy"
+              class="shrink-0 font-medium text-[#145a46] underline hover:text-[#104b3b] disabled:opacity-60"
+              @click="switchAccount"
+            >
+              {{ t('Switch account', '切换账号') }}
+            </button>
           </div>
         </div>
 
