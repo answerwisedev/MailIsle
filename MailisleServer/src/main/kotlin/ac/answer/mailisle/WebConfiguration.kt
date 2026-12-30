@@ -30,10 +30,21 @@ class WebConfiguration(private val auth: AuthInterceptor, private val properties
                 "/api/v1/oauth/mcp/authorize",
                 "/api/v1/oauth/mcp/token",
                 "/api/v1/mcp",
+                "/api/v1/mcp/oauth",
                 "/api/v1/mcp/.well-known/glama.json",
             )
     }
     override fun addCorsMappings(registry: CorsRegistry) {
+        // Public CORS for standard MCP OAuth 2.1 discovery, DCR, token exchange, and remote MCP endpoints
+        // (required by browser-based MCP clients such as Claude Web, ChatGPT Web, and MCP Inspector).
+        for (pattern in listOf("/.well-known/**", "/api/v1/oauth/mcp/register", "/api/v1/oauth/mcp/token", "/api/v1/mcp", "/api/v1/mcp/oauth")) {
+            registry.addMapping(pattern)
+                .allowedOrigins("*")
+                .allowedMethods("GET", "POST", "DELETE", "OPTIONS")
+                .allowedHeaders("Authorization", "Content-Type", "Accept", "MCP-Protocol-Version", "Mcp-Session-Id", "Accept-Language")
+                .exposedHeaders("WWW-Authenticate", "Mcp-Session-Id")
+                .maxAge(3600)
+        }
         registry.addMapping("/api/v1/**").allowedOrigins(*properties.corsOrigins.toTypedArray())
             .allowedMethods("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
             .allowedHeaders("Authorization", "Content-Type", "If-None-Match", "Accept-Language")

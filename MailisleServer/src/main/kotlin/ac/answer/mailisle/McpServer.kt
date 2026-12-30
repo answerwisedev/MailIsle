@@ -451,15 +451,40 @@ class McpController(
     @GetMapping(produces = [MediaType.APPLICATION_JSON_VALUE])
     fun getInfo(): ResponseEntity<Map<String, Any>> =
         ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
-            .body(mapOf("error" to "Use POST with JSON-RPC 2.0 and Authorization: Bearer <mi_pat_...>"))
+            .body(mapOf("error" to "Use POST with JSON-RPC 2.0 and Authorization: Bearer <mi_pat_...> or OAuth 2.1 at /api/v1/mcp/oauth"))
 
-    @DeleteMapping
+    @GetMapping("/oauth", produces = [MediaType.APPLICATION_JSON_VALUE])
+    fun getOAuthInfo(request: HttpServletRequest): ResponseEntity<Any> {
+        val principal = tokens.authenticate(bearer(request))
+            ?: return unauthorized(null, request, resourcePath = "/api/v1/mcp/oauth")
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+            .body(mapOf("error" to "Use POST with JSON-RPC 2.0", "owner" to principal.owner.username))
+    }
+
+    @DeleteMapping("", "/oauth")
     fun closeSession(): ResponseEntity<Void> = ResponseEntity.noContent().build()
+
+    /**
+     * Strict OAuth 2.1 endpoint for Claude Connectors, ChatGPT Connectors, and MCP clients that
+     * rely on the HTTP 401 + WWW-Authenticate discovery contract on `initialize` / `tools/list`.
+     */
+    @PostMapping("/oauth", consumes = [MediaType.APPLICATION_JSON_VALUE], produces = [MediaType.APPLICATION_JSON_VALUE])
+    fun handleStrictOAuth(
+        @RequestBody body: JsonNode,
+        request: HttpServletRequest,
+    ): ResponseEntity<Any> = handleInternal(body, request, requireAuthAlways = true, resourcePath = "/api/v1/mcp/oauth")
 
     @PostMapping(consumes = [MediaType.APPLICATION_JSON_VALUE], produces = [MediaType.APPLICATION_JSON_VALUE])
     fun handle(
         @RequestBody body: JsonNode,
         request: HttpServletRequest,
+    ): ResponseEntity<Any> = handleInternal(body, request, requireAuthAlways = false, resourcePath = "/api/v1/mcp")
+
+    private fun handleInternal(
+        body: JsonNode,
+        request: HttpServletRequest,
+        requireAuthAlways: Boolean,
+        resourcePath: String,
     ): ResponseEntity<Any> {
         val idNode = body.get("id")
         val method = body.path("method").asText("")
@@ -468,7 +493,9 @@ class McpController(
         val authHeader = request.getHeader("Authorization")?.trim()?.ifEmpty { null }
         val principal = if (authHeader != null) {
             tokens.authenticate(bearer(request))
-                ?: return unauthorized(idNode, request)
+                ?: return unauthorized(idNode, request, resourcePath)
+        } else if (requireAuthAlways) {
+            return unauthorized(idNode, request, resourcePath)
         } else {
             null
         }
@@ -523,7 +550,7 @@ class McpController(
             }
             "tools/call" -> {
                 if (principal == null) {
-                    return unauthorized(idNode, request)
+                    return unauthorized(idNode, request, resourcePath)
                 }
                 val toolName = params.path("name").asText("")
                 val args = params.path("arguments")
@@ -561,7 +588,7 @@ class McpController(
             }
             else -> {
                 if (principal == null) {
-                    return unauthorized(idNode, request)
+                    return unauthorized(idNode, request, resourcePath)
                 }
                 ResponseEntity.ok(jsonRpcError(idNode, -32601, "Method not found: $method"))
             }
@@ -856,12 +883,21 @@ class McpController(
         "attachmentNames" to s.attachmentNames,
     )
 
-    private fun unauthorized(idNode: JsonNode?, request: HttpServletRequest): ResponseEntity<Any> {
+    private fun unauthorized(
+        idNode: JsonNode?,
+        request: HttpServletRequest,
+        resourcePath: String = "/api/v1/mcp",
+    ): ResponseEntity<Any> {
         val origin = requestOrigin(request)
+        val metadataUrl = if (resourcePath == "/api/v1/mcp") {
+            "$origin/.well-known/oauth-protected-resource"
+        } else {
+            "$origin/.well-known/oauth-protected-resource$resourcePath"
+        }
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
             .header(
                 HttpHeaders.WWW_AUTHENTICATE,
-                """Bearer resource_metadata="$origin/.well-known/oauth-protected-resource"""",
+                """Bearer resource_metadata="$metadataUrl", scope="read draft"""",
             )
             .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
     }

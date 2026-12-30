@@ -217,10 +217,21 @@ class McpServerTest {
     fun `MCP OAuth 2_1 discovery, DCR, PKCE S256 token flow, refresh rotation, and grant revocation work end-to-end`() {
         val sessionToken = registerSession("mcp_oauth_user")
 
-        // 1. Well-known discovery endpoints (RFC 9728 & RFC 8414)
+        // 1. Well-known discovery endpoints (RFC 9728, RFC 8414, OIDC fallback, and strict /api/v1/mcp/oauth 401 contract)
         val resourceMeta = mvc.perform(get("/.well-known/oauth-protected-resource"))
             .andExpect(status().isOk).andReturn().response.contentAsString
         assertThat(mapper.readTree(resourceMeta).path("resource").asText()).endsWith("/api/v1/mcp")
+
+        val oauthResourceMeta = mvc.perform(get("/.well-known/oauth-protected-resource/api/v1/mcp/oauth"))
+            .andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(oauthResourceMeta).path("resource").asText()).endsWith("/api/v1/mcp/oauth")
+
+        mvc.perform(
+            post("/api/v1/mcp/oauth")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"""),
+        ).andExpect(status().isUnauthorized)
+            .andExpect(header().string("WWW-Authenticate", org.hamcrest.Matchers.containsString("/.well-known/oauth-protected-resource/api/v1/mcp/oauth")))
 
         val authMeta = mvc.perform(get("/.well-known/oauth-authorization-server"))
             .andExpect(status().isOk).andReturn().response.contentAsString

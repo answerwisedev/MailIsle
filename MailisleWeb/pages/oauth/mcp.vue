@@ -14,7 +14,10 @@ const clientInfo = ref<McpOAuthClientInfoView | null>(null)
 const selectedScopes = ref<ApiTokenScope[]>(['read', 'draft'])
 const loading = ref(true)
 const busy = ref(false)
+const socialPending = ref<string | null>(null)
 const errorMsg = ref('')
+let socialCancelled = false
+let socialPopup: Window | null = null
 
 const clientId = computed(() => String(route.query.client_id || ''))
 const redirectUri = computed(() => String(route.query.redirect_uri || ''))
@@ -22,6 +25,9 @@ const scopeParam = computed(() => String(route.query.scope || ''))
 const codeChallenge = computed(() => String(route.query.code_challenge || ''))
 const codeChallengeMethod = computed(() => String(route.query.code_challenge_method || 'S256'))
 const stateParam = computed(() => String(route.query.state || ''))
+const visibleSocialProviders = computed(() =>
+  auth.socialProviders.filter((p) => p === 'google' || p === 'apple')
+)
 
 const scopeOptions: { value: ApiTokenScope; labelEn: string; labelZh: string; descEn: string; descZh: string; caution?: boolean }[] = [
   { value: 'read', labelEn: 'Read', labelZh: '只读', descEn: 'List inbox, folders, search mail, read bodies & attachments', descZh: '查看收件箱、文件夹、全文搜索、阅读正文与附件' },
@@ -29,6 +35,17 @@ const scopeOptions: { value: ApiTokenScope; labelEn: string; labelZh: string; de
   { value: 'draft', labelEn: 'Draft', labelZh: '起草草稿', descEn: 'Save reply drafts for your manual review & send', descZh: '生成邮件与回复草稿，由你确认后手动发送（推荐）' },
   { value: 'send', labelEn: 'Send', labelZh: '直接发信', descEn: 'Send emails directly without manual review', descZh: '允许该应用直接发送邮件（谨慎开启）', caution: true }
 ]
+
+function cancelSocialAuth() {
+  socialCancelled = true
+  socialPending.value = null
+  try {
+    socialPopup?.close()
+  } catch {
+    // ignore cross-origin window close errors
+  }
+  socialPopup = null
+}
 
 async function loadClientInfo() {
   errorMsg.value = ''
@@ -51,7 +68,7 @@ async function loadClientInfo() {
       codeChallengeMethod: codeChallengeMethod.value
     })
     clientInfo.value = info
-    // Keep 'send' opt-in unless explicitly selected by the user.
+    // Keep 'send' opt-in unless explicitly checked by the user.
     const safeDefaults = info.requestedScopes.filter(s => s !== 'send')
     selectedScopes.value = safeDefaults.length > 0 ? safeDefaults : ['read']
   } catch (err) {
@@ -73,6 +90,54 @@ async function handleSignIn() {
     errorMsg.value = err instanceof Error ? err.message : t('Sign-in failed.', '登录失败。')
   } finally {
     busy.value = false
+  }
+}
+
+async function startSocialSignIn(provider: string) {
+  if (busy.value || socialPending.value) return
+  errorMsg.value = ''
+  socialCancelled = false
+  socialPending.value = provider
+  try {
+    const started = await auth.api.startSocialAuth(provider)
+    socialPopup = window.open(
+      started.authorizeUrl,
+      'mailisle_mcp_social_auth',
+      'width=520,height=680,menubar=no,toolbar=no,location=yes,status=no'
+    )
+    if (!socialPopup) {
+      socialPopup = window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer')
+    }
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (socialCancelled) return
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      if (socialCancelled) return
+      const poll = await auth.api.pollSocialAuth(started.flowId)
+      if (poll.status === 'COMPLETED' && poll.auth) {
+        try {
+          socialPopup?.close()
+        } catch {
+          // ignore
+        }
+        socialPopup = null
+        await auth.completeSocialAuth(poll.auth)
+        await loadClientInfo()
+        return
+      }
+      if (poll.status === 'FAILED' || poll.status === 'EXPIRED') {
+        errorMsg.value = poll.error || t('Sign-in did not complete. Please try again.', '第三方登录未完成，请重试。')
+        return
+      }
+    }
+    errorMsg.value = t('Sign-in timed out. Please try again.', '登录已超时，请重试。')
+  } catch (err) {
+    if (!socialCancelled) {
+      errorMsg.value = err instanceof Error ? err.message : t('Social sign-in failed.', '第三方登录失败。')
+    }
+  } finally {
+    if (!socialCancelled) {
+      socialPending.value = null
+    }
   }
 }
 
@@ -115,9 +180,11 @@ function deny() {
 }
 
 onMounted(async () => {
-  await auth.bootstrap()
+  await auth.hydrate()
   await loadClientInfo()
 })
+
+onBeforeUnmount(cancelSocialAuth)
 </script>
 
 <template>
@@ -141,32 +208,62 @@ onMounted(async () => {
         {{ t('Validating authorization request…', '正在校验授权请求…') }}
       </div>
 
-      <form v-else-if="!auth.isAuthenticated" class="space-y-3" @submit.prevent="handleSignIn">
+      <div v-else-if="!auth.isAuthenticated" class="space-y-4">
         <p class="text-xs text-[#52635c]">{{ t('Sign in to your MailIsle account to continue:', '请先登录你的信屿账户以继续授权：') }}</p>
-        <input
-          v-model="username"
-          type="text"
-          autocomplete="username"
-          required
-          :placeholder="t('Username', '用户名')"
-          class="w-full rounded-lg border border-[#b9cabd] px-3 py-2 text-sm focus:border-[#145a46] focus:outline-none"
-        >
-        <input
-          v-model="password"
-          type="password"
-          autocomplete="current-password"
-          required
-          :placeholder="t('Password', '密码')"
-          class="w-full rounded-lg border border-[#b9cabd] px-3 py-2 text-sm focus:border-[#145a46] focus:outline-none"
-        >
-        <button
-          type="submit"
-          :disabled="busy"
-          class="w-full rounded-lg bg-[#145a46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#104b3b] disabled:opacity-60"
-        >
-          {{ t('Sign In & Continue', '登录并继续') }}
-        </button>
-      </form>
+
+        <div v-if="visibleSocialProviders.length > 0" class="space-y-2">
+          <button
+            v-for="provider in visibleSocialProviders"
+            :key="provider"
+            type="button"
+            :disabled="busy || !!socialPending"
+            class="flex w-full items-center justify-center gap-2 rounded-lg border border-[#b9cabd] bg-white px-4 py-2 text-sm font-semibold text-[#142e2a] hover:bg-[#f6f8f2] disabled:opacity-60"
+            @click="startSocialSignIn(provider)"
+          >
+            <span v-if="socialPending === provider">{{ t('Waiting for sign-in…', '等待第三方登录完成…') }}</span>
+            <span v-else>{{ provider === 'google' ? t('Continue with Google', '使用 Google 登录') : t('Continue with Apple', '使用 Apple 登录') }}</span>
+          </button>
+          <button
+            v-if="socialPending"
+            type="button"
+            class="w-full text-center text-xs text-[#52635c] underline"
+            @click="cancelSocialAuth"
+          >
+            {{ t('Cancel sign-in', '取消登录') }}
+          </button>
+          <div class="flex items-center gap-2 py-1 text-[11px] text-[#52635c]">
+            <span class="h-px flex-1 bg-[#d4ded5]" />
+            <span>{{ t('or username', '或使用用户名') }}</span>
+            <span class="h-px flex-1 bg-[#d4ded5]" />
+          </div>
+        </div>
+
+        <form class="space-y-3" @submit.prevent="handleSignIn">
+          <input
+            v-model="username"
+            type="text"
+            autocomplete="username"
+            required
+            :placeholder="t('Username', '用户名')"
+            class="w-full rounded-lg border border-[#b9cabd] px-3 py-2 text-sm focus:border-[#145a46] focus:outline-none"
+          >
+          <input
+            v-model="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            :placeholder="t('Password', '密码')"
+            class="w-full rounded-lg border border-[#b9cabd] px-3 py-2 text-sm focus:border-[#145a46] focus:outline-none"
+          >
+          <button
+            type="submit"
+            :disabled="busy || !!socialPending"
+            class="w-full rounded-lg bg-[#145a46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#104b3b] disabled:opacity-60"
+          >
+            {{ t('Sign In & Continue', '登录并继续') }}
+          </button>
+        </form>
+      </div>
 
       <div v-else-if="clientInfo" class="space-y-4">
         <div class="rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3.5 text-xs">

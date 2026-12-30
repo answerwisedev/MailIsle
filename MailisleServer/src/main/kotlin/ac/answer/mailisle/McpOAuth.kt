@@ -562,7 +562,22 @@ class McpOAuthWellKnownController {
     }
 
     @GetMapping(
+        "/.well-known/oauth-protected-resource/api/v1/mcp/oauth",
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    fun protectedOAuthResource(request: HttpServletRequest): Map<String, Any> {
+        val origin = requestOrigin(request)
+        return mapOf(
+            "resource" to "$origin/api/v1/mcp/oauth",
+            "authorization_servers" to listOf(origin),
+            "scopes_supported" to ApiTokenScopes.ALL.toList(),
+            "bearer_methods_supported" to listOf("header"),
+        )
+    }
+
+    @GetMapping(
         "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
         produces = [MediaType.APPLICATION_JSON_VALUE],
     )
     fun authorizationServer(request: HttpServletRequest): Map<String, Any> {
