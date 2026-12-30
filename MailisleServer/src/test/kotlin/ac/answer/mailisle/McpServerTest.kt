@@ -239,6 +239,14 @@ class McpServerTest {
         assertThat(authMetaJson.path("registration_endpoint").asText()).endsWith("/api/v1/oauth/mcp/register")
         assertThat(authMetaJson.path("code_challenge_methods_supported").map { it.asText() }).containsExactly("S256")
 
+        // OpenAI domain challenge endpoint returns 404 when unconfigured and exact plain text when configured
+        mvc.perform(get("/.well-known/openai-apps-challenge"))
+            .andExpect(status().isNotFound)
+        val challengeController = WellKnownGlamaController(MailProperties(openaiAppsChallenge = "  oai-verify-token-123  "))
+        val challengeResp = challengeController.openaiAppsChallenge()
+        assertThat(challengeResp.statusCode.value()).isEqualTo(200)
+        assertThat(challengeResp.body).isEqualTo("oai-verify-token-123")
+
         // 2. Dynamic Client Registration rejects unsafe redirect URIs and accepts https/localhost
         mvc.perform(
             post("/api/v1/oauth/mcp/register")

@@ -964,4 +964,16 @@ class WellKnownGlamaController(private val properties: MailProperties) {
             ),
         )
     }
+
+    @GetMapping(
+        "/.well-known/openai-apps-challenge",
+        produces = [MediaType.TEXT_PLAIN_VALUE],
+    )
+    fun openaiAppsChallenge(): ResponseEntity<String> {
+        val token = properties.openaiAppsChallenge.trim()
+        if (token.isEmpty()) return ResponseEntity.notFound().build()
+        return ResponseEntity.ok()
+            .contentType(MediaType.TEXT_PLAIN)
+            .body(token)
+    }
 }

@@ -30,6 +30,7 @@ data class MailProperties(
     val allowInsecureMail: Boolean = false,
     val allowRegistration: Boolean = false,
     val glamaClaimToken: String = "",
+    val openaiAppsChallenge: String = "",
     val publicWebUrl: String = "",
     val maxAccountsPerOwner: Int = 20,
     val maxCachedMessagesPerOwner: Int = 25_000,
