@@ -23,6 +23,7 @@ data class MaintenanceReport(
     val oauthFlows: Int,
     val mcpAuditLogs: Int = 0,
     val mcpOAuthRecords: Int = 0,
+    val trimmedBodies: Int = 0,
 )
 
 /**
@@ -35,6 +36,7 @@ class MailMaintenance(
     private val mapper: ObjectMapper,
     private val mcpAudit: McpAuditService? = null,
     private val mcpOAuth: McpOAuthService? = null,
+    private val properties: MailProperties = MailProperties(),
 ) {
     private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
 
@@ -45,7 +47,7 @@ class MailMaintenance(
     fun scheduled() {
         try {
             val report = run()
-            if (report != MaintenanceReport(0,0,0,0,0,0)) log.info("Removed stale data: {}",report)
+            if (report != MaintenanceReport(0,0,0,0,0,0,0)) log.info("Removed stale data: {}",report)
         } catch (error: Exception) {
             // Maintenance must never affect requests; try again on the next run.
             log.warn("Maintenance failed: {}",error.javaClass.simpleName)
@@ -60,7 +62,44 @@ class MailMaintenance(
             jdbc.update("DELETE FROM oauth_flow WHERE expires_at < ?", now - DAY_MS),
             mcpAudit?.pruneOlderThan(now - 30L * DAY_MS) ?: 0,
             mcpOAuth?.pruneExpired(now) ?: 0,
+            trimExcessCachedBodies(),
         )
+
+    /**
+     * Soft cloud quota guardrail: when a single owner caches more message bodies than `maxCachedMessagesPerOwner`,
+     * drops the oldest cached bodies (preserving summaries and upstream copies so messages re-fetch on demand).
+     */
+    private fun trimExcessCachedBodies(): Int {
+        val cap = properties.maxCachedMessagesPerOwner
+        if (cap <= 0) return 0
+        val heavyOwners = jdbc.query(
+            """SELECT owner_id, COUNT(*) AS cnt FROM mail_cache
+               WHERE detached=FALSE AND detail_json IS NOT NULL
+               GROUP BY owner_id HAVING COUNT(*) > ?""",
+            { rs, _ -> rs.getString("owner_id") to rs.getInt("cnt") },
+            cap,
+        )
+        var trimmed = 0
+        for ((ownerId, count) in heavyOwners) {
+            val excess = (count - cap).coerceAtMost(500)
+            val victimIds = jdbc.query(
+                """SELECT id FROM mail_cache
+                   WHERE owner_id=? AND detached=FALSE AND detail_json IS NOT NULL
+                   ORDER BY COALESCE(body_cached_at, received_at) ASC LIMIT ?""",
+                { rs, _ -> rs.getString("id") },
+                ownerId,
+                excess,
+            )
+            for (id in victimIds) {
+                trimmed += jdbc.update(
+                    "UPDATE mail_cache SET detail_json=NULL,body_cached_at=NULL,search_ready=FALSE WHERE id=? AND owner_id=?",
+                    id,
+                    ownerId,
+                )
+            }
+        }
+        return trimmed
+    }
 
     /**
      * Local copies of sent attachments are dropped once the provider's Sent copy has replaced the local record

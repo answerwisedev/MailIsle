@@ -2,6 +2,7 @@ package ac.answer.mailisle
 
 import org.springframework.stereotype.Component
 import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArrayList
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
 
@@ -23,6 +24,23 @@ class ChangeFeed {
 
     private data class Event(val revision: Long, val contacts: Set<String>?)
     private val journal = HashMap<String,ArrayDeque<Event>>()
+    private val listeners = HashMap<String,CopyOnWriteArrayList<(Long) -> Unit>>()
+
+    /** Registers a non-blocking revision listener (used by SSE streams) and returns an unsubscribe handle. */
+    fun subscribe(ownerId: String, listener: (Long) -> Unit): () -> Unit {
+        synchronized(monitor) {
+            listeners.getOrPut(ownerId) { CopyOnWriteArrayList() }.add(listener)
+        }
+        return {
+            synchronized(monitor) {
+                val list = listeners[ownerId]
+                list?.remove(listener)
+                if (list != null && list.isEmpty()) listeners.remove(ownerId)
+            }
+        }
+    }
+
+    fun subscriberCount(): Int = synchronized(monitor) { listeners.values.sumOf { it.size } }
 
     fun mail(owner: String, vararg summaries: MessageSummary) =
         bump(owner,summaries.flatMap { ConversationKeys.candidates(it) }.mapTo(linkedSetOf(),ConversationKeys::contact))
@@ -48,13 +66,18 @@ class ChangeFeed {
         ids
     }
 
-    private fun publish(ownerId: String, contacts: Set<String>?) = synchronized(monitor) {
-        revisions[ownerId] = (revisions[ownerId] ?: base) + 1
-        val events = journal.getOrPut(ownerId) { ArrayDeque() }
-        events.addLast(Event(revisions.getValue(ownerId),contacts?.takeIf { it.size <= 100 }))
-        while (events.size > 512) events.removeFirst()
-        changedAt[ownerId] = System.currentTimeMillis()
-        monitor.notifyAll()
+    private fun publish(ownerId: String, contacts: Set<String>?) {
+        val (rev, snapshot) = synchronized(monitor) {
+            val next = (revisions[ownerId] ?: base) + 1
+            revisions[ownerId] = next
+            val events = journal.getOrPut(ownerId) { ArrayDeque() }
+            events.addLast(Event(next, contacts?.takeIf { it.size <= 100 }))
+            while (events.size > 512) events.removeFirst()
+            changedAt[ownerId] = System.currentTimeMillis()
+            monitor.notifyAll()
+            next to listeners[ownerId]?.toList().orEmpty()
+        }
+        snapshot.forEach { listener -> runCatching { listener(rev) } }
     }
 
     /**

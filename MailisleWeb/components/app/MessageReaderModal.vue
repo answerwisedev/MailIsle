@@ -9,7 +9,8 @@ import {
   formatMailTime,
   isArchivedMail,
   isImageAttachment,
-  isPdfAttachment
+  isPdfAttachment,
+  splitQuotedText
 } from '~/utils/format'
 import { sanitizeMailHtml } from '~/utils/mailHtml'
 
@@ -161,11 +162,19 @@ const displayedSubject = computed(() => {
   return props.detail?.summary.subject || ''
 })
 
+const showQuotedPlain = ref(false)
+
 const displayedPlainBody = computed(() => {
   if (showingTranslation.value && translationResult.value?.translatedText) {
     return translationResult.value.translatedText
   }
   return props.detail?.bodyText || t('(No body content)', '(无正文内容)')
+})
+
+const plainBodyParts = computed(() => splitQuotedText(displayedPlainBody.value))
+
+watch(() => props.detail?.summary.id, () => {
+  showQuotedPlain.value = false
 })
 
 function extractPlainForTranslate(detail: MessageDetail): string {
@@ -1233,11 +1242,25 @@ async function handlePreview(att: AttachmentView) {
             :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
             v-html="sanitized.html"
           />
-          <pre
-            v-else
-            class="whitespace-pre-wrap break-words font-sans leading-relaxed text-[#142e2a]"
-            :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
-          >{{ displayedPlainBody }}</pre>
+          <div v-else class="space-y-3">
+            <pre
+              class="whitespace-pre-wrap break-words font-sans leading-relaxed text-[#142e2a]"
+              :style="{ fontSize: `${Math.round(14 * readerFontScale)}px` }"
+            >{{ plainBodyParts.main }}</pre>
+            <div v-if="plainBodyParts.quoted" class="pt-1">
+              <button
+                type="button"
+                class="rounded-md border border-[#c3d3c6] bg-[#f6f8f2] px-2.5 py-1 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] hover:text-[#142e2a]"
+                @click="showQuotedPlain = !showQuotedPlain"
+              >
+                {{ showQuotedPlain ? t('Hide quoted text ▲', '隐藏引用内容 ▲') : t('Show quoted text …', '展开引用内容 …') }}
+              </button>
+              <pre
+                v-if="showQuotedPlain"
+                class="mt-2 whitespace-pre-wrap break-words border-l-2 border-[#b9cabd] pl-3 font-sans text-xs leading-relaxed text-[#52635c]"
+              >{{ plainBodyParts.quoted }}</pre>
+            </div>
+          </div>
 
           <!-- Attachments -->
           <div v-if="downloadableAttachments.length > 0" class="mt-6 border-t border-[#d4ded5] pt-4">

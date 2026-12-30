@@ -219,3 +219,48 @@ export function extractTrailingRecipientQuery(currentInput: string): string {
   const parts = currentInput.split(/[,，;；]/)
   return (parts[parts.length - 1] || '').trim()
 }
+
+/**
+ * Splits a plain-text reply body into its fresh message portion and trailing quoted history
+ * (e.g., `--- Original Message ---`, `—— 原始邮件 ——`, `On ... wrote:`, or leading `>` lines).
+ */
+export function splitQuotedText(body: string): { main: string; quoted: string } {
+  if (!body) return { main: '', quoted: '' }
+  const lines = body.split(/\r?\n/)
+  const markerPatterns = [
+    /^-{2,}\s*Original Message\s*-{2,}$/i,
+    /^—{2,}\s*原始邮件\s*—{2,}$/,
+    /^-{2,}\s*Forwarded message\s*-{2,}$/i,
+    /^-{2,}\s*转发邮件\s*-{2,}$/,
+    /^On .+wrote:\s*$/i,
+    /^在 .+写道[：:]\s*$/
+  ]
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (markerPatterns.some(re => re.test(trimmed))) {
+      const main = lines.slice(0, i).join('\n').trimEnd()
+      const quoted = lines.slice(i).join('\n').trim()
+      if (main.length > 0 && quoted.length > 0) return { main, quoted }
+    }
+  }
+  // Fall back to a contiguous trailing block of >= 2 lines starting with `>`
+  let firstQuote = -1
+  let quoteLines = 0
+  for (let i = lines.length - 1; i >= 1; i--) {
+    const trimmed = lines[i].trim()
+    if (trimmed.startsWith('>')) {
+      firstQuote = i
+      quoteLines++
+    } else if (trimmed === '' && quoteLines > 0) {
+      continue
+    } else {
+      break
+    }
+  }
+  if (firstQuote > 0 && quoteLines >= 2) {
+    const main = lines.slice(0, firstQuote).join('\n').trimEnd()
+    const quoted = lines.slice(firstQuote).join('\n').trim()
+    if (main.length > 0 && quoted.length > 0) return { main, quoted }
+  }
+  return { main: body, quoted: '' }
+}

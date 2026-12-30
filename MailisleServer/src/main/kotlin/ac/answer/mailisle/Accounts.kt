@@ -136,7 +136,8 @@ internal fun validAddress(value: String): String {
 @Service
 class AccountService(private val repository: AccountRepository, private val vault: SecretVault,
     private val policy: EndpointPolicy, private val gateways: GatewayRegistry, private val mailboxLocks: MailboxLocks = MailboxLocks(),
-    private val changes: ChangeFeed? = null) {
+    private val changes: ChangeFeed? = null,
+    private val properties: MailProperties = MailProperties()) {
     // Other devices re-read their account list when the change feed moves.
     fun save(ownerId: String, input: AccountInput, id: String? = null): AccountView =
         mailboxLocks.withAccount(id ?: "owner:$ownerId") { saveLocked(ownerId,input,id) }.also { changes?.bump(ownerId) }
@@ -146,6 +147,12 @@ class AccountService(private val repository: AccountRepository, private val vaul
     }
     private fun saveLocked(ownerId: String, input: AccountInput, id: String?): AccountView {
         val previous = id?.let { repository.get(ownerId, it) }
+        if (previous == null && properties.maxAccountsPerOwner > 0) {
+            val existingCount = repository.list(ownerId).size
+            if (existingCount >= properties.maxAccountsPerOwner) {
+                throw ApiException(400, "每个账户最多绑定 ${properties.maxAccountsPerOwner} 个邮箱")
+            }
+        }
         val email = validAddress(input.email)
         val primarySignature = input.signature.trim()
         if (primarySignature.length > 2000) throw ApiException(400, "邮件签名不能超过 2000 字")

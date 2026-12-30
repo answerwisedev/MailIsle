@@ -122,13 +122,32 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         }
     }
 
+    /**
+     * Sends RFC 2971 IMAP ID metadata when advertised. Required by NetEase 163/126/yeah.net
+     * on BOTH regular pooled stores and dedicated IDLE connections (otherwise SELECT returns Unsafe Login).
+     */
+    private fun sendClientId(store: Store) {
+        if (store is IMAPStore && store.hasCapability("ID")) {
+            runCatching {
+                store.id(
+                    mapOf(
+                        "name" to "MailIsle",
+                        "version" to "1.0.6",
+                        "vendor" to "MailIsle",
+                        "support-email" to "support@mailisle.com",
+                    ),
+                )
+            }
+        }
+    }
+
     private fun connectStore(account: StoredAccount): Store {
         val view = account.view
         for (attempt in 0..1) {
             val store = session(view.imap,view.authType,"imap").getStore("imap")
             try {
                 store.connect(view.imap.host,view.imap.port,view.username,credential(account))
-                if (store is IMAPStore && store.hasCapability("ID")) store.id(mapOf("name" to "MailIsle", "version" to "0.1"))
+                sendClientId(store)
                 return store
             } catch (error: Exception) {
                 runCatching { store.close() }
@@ -166,6 +185,13 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         catch (_: AuthenticationFailedException) {
             if (v.providerId == "gmail" && v.authType == MailAuthType.OAUTH2) {
                 throw ApiException(422, "Gmail 拒绝了收信登录。请重新授权，并在 Google 页面选择与信屿填写地址一致的账号。")
+            }
+            if (v.providerId == "outlook" && v.authType == MailAuthType.OAUTH2) {
+                throw ApiException(422, "Outlook / Microsoft 拒绝了收信登录。请重新授权，并确认该微软账号已启用 IMAP/SMTP 访问权限。")
+            }
+            val lowerHost = v.imap.host.lowercase()
+            if (v.providerId == "163" || lowerHost.endsWith(".163.com") || lowerHost.endsWith(".126.com") || lowerHost.endsWith(".yeah.net")) {
+                throw ApiException(422, "网易邮箱登录失败。请在网页端邮箱设置中开启 IMAP/SMTP 服务，并使用客户端授权码（非登录密码）。")
             }
             throw ApiException(422, "邮箱授权失败，请检查授权码或更新访问令牌")
         }
@@ -209,6 +235,7 @@ class ImapSmtpGateway(private val vault: SecretVault, private val policy: Endpoi
         var task: java.util.concurrent.ScheduledFuture<*>? = null
         try {
             store.connect(v.imap.host,v.imap.port,v.username,credential(account))
+            sendClientId(store)
             if (!store.hasCapability("IDLE")) return false
             val inbox = store.getFolder("INBOX") as IMAPFolder
             inbox.open(Folder.READ_ONLY)

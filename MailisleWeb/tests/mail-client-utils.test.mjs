@@ -16,7 +16,8 @@ import {
   isPdfAttachment,
   normalizeForwardSubject,
   normalizeReplySubject,
-  parseEmailList
+  parseEmailList,
+  splitQuotedText
 } from '../utils/format.ts'
 import { sanitizeMailHtml } from '../utils/mailHtml.ts'
 
@@ -98,6 +99,18 @@ test('format utilities parse addresses, normalize reply subjects, and detect att
   setLocale('zh')
   assert.match(buildForwardBody(sampleDetail), /---------- 转发邮件 ----------/)
   setLocale('en')
+
+  const splitMarker = splitQuotedText('Sounds good!\n\n--- Original Message ---\n> Let us meet at 3pm.')
+  assert.equal(splitMarker.main, 'Sounds good!')
+  assert.match(splitMarker.quoted, /Original Message/)
+
+  const splitAngle = splitQuotedText('Got it, thanks.\n\n> Line 1\n> Line 2')
+  assert.equal(splitAngle.main, 'Got it, thanks.')
+  assert.equal(splitAngle.quoted, '> Line 1\n> Line 2')
+
+  const noQuote = splitQuotedText('Just a normal message without quotes.')
+  assert.equal(noQuote.main, 'Just a normal message without quotes.')
+  assert.equal(noQuote.quoted, '')
 
   assert.equal(composeBodyWithSignature('Hi', 'Best,\nAnswer'), 'Hi\n\n-- \nBest,\nAnswer')
   assert.equal(composeBodyWithSignature('Hi', ''), 'Hi')

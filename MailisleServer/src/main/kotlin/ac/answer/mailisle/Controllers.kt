@@ -8,9 +8,16 @@ import org.springframework.http.ContentDisposition
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.web.bind.annotation.*
 import org.springframework.web.multipart.MultipartFile
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
+import java.lang.management.ManagementFactory
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 private const val RESPONSE_CACHE_LIMIT = 2 * 1024 * 1024
 private const val RESPONSE_CACHE_TOTAL_LIMIT = 8 * 1024 * 1024
@@ -60,14 +67,60 @@ internal class ResponseCache<T : Any>(private val mapper: ObjectMapper, private 
 @RequestMapping("/api/v1")
 class SystemController(private val auth: AuthService, private val oauth: OAuthProviders, private val discovery: MailboxDiscovery,
     private val gateways: GatewayRegistry, private val mobilePush: MobilePush? = null, private val translator: MailTranslateService? = null,
-    private val aiAssistant: MailAiService? = null, private val socialAuth: SocialAuthService? = null) {
-    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.0"))
+    private val aiAssistant: MailAiService? = null, private val socialAuth: SocialAuthService? = null,
+    private val properties: MailProperties = MailProperties(),
+    private val jdbc: JdbcTemplate? = null,
+    private val changes: ChangeFeed? = null,
+    private val mcp: McpController? = null) {
+    @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.6"))
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
         "allowRegistration" to auth.allowRegistration(),
         "passwordRecovery" to true,
         "socialProviders" to (socialAuth?.configuredProviders() ?: emptyList<String>()),
     ))
+    /**
+     * Non-PII operational metrics for operator monitoring (Coolify / Uptime Kuma / Prometheus scraper).
+     * Requires Authorization: Bearer <mailisle.metrics-token> when configured, or loopback client IP otherwise.
+     */
+    @GetMapping("/system/metrics")
+    fun metrics(request: HttpServletRequest): ResponseEntity<ApiResponse<Map<String, Any>>> {
+        val expected = properties.metricsToken.trim()
+        val authorized = if (expected.isNotEmpty()) {
+            val provided = bearer(request)?.trim().orEmpty()
+            provided.isNotEmpty() && MessageDigest.isEqual(
+                expected.toByteArray(StandardCharsets.UTF_8),
+                provided.toByteArray(StandardCharsets.UTF_8),
+            )
+        } else {
+            val addr = request.remoteAddr.orEmpty()
+            addr == "127.0.0.1" || addr == "::1" || addr == "0:0:0:0:0:0:0:1"
+        }
+        if (!authorized) {
+            return ResponseEntity.status(403).body(ApiResponse(403, msg = "Metrics endpoint requires loopback access or configured metrics token"))
+        }
+        val runtime = Runtime.getRuntime()
+        val usedHeapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+        val maxHeapMb = runtime.maxMemory() / (1024 * 1024)
+        val uptimeSec = ManagementFactory.getRuntimeMXBean().uptime / 1000L
+        fun countTable(sql: String): Long = runCatching { jdbc?.queryForObject(sql, Long::class.java) ?: 0L }.getOrDefault(0L)
+        return ResponseEntity.ok(
+            ApiResponse(
+                data = mapOf(
+                    "uptimeSeconds" to uptimeSec,
+                    "heapUsedMb" to usedHeapMb,
+                    "heapMaxMb" to maxHeapMb,
+                    "owners" to countTable("SELECT COUNT(*) FROM app_owner"),
+                    "accounts" to countTable("SELECT COUNT(*) FROM mail_account"),
+                    "cachedMessages" to countTable("SELECT COUNT(*) FROM mail_cache"),
+                    "cachedBodies" to countTable("SELECT COUNT(*) FROM mail_cache WHERE detail_json IS NOT NULL"),
+                    "activeSseSubscribers" to (changes?.subscriberCount() ?: 0),
+                    "mcpToolCalls" to (mcp?.totalToolCalls?.get() ?: 0L),
+                    "mcpRateLimited" to (mcp?.rateLimitedRequests?.get() ?: 0L),
+                ),
+            ),
+        )
+    }
     @GetMapping("/system/capabilities") fun capabilities() = ApiResponse(data = mapOf(
         "mailProtocols" to gateways.protocols(),
         "mailServerMode" to "EXTERNAL",
@@ -106,6 +159,8 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "translation" to (translator?.isEnabled() ?: false),
         "aiAssistant" to (aiAssistant?.isConfigured() ?: false),
         "mcp" to true,
+        "mcpOAuth" to true,
+        "sseEvents" to true,
         "pin" to true,
         "messageSnooze" to true,
         "nativePushPlatforms" to (mobilePush?.platforms?.sorted() ?: emptyList<String>()),
@@ -196,6 +251,80 @@ class ConversationController(private val service: ConversationService, mapper: O
         }
         return ApiResponse(data=payload)
     }
+    private val sseHeartbeats = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "sse-keepalive").apply { isDaemon = true }
+    }
+
+    /**
+     * Real-time Server-Sent Events stream with Last-Event-ID resume, backed by ChangeFeed without blocking servlet threads.
+     */
+    @GetMapping("/events", produces = [MediaType.TEXT_EVENT_STREAM_VALUE])
+    fun events(
+        @RequestParam(required = false) after: Long?,
+        @RequestHeader("Last-Event-ID", required = false) lastEventId: String?,
+        request: HttpServletRequest,
+    ): SseEmitter {
+        val ownerId = owner(request).id
+        val feed = changes ?: throw ApiException(501, "此服务未启用变更通知")
+        push?.touch(ownerId)
+
+        val emitter = SseEmitter(120_000L)
+        val resumeAfter = lastEventId?.trim()?.toLongOrNull() ?: after
+        val lastSent = AtomicLong(feed.current(ownerId))
+
+        fun buildPayload(prevRev: Long?, nextRev: Long): Map<String, Any> {
+            val monitoring = push?.monitoring(ownerId)
+            val payload = mutableMapOf<String, Any>(
+                "revision" to nextRev,
+                "live" to (monitoring == MailPushWatcher.Monitoring.IDLE),
+                "fastPolling" to (monitoring == MailPushWatcher.Monitoring.FAST_POLL),
+            )
+            if (prevRev != null && prevRev != nextRev) {
+                val contacts = feed.contacts(ownerId, prevRev, nextRev)
+                if (contacts != null) {
+                    val rows = service.list(ownerId, contacts)
+                    payload["updated"] = rows
+                    payload["removed"] = contacts - rows.map { it.id }.toSet()
+                } else {
+                    payload["reset"] = true
+                }
+            }
+            return payload
+        }
+
+        val initial = buildPayload(resumeAfter, lastSent.get())
+        runCatching {
+            emitter.send(SseEmitter.event().id(lastSent.get().toString()).name("connected").data(initial))
+        }.onFailure {
+            emitter.complete()
+            return emitter
+        }
+
+        val unsubscribe = feed.subscribe(ownerId) { rev ->
+            val prev = lastSent.getAndSet(rev)
+            if (rev > prev) {
+                runCatching {
+                    emitter.send(SseEmitter.event().id(rev.toString()).name("change").data(buildPayload(prev, rev)))
+                }.onFailure { emitter.complete() }
+            }
+        }
+        val pingTask = sseHeartbeats.scheduleAtFixedRate({
+            runCatching {
+                push?.touch(ownerId)
+                emitter.send(SseEmitter.event().comment("keepalive"))
+            }.onFailure { emitter.complete() }
+        }, 25, 25, TimeUnit.SECONDS)
+
+        val cleanup = {
+            pingTask.cancel(false)
+            unsubscribe()
+        }
+        emitter.onCompletion(cleanup)
+        emitter.onTimeout { cleanup(); emitter.complete() }
+        emitter.onError { cleanup() }
+        return emitter
+    }
+
     @PostMapping("/sync") fun sync(@RequestParam(defaultValue="false") background: Boolean, request: HttpServletRequest) =
         ApiResponse(data=if (background) service.startSync(owner(request).id) else service.sync(owner(request).id))
     @GetMapping("/sync") fun syncStatus(request: HttpServletRequest) = ApiResponse(data=service.syncStatus(owner(request).id))
