@@ -6,11 +6,14 @@ if (!COOLIFY_URL || !COOLIFY_DEPLOY_TOKEN || !MAILISLE_COOLIFY_SERVER_UUID || !M
   process.exit(0)
 }
 
-const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+const revision = (process.env.DEPLOY_REVISION || execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' })).trim()
 const branch = process.env.CNB_BRANCH || 'main'
-const headRevision = execFileSync('git', ['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], {
-  encoding: 'utf8'
-}).split('\t')[0]
+const headRevision = (
+  process.env.DEPLOY_HEAD_REVISION ||
+  execFileSync('git', ['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], {
+    encoding: 'utf8'
+  }).split('\t')[0]
+).trim()
 if (revision !== headRevision) {
   console.log(`A newer ${branch} revision will deploy.`)
   process.exit(0)

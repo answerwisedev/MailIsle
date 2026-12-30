@@ -3,6 +3,8 @@ main:
     - name: Build and publish MailIsle images
       lock:
         wait: true
+      imports:
+        - https://cnb.cool/answer/coolify-deploy-secrets/-/blob/main/mailisle.yml
       docker:
         image: gradle:8.14.3-jdk17
         volumes:
@@ -22,8 +24,13 @@ main:
               echo "Coolify deployment variables are not configured; skipping automatic deployment."
               exit 0
             fi
+            branch="${CNB_BRANCH:-main}"
+            revision="$(git rev-parse HEAD)"
+            head_revision="$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1)"
             docker run --rm -v "$PWD:/work" -w /work \
               -e COOLIFY_URL -e COOLIFY_DEPLOY_TOKEN \
               -e MAILISLE_COOLIFY_SERVER_UUID -e MAILISLE_COOLIFY_WEB_UUID \
-              -e CNB_BRANCH \
+              -e CNB_BRANCH="$branch" \
+              -e DEPLOY_REVISION="$revision" \
+              -e DEPLOY_HEAD_REVISION="$head_revision" \
               node:22 node scripts/deploy-coolify.mjs
