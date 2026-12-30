@@ -162,7 +162,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw new MailisleApiError(0, signal?.aborted ? tr('Request cancelled', '请求已取消') : tr('Request timed out. Please check your network connection.', '请求超时，请检查网络连接'))
       }
-      throw new MailisleApiError(0, err instanceof Error ? err.message : tr('Network connection failed', '网络连接失败'))
+      const rawMsg = err instanceof Error ? err.message : ''
+      if (!rawMsg || /^(failed to fetch|load failed|networkerror\b|fetch failed)/i.test(rawMsg.trim())) {
+        throw new MailisleApiError(0, tr('Unable to reach the MailIsle server right now. Please check your connection and try again.', '暂时无法连接到 MailIsle 服务器，请检查网络或稍后重试。'))
+      }
+      throw new MailisleApiError(0, rawMsg)
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onExternalAbort)

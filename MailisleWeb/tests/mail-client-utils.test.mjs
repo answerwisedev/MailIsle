@@ -213,6 +213,23 @@ test('createMailisleApiClient sends Bearer token, handles 401, and enforces atta
     // Verify 401 triggers onUnauthorized
     token = 'expired-token'
     await assert.rejects(() => api.me(), err => err instanceof MailisleApiError && err.status === 401)
+
+    // Verify raw browser network fetch errors map to friendly localized guidance
+    const unreachableApi = createMailisleApiClient({
+      getBaseUrl: () => 'http://127.0.0.1:1',
+      getToken: () => null
+    })
+    setLocale('en')
+    await assert.rejects(
+      () => unreachableApi.getStatus(),
+      err => err instanceof MailisleApiError && err.status === 0 && /Unable to reach the MailIsle server/i.test(err.message)
+    )
+    setLocale('zh')
+    await assert.rejects(
+      () => unreachableApi.getStatus(),
+      err => err instanceof MailisleApiError && err.status === 0 && /暂时无法连接到 MailIsle 服务器/.test(err.message)
+    )
+    setLocale('en')
     assert.equal(unauthorizedCalled, 1)
   } finally {
     await new Promise(resolve => server.close(resolve))

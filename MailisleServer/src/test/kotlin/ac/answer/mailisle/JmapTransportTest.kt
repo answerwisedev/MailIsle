@@ -54,6 +54,7 @@ class JmapTransportTest {
     private var apiOverride: String? = null
     private var downloadOverride: String? = null
     private var uploadOverride: String? = null
+    private var wellKnownRedirectTarget: String? = "/session"
     private var uploaded: ByteArray? = null
     private var createdDraft: com.fasterxml.jackson.databind.JsonNode? = null
     private var dropSubmission = false
@@ -116,6 +117,17 @@ class JmapTransportTest {
                 exchange.responseBody.use { it.write(bytes) }
             }
             when (exchange.requestURI.path) {
+                "/.well-known/jmap" -> {
+                    val target = wellKnownRedirectTarget
+                    if (target != null) {
+                        exchange.responseHeaders.add("Location", target)
+                        exchange.sendResponseHeaders(307, -1)
+                        exchange.close()
+                    } else {
+                        exchange.sendResponseHeaders(404, -1)
+                        exchange.close()
+                    }
+                }
                 "/session" -> respond(mapOf("capabilities" to mapOf(core to mapOf("maxObjectsInGet" to maxObjectsInGet,
                     "maxCallsInRequest" to maxCallsInRequest,"maxSizeRequest" to maxSizeRequest),
                     mail to emptyMap<String,Any>(),submission to emptyMap<String,Any>()),
@@ -314,6 +326,7 @@ class JmapTransportTest {
         assertThat(snapshot.messages).hasSize(1)
         val summary = snapshot.messages.single()
         assertThat(summary.messageId).isEqualTo("<remote@example.test>")
+        assertThat(summary.attachmentNames).containsExactly("照片.png")
         assertThat(summary.inReplyTo).isNull(); assertThat(summary.clientRequestId).isNull()
         val locator = MessageIds(mapper).decode(summary.id)
         assertThat(locator.remoteId).isEqualTo("m1")
@@ -736,5 +749,17 @@ class JmapTransportTest {
         assertThat(supported).isTrue()
         assertThat(heartbeats).isEqualTo(1)
         assertThat(changed).isZero()
+    }
+    @Test fun `bare JMAP origin auto-discovers well-known jmap on same origin and rejects cross-origin redirect`() {
+        val bareAccount = StoredAccount(account.ownerId, account.view.copy(jmapUrl = origin), account.encryptedSecret)
+        wellKnownRedirectTarget = "/session"
+        val folders = gateway.folders(bareAccount)
+        assertThat(folders.map { it.path }).contains("inbox", "sent", "drafts", "trash")
+
+        // Cross-origin redirect from /.well-known/jmap must be rejected to protect credentials.
+        wellKnownRedirectTarget = "http://evil.example/session"
+        assertThatThrownBy { gateway.folders(bareAccount) }
+            .isInstanceOf(ApiException::class.java)
+            .hasMessageContaining("不同来源")
     }
 }

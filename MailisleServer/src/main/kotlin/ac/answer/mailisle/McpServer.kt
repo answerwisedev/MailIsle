@@ -38,6 +38,7 @@ class McpController(
     private val labels: LabelService,
     private val audit: McpAuditService,
     private val mapper: ObjectMapper,
+    private val properties: MailProperties = MailProperties(),
 ) {
     private val rateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 5_000)
     private val anonRateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 2_000)
@@ -571,8 +572,18 @@ class McpController(
                 var outcome = "SUCCESS"
                 val result = try {
                     val data = executeTool(principal.owner.id, toolName, args)
+                    val blocks = mutableListOf(mapOf("type" to "text", "text" to mapper.writeValueAsString(data)))
+                    if (toolName in setOf("list_accounts", "list_inbox", "list_conversations", "search_emails") &&
+                        accounts.list(principal.owner.id).isEmpty()
+                    ) {
+                        val appUrl = "${resolvePublicWebOrigin(properties, request)}/app"
+                        blocks += mapOf(
+                            "type" to "text",
+                            "text" to "No email mailboxes are connected to this MailIsle account yet. Guide the user to open $appUrl (Mailbox Management) to connect an IMAP/SMTP, JMAP, Gmail, or Outlook mailbox, then retry.",
+                        )
+                    }
                     mapOf(
-                        "content" to listOf(mapOf("type" to "text", "text" to mapper.writeValueAsString(data))),
+                        "content" to blocks,
                         "isError" to false,
                     )
                 } catch (error: ApiException) {

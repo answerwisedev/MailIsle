@@ -21,7 +21,7 @@ private const val EMAIL_CURSOR = "JMAP:changes"
 private class ExpiredState : RuntimeException()
 private const val JMAP_HEADER_BATCH_LIMIT = 25L
 private val jmapHeaders = listOf("id","mailboxIds","keywords","size","subject","from","to","cc","bcc","replyTo",
-    "receivedAt","sentAt","messageId","inReplyTo","header:X-MailIsle-Request-ID:asText")
+    "receivedAt","sentAt","messageId","inReplyTo","header:X-MailIsle-Request-ID:asText","attachments")
 
 /** RFC 8620/8621. Transport credentials and discovered URLs never reach the client. */
 @Component
@@ -39,7 +39,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         private val credential = vault.decrypt(account.encryptedSecret)
         private val authorization = if (account.view.authType == MailAuthType.OAUTH2) "Bearer $credential"
             else "Basic " + Base64.getEncoder().encodeToString("${account.view.username}:$credential".toByteArray(Charsets.UTF_8))
-        private val document = json(exchange(origin, null, 1024 * 1024))
+        private val document = loadSessionDocument()
         private val core = document.path("capabilities").path(JMAP_CORE)
         private val maxBatchCalls = core.path("maxCallsInRequest").asLong(1).coerceIn(1,2).toInt()
         private val maxRequestBytes = core.path("maxSizeRequest").asLong(Long.MAX_VALUE)
@@ -69,6 +69,36 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             // Re-check the allowlist and DNS before every connection, including attachment downloads.
             policy.jmapUrl(URI(target.scheme,null,target.host,target.port,target.path,null,null).toString())
             return target
+        }
+        private fun loadSessionDocument(): JsonNode {
+            val initial = if (origin.path.isNullOrBlank() || origin.path == "/") destination("/.well-known/jmap") else origin
+            var current = initial
+            for (hop in 0..2) {
+                val request = HttpRequest.newBuilder(current).timeout(Duration.ofSeconds(30))
+                    .header("Authorization", authorization).header("Accept", "application/json").GET().build()
+                val response = try { http.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
+                catch (_: Exception) { throw ApiException(502, "无法完成 JMAP 请求，请检查地址、TLS 和网络") }
+                val status = response.statusCode()
+                if (status in listOf(301, 302, 303, 307, 308) && current.path == "/.well-known/jmap" && hop < 2) {
+                    response.body().use { }
+                    val location = response.headers().firstValue("Location").orElse("").trim()
+                    if (location.isBlank()) throw ApiException(502, "JMAP 服务未完成请求，请检查服务状态")
+                    // RFC 8620 §2.2 permits /.well-known/jmap to redirect on the SAME origin only.
+                    current = destination(location)
+                    continue
+                }
+                val bytes = response.body().use { stream ->
+                    if (status in listOf(401, 403)) throw ApiException(422, "JMAP 授权失败，请检查令牌权限或应用密码")
+                    if (status !in 200..299) throw ApiException(502, "JMAP 服务未完成请求，请检查服务状态")
+                    if (response.headers().firstValueAsLong("Content-Length").orElse(-1) > 1024 * 1024)
+                        throw ApiException(413, "JMAP 响应超过大小限制")
+                    val raw = stream.readNBytes(1024 * 1024 + 1)
+                    if (raw.size > 1024 * 1024) throw ApiException(413, "JMAP 响应超过大小限制")
+                    raw
+                }
+                return json(bytes)
+            }
+            throw ApiException(502, "JMAP 服务未完成请求，请检查服务状态")
         }
         // Callers check the configured origin or resolve a validated destination for this request.
         private fun exchange(checkedUrl: URI, body: ByteArray?, maximum: Int, contentType: String = "application/json"): ByteArray {
@@ -307,6 +337,11 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         val trash = boxes.any { it.path("role").asText("") == "trash" && mailboxIds.path(it.path("id").asText("")).asBoolean() }
         val id = node.path("id").asText("")
         if (id.length !in 1..512) throw ApiException(502,"JMAP 邮件标识无效")
+        val attachmentNames = if (node.path("attachments").isArray) {
+            node.path("attachments").take(500)
+                .mapNotNull { it.path("name").asText("").take(512).takeIf(String::isNotBlank) }
+                .distinct()
+        } else null
         return MessageSummary(ids.encode(MessageLocator(account.id,"JMAP",1,1,id)),account.id,account.name,account.email,
             mailboxIds.fieldNames().asSequence().firstOrNull().orEmpty(),node.path("subject").asText("").take(998),
             addresses(node.path("from")).firstOrNull() ?: MailAddress("",""),
@@ -315,6 +350,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             messageId(node.path("messageId")),messageId(node.path("inReplyTo")),addresses(node.path("replyTo")),addresses(node.path("bcc")),sent,
             node.path("header:X-MailIsle-Request-ID:asText").asText("").takeIf { it.length in 1..100 },
             node.path("keywords").path("\$flagged").asBoolean(),trash,
+            attachmentNames=attachmentNames,
             folderRoles=roles(boxes,mailboxIds.fieldNames().asSequence().toList()))
     }
     private fun checkedEmails(result: JsonNode, ids: Collection<String>): Map<String,JsonNode> {
@@ -361,7 +397,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         }.toList()
     }
     private fun readHeaders(session: Session, boxes: List<JsonNode>, emailIds: List<String>): List<MessageSummary> =
-        readEmails(session,emailIds,jmapHeaders).map { summary(session,it,boxes) }
+        readEmails(session,emailIds,jmapHeaders,bodyProperties=listOf("name")).map { summary(session,it,boxes) }
     override fun check(account: StoredAccount) {
         val session = Session(account)
         val identities = session.call("Identity/get").path("list")
@@ -409,7 +445,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
                         runCatching { ids.decode(key).remoteId }.getOrNull()?.let { it to key }
                 }.toMap()
                 for (batch in keys.keys.chunked(session.headerBatchSize)) {
-                    val response = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders))
+                    val response = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders,"bodyProperties" to listOf("name")))
                     val found = checkedEmails(response,batch)
                     if (found.isNotEmpty()) publish(found.values.map { summary(session,it,boxes) })
                     (batch - found.keys).mapTo(missing) { keys.getValue(it) }
@@ -433,7 +469,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
         val changed = (identifiers("created") + identifiers("updated")) - gone
         var boxes = if (changed.isEmpty()) emptyList() else session.boxes(cached=true)
         for (batch in changed.chunked(session.headerBatchSize)) {
-            val result = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders))
+            val result = session.call("Email/get",mapOf("ids" to batch,"properties" to jmapHeaders,"bodyProperties" to listOf("name")))
             val found = checkedEmails(result,batch)
             gone.addAll(batch - found.keys)
             val knownBoxes = boxes.mapTo(hashSetOf()) { it.path("id").asText() }
@@ -517,11 +553,8 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             cursor[role] = if (more) selected.lastOrNull().orEmpty() else ""
             emailIds.addAll(selected)
         }
-        val fields = if (query.attachmentName) jmapHeaders + "attachments" else jmapHeaders
-        val messages = readEmails(session,emailIds,fields,bodyProperties=listOf("name")).map { node ->
-            val summary = summary(session,node,boxes)
-            if (query.attachmentName) summary.copy(attachmentNames=node.path("attachments").take(500)
-                .mapNotNull { it.path("name").asText("").take(512).takeIf(String::isNotBlank) }.distinct()) else summary
+        val messages = readEmails(session,emailIds,jmapHeaders,bodyProperties=listOf("name")).map { node ->
+            summary(session,node,boxes)
         }
         return HistoryBatch(messages,cursor,warnings)
     }

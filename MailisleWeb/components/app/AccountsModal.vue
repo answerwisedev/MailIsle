@@ -684,9 +684,12 @@ onBeforeUnmount(() => {
               v-model="formJmapUrl"
               type="url"
               required
-              placeholder="https://api.fastmail.com/jmap/session"
+              placeholder="https://mail.example.com or https://api.fastmail.com/jmap/session"
               class="mt-1 w-full rounded-lg border border-[#b9cabd] px-2.5 py-1.5 text-sm text-[#142e2a]"
             >
+            <p class="mt-1 text-[11px] text-[#52635c]">
+              {{ t('Enter either the server origin (auto-discovers /.well-known/jmap) or the full session URL.', '可直接填服务器域名（自动发现 /.well-known/jmap），或填写完整会话地址。') }}
+            </p>
           </div>
 
           <div v-else class="grid gap-3 sm:grid-cols-2">

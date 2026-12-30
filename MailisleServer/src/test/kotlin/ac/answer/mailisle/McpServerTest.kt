@@ -161,7 +161,11 @@ class McpServerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
         ).andExpect(status().isOk).andReturn().response.contentAsString
-        assertThat(mapper.readTree(callReadRes).path("result").path("isError").asBoolean()).isFalse()
+        val callReadResult = mapper.readTree(callReadRes).path("result")
+        assertThat(callReadResult.path("isError").asBoolean()).isFalse()
+        assertThat(callReadResult.path("content")[0].path("text").asText()).isEqualTo("[]")
+        assertThat(callReadResult.path("content").size()).isEqualTo(2)
+        assertThat(callReadResult.path("content")[1].path("text").asText()).contains("/app")
 
         // 6b. sync_folder validates accountId and fails cleanly on missing accountId.
         val callSyncMissingRes = mvc.perform(
