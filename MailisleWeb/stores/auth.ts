@@ -22,6 +22,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
   const owner = ref<Owner | null>(null)
   const initialized = ref<boolean | null>(null)
   const allowRegistration = ref<boolean>(false)
+  const demoEnabled = ref<boolean>(false)
   const passwordRecovery = ref<boolean>(false)
   const socialProviders = ref<string[]>([])
   const capabilities = ref<SystemCapabilities | null>(null)
@@ -29,6 +30,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
   const statusError = ref<string | null>(null)
 
   const isAuthenticated = computed(() => Boolean(token.value && owner.value))
+  const isDemo = computed(() => Boolean(token.value?.startsWith('mi_demo_')))
 
   function clearSession() {
     token.value = null
@@ -113,6 +115,7 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
       const status = await api.getStatus()
       initialized.value = status.initialized
       allowRegistration.value = Boolean(status.allowRegistration)
+      demoEnabled.value = Boolean(status.demoEnabled)
       passwordRecovery.value = Boolean(status.passwordRecovery)
       socialProviders.value = Array.isArray(status.socialProviders)
         ? status.socialProviders.map((p) => String(p).toLowerCase())
@@ -139,6 +142,13 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
 
   async function login(username: string, password: string): Promise<void> {
     const view = await api.login(username.trim(), password)
+    persistSession({ token: view.token, expiresAt: view.expiresAt, owner: view.owner })
+    initialized.value = true
+    capabilities.value = await api.getCapabilities().catch(() => null)
+  }
+
+  async function enterDemo(): Promise<void> {
+    const view = await api.loginDemo()
     persistSession({ token: view.token, expiresAt: view.expiresAt, owner: view.owner })
     initialized.value = true
     capabilities.value = await api.getCapabilities().catch(() => null)
@@ -190,16 +200,19 @@ export const useAuthStore = defineStore('mailisle-auth', () => {
     owner,
     initialized,
     allowRegistration,
+    demoEnabled,
     passwordRecovery,
     socialProviders,
     capabilities,
     checking,
     statusError,
     isAuthenticated,
+    isDemo,
     api,
     setApiBase,
     hydrate,
     login,
+    enterDemo,
     register,
     recover,
     completeSocialAuth,

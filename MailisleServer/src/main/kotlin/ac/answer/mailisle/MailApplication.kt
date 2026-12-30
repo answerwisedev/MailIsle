@@ -29,6 +29,7 @@ data class MailProperties(
     val allowPrivateMailHosts: Boolean = false,
     val allowInsecureMail: Boolean = false,
     val allowRegistration: Boolean = false,
+    val demoUsername: String = "",
     val glamaClaimToken: String = "",
     val openaiAppsChallenge: String = "",
     val publicWebUrl: String = "",

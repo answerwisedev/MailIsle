@@ -312,7 +312,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   }
 
   async function triggerBackgroundSync(showNotification = false) {
-    if (syncing.value || !auth.isAuthenticated) return
+    if (syncing.value || !auth.isAuthenticated || auth.isDemo) return
     syncing.value = true
     try {
       const res = await auth.api.syncConversations(true)

@@ -2,19 +2,34 @@
 import { useAuthStore } from '~/stores/auth'
 
 const auth = useAuthStore()
+const route = useRoute()
 
 const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const setupToken = ref('')
 const recoveryCode = ref('')
-const registerMode = ref(false)
+const registerMode = ref(route.query.signup === '1')
 const recoverMode = ref(false)
 const showServerConfig = ref(false)
 const serverUrlInput = ref(auth.apiBase)
 const submitting = ref(false)
+const demoPending = ref(false)
 const socialPending = ref<string | null>(null)
 const errorMsg = ref<string | null>(null)
+
+async function handleEnterDemo() {
+  if (submitting.value || demoPending.value || socialPending.value) return
+  errorMsg.value = null
+  demoPending.value = true
+  try {
+    await auth.enterDemo()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : 'Unable to start demo mode right now.'
+  } finally {
+    demoPending.value = false
+  }
+}
 let socialCancelled = false
 let socialPopup: Window | null = null
 
@@ -381,6 +396,16 @@ async function handleSubmit() {
             </button>
           </div>
         </template>
+
+        <button
+          v-if="auth.demoEnabled && !isSetupMode"
+          type="button"
+          class="flex w-full items-center justify-center gap-2 rounded-lg border border-[#145a46] bg-[#eef8f1] px-4 py-2.5 text-sm font-semibold text-[#145a46] transition hover:bg-[#e1f3e7] disabled:opacity-60"
+          :disabled="submitting || demoPending || Boolean(socialPending)"
+          @click="handleEnterDemo"
+        >
+          <span>{{ demoPending ? 'Opening Live Demo…' : 'Try Live Demo (No Sign-Up · Read-Only)' }}</span>
+        </button>
 
         <p class="text-[11px] leading-relaxed text-[#52635c]">
           This account authenticates with your MailIsle gateway and stays separate from your mailbox passwords. Provider credentials are encrypted with AES-GCM at rest.

@@ -417,5 +417,9 @@ object ErrorLocalizer {
         "AI 摘要未返回有效内容，请稍后重试" to "AI summary returned empty output. Please try again.",
         "AI 未生成回复草稿，请稍后重试" to "AI did not generate a reply draft. Please try again.",
         "AI 返回内容格式无法解析" to "Unable to parse AI response.",
+        "未启用演示体验模式" to "Live demo mode is not enabled on this server.",
+        "演示请求过于频繁，请一分钟后重试" to "Too many demo requests. Please try again in a minute.",
+        "演示账号尚未就绪" to "The demo account is not ready yet.",
+        "演示模式为只读体验，不支持发送、删除或修改设置，请免费注册账号使用完整功能" to "Read-only demo mode does not allow sending, deleting, or changing settings. Sign up free to use all features.",
     )
 }

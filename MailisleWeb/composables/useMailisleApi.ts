@@ -213,6 +213,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         auth: false,
         body: { username, password }
       }),
+    loginDemo: () =>
+      request<AuthView>('/api/v1/auth/demo', {
+        method: 'POST',
+        auth: false
+      }),
     startSocialAuth: (provider: string) =>
       request<SocialAuthStartView>('/api/v1/auth/social/start', {
         method: 'POST',

@@ -21,6 +21,13 @@ useSeoMeta({
 const auth = useAuthStore()
 const mail = useMailStore()
 const ui = useUiPrefs()
+const route = useRoute()
+const router = useRouter()
+
+async function exitDemoToSignUp() {
+  await auth.logout()
+  await router.replace({ path: '/app', query: { signup: '1' } })
+}
 
 const workspaceMode = ref<'chat' | 'mail'>('mail')
 const accountFilter = ref<string>('')
@@ -191,6 +198,13 @@ onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown)
   const alreadyAuthenticated = auth.isAuthenticated
   await auth.hydrate()
+  if (!auth.isAuthenticated && route.query.demo === '1' && auth.demoEnabled) {
+    try {
+      await auth.enterDemo()
+    } catch {
+      // Fall back cleanly to the normal sign-in screen
+    }
+  }
   if (alreadyAuthenticated && auth.isAuthenticated) {
     await mail.bootstrap()
   }
@@ -466,6 +480,24 @@ async function runRemoteHistorySearch(append = false) {
     class="flex h-screen flex-col overflow-hidden bg-[#f6f8f2] text-[#142e2a]"
     :class="ui.isDark.value ? 'mailisle-dark' : ''"
   >
+    <!-- Read-only live demo banner -->
+    <div
+      v-if="auth.isDemo"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#c5dccb] bg-[#eef8f1] px-4 py-1.5 text-xs text-[#145a46]"
+    >
+      <span>
+        <strong>{{ t('Read-Only Live Demo', '只读演示模式') }}</strong>
+        · {{ t('Explore sample emails, PDF preview & in-place HTML translation. Sending and account changes are disabled.', '正在免注册体验示例收件箱、PDF 预览与原位翻译（发送、删除与设置修改已锁定）。') }}
+      </span>
+      <button
+        type="button"
+        class="rounded-md bg-[#145a46] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#104b3b]"
+        @click="exitDemoToSignUp"
+      >
+        {{ t('Sign Up Free →', '免费注册正式账号 →') }}
+      </button>
+    </div>
+
     <!-- App top navigation bar -->
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d4ded5] bg-white px-3.5 py-2.5">
       <div class="flex items-center gap-3">

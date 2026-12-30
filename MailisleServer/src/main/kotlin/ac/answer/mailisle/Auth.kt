@@ -32,6 +32,8 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
     private val attempts = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val failures = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val registerAttempts = ConcurrentHashMap<String, Pair<Long, Int>>()
+    private val demoAttempts = ConcurrentHashMap<String, Pair<Long, Int>>()
+    private val demoSigningKey = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
 
     init {
         ensureMultiOwnerSchema()
@@ -59,6 +61,53 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
 
     fun initialized(): Boolean = jdbc.queryForObject("SELECT COUNT(*) FROM app_owner", Long::class.java)!! > 0
     fun allowRegistration(): Boolean = properties.allowRegistration
+    fun demoEnabled(): Boolean = properties.demoUsername.trim().isNotEmpty()
+    fun isDemoToken(token: String?): Boolean = token?.startsWith(DEMO_TOKEN_PREFIX) == true
+
+    fun loginDemo(address: String): AuthView {
+        val demoUser = properties.demoUsername.trim()
+        if (demoUser.isEmpty()) throw ApiException(404, "未启用演示体验模式")
+        val now = System.currentTimeMillis()
+        val attempt = demoAttempts.compute(address) { _, old ->
+            if (old == null || now - old.first > LOGIN_WINDOW_MS) now to 1 else old.first to old.second + 1
+        }!!
+        if (attempt.second > DEMO_ATTEMPTS_PER_ADDRESS) throw ApiException(429, "演示请求过于频繁，请一分钟后重试")
+        prune(demoAttempts, now)
+        val owner = jdbc.query(
+            "SELECT id,username FROM app_owner WHERE LOWER(username)=?",
+            { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
+            demoUser.lowercase(java.util.Locale.ROOT),
+        ).firstOrNull() ?: throw ApiException(404, "演示账号尚未就绪")
+        val expires = now + DEMO_SESSION_TTL_MS
+        val payload = "${owner.id}:$expires"
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray(Charsets.UTF_8))
+        val sig = signDemoPayload(encoded)
+        return AuthView("$DEMO_TOKEN_PREFIX$encoded.$sig", expires, owner)
+    }
+
+    private fun signDemoPayload(encoded: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(demoSigningKey, "HmacSHA256"))
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(encoded.toByteArray(Charsets.UTF_8)))
+    }
+
+    private fun parseDemoToken(token: String): Pair<String, Long>? {
+        if (!token.startsWith(DEMO_TOKEN_PREFIX) || properties.demoUsername.isBlank()) return null
+        val rest = token.removePrefix(DEMO_TOKEN_PREFIX)
+        val dot = rest.indexOf('.')
+        if (dot <= 0 || dot >= rest.length - 1) return null
+        val encoded = rest.substring(0, dot)
+        val sig = rest.substring(dot + 1)
+        val expected = signDemoPayload(encoded)
+        if (!MessageDigest.isEqual(sig.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))) return null
+        val decoded = runCatching { String(java.util.Base64.getUrlDecoder().decode(encoded), Charsets.UTF_8) }.getOrNull() ?: return null
+        val sep = decoded.lastIndexOf(':')
+        if (sep <= 0) return null
+        val ownerId = decoded.substring(0, sep)
+        val expires = decoded.substring(sep + 1).toLongOrNull() ?: return null
+        if (expires <= System.currentTimeMillis()) return null
+        return ownerId to expires
+    }
 
     @Transactional
     fun setup(input: SetupInput): AuthView {
@@ -288,6 +337,14 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
     }
     fun validate(token: String?): Owner? {
         if (token.isNullOrBlank() || token.length > 256) return null
+        if (isDemoToken(token)) {
+            val (ownerId, _) = parseDemoToken(token) ?: return null
+            return jdbc.query(
+                "SELECT id,username FROM app_owner WHERE id=?",
+                { rs, _ -> Owner(rs.getString("id"), rs.getString("username")) },
+                ownerId,
+            ).firstOrNull()
+        }
         val hash = sha256(token)
         val row = jdbc.query(
             "SELECT o.id,o.username,s.expires_at FROM app_session s JOIN app_owner o ON o.id=s.owner_id WHERE s.token_hash=? AND s.expires_at>?",
@@ -301,16 +358,22 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
     }
     fun sessionExpiry(token: String?): Long? {
         if (token.isNullOrBlank() || token.length > 256) return null
+        if (isDemoToken(token)) return parseDemoToken(token)?.second
         return jdbc.query(
             "SELECT expires_at FROM app_session WHERE token_hash=?",
             { rs, _ -> rs.getLong(1) }, sha256(token),
         ).firstOrNull()
     }
-    fun logout(token: String?) { if (token != null) jdbc.update("DELETE FROM app_session WHERE token_hash=?", sha256(token)) }
+    fun logout(token: String?) {
+        if (token != null && !isDemoToken(token)) jdbc.update("DELETE FROM app_session WHERE token_hash=?", sha256(token))
+    }
 
     private companion object {
         // 2100-01-01T00:00:00Z — exact in JS Number, Dart int, Kotlin Long, and SQL BIGINT.
         const val NEVER_EXPIRES_MS = 4_102_444_800_000L
+        const val DEMO_TOKEN_PREFIX = "mi_demo_"
+        const val DEMO_SESSION_TTL_MS = 2 * 3_600_000L
+        const val DEMO_ATTEMPTS_PER_ADDRESS = 30
     }
 }
 
@@ -322,8 +385,36 @@ internal fun owner(request: HttpServletRequest): Owner = request.getAttribute("m
 class AuthInterceptor(private val auth: AuthService, private val mapper: ObjectMapper) : HandlerInterceptor {
     override fun preHandle(request: HttpServletRequest, response: HttpServletResponse, handler: Any): Boolean {
         if (request.method == "OPTIONS") return true
-        val current = auth.validate(bearer(request))
-        if (current != null) { request.setAttribute("mailisleOwner", current); return true }
+        val token = bearer(request)
+        val current = auth.validate(token)
+        if (current != null) {
+            request.setAttribute("mailisleOwner", current)
+            if (auth.isDemoToken(token)) {
+                request.setAttribute("mailisleDemo", true)
+                val path = request.requestURI.orEmpty()
+                val method = request.method.uppercase(java.util.Locale.ROOT)
+                val blockedSensitiveGet = path.startsWith("/api/v1/api-tokens") ||
+                    path.startsWith("/api/v1/oauth/mcp") ||
+                    path.startsWith("/api/v1/auth/recovery-code") ||
+                    path.startsWith("/api/v1/auth/reauth")
+                val allowedDemoPost = method == "POST" && (
+                    path == "/api/v1/auth/logout" ||
+                        path == "/api/v1/translate" ||
+                        path == "/api/v1/ai/summarize"
+                    )
+                if (blockedSensitiveGet || (method != "GET" && method != "HEAD" && !allowedDemoPost)) {
+                    response.status = 403
+                    response.contentType = "application/json;charset=UTF-8"
+                    val msg = ErrorLocalizer.localize(
+                        "演示模式为只读体验，不支持发送、删除或修改设置，请免费注册账号使用完整功能",
+                        request.getHeader("Accept-Language"),
+                    )
+                    mapper.writeValue(response.writer, ApiResponse<Nothing>(403, msg = msg))
+                    return false
+                }
+            }
+            return true
+        }
         response.status = 401
         response.contentType = "application/json;charset=UTF-8"
         mapper.writeValue(response.writer, ApiResponse<Nothing>(401, msg = "登录已过期，请重新登录"))

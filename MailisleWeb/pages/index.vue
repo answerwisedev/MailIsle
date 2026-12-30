@@ -29,7 +29,7 @@ useHead({
         operatingSystem: 'iOS, macOS, Android, Windows, Linux, Web',
         url: `${siteUrl}/`,
         downloadUrl: 'https://apps.apple.com/app/id6846308443',
-        softwareVersion: '1.0.5',
+        softwareVersion: '1.0.7',
         license: 'https://www.apache.org/licenses/LICENSE-2.0',
         offers: {
           '@type': 'Offer',
@@ -66,6 +66,12 @@ useHead({
             </svg>
             <span>Google Play</span>
           </a>
+          <NuxtLink class="button primary" to="/app?demo=1">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+            <span>Try Live Demo</span>
+          </NuxtLink>
           <NuxtLink class="button" to="/app">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10" />
@@ -301,6 +307,12 @@ useHead({
             <h3>Web Client</h3>
           </div>
           <p>Run MailIsle straight in any modern browser with zero installation — complete with dark mode, English &amp; Chinese UI toggle, keyboard shortcuts, and drag-and-drop uploads.</p>
+          <NuxtLink class="button primary" to="/app?demo=1">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+            <span>Try Live Demo</span>
+          </NuxtLink>
           <NuxtLink class="button" to="/app">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M15 3h6v6" />
@@ -419,14 +431,26 @@ docker compose --env-file deploy/.env -f deploy/compose.yml -f deploy/compose.lo
                 <span>Switch to your own self-hosted server URL anytime</span>
               </li>
             </ul>
-            <NuxtLink class="button primary" to="/app">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-                <polyline points="10 17 15 12 10 7" />
-                <line x1="15" y1="12" x2="3" y2="12" />
-              </svg>
-              <span>Sign Up or Sign In</span>
-            </NuxtLink>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              <NuxtLink class="button primary" to="/app?demo=1">
+                <span>Try Live Demo (No Sign-Up)</span>
+              </NuxtLink>
+              <NuxtLink class="button" to="/app">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                  <polyline points="10 17 15 12 10 7" />
+                  <line x1="15" y1="12" x2="3" y2="12" />
+                </svg>
+                <span>Sign Up or Sign In</span>
+              </NuxtLink>
+            </div>
+            <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:13px;">
+              <a href="https://claude.ai/plugins/id/plugin_01HMhPvz1dtFa8X6GJ44GQ1r" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:600;text-decoration:underline;">Connect in Claude Directory ↗</a>
+              <span aria-hidden="true">·</span>
+              <a href="https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;">
+                <img src="https://glama.ai/mcp/connectors/com.mailisle.api/mail-isle/badges/score.svg" alt="MailIsle MCP connector on Glama" height="24" loading="lazy">
+              </a>
+            </div>
           </article>
         </div>
       </div>

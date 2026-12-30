@@ -7,6 +7,7 @@ export interface ApiResponse<T> {
 export interface SystemStatus {
   initialized: boolean
   allowRegistration?: boolean
+  demoEnabled?: boolean
   socialProviders?: string[]
   passwordRecovery?: boolean
 }

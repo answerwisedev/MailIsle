@@ -32,6 +32,8 @@ class McpServerTest {
 
     @Autowired lateinit var mvc: MockMvc
     @Autowired lateinit var mapper: ObjectMapper
+    @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
+    @Autowired lateinit var properties: MailProperties
 
     private fun registerSession(username: String): String {
         val body = mvc.perform(
@@ -391,5 +393,45 @@ class McpServerTest {
         org.assertj.core.api.Assertions.assertThatThrownBy {
             AttachmentTextExtractor.extract(AttachmentDownload("archive.zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
         }.isInstanceOf(ApiException::class.java)
+    }
+
+    @Test
+    fun `read-only Live Demo sandbox issues stateless demo token and blocks mutations and sensitive endpoints`() {
+        registerSession("sandbox_demo_user")
+        val demoProps = properties.copy(demoUsername = "sandbox_demo_user")
+        val demoAuth = AuthService(jdbc, demoProps)
+        assertThat(demoAuth.demoEnabled()).isTrue()
+
+        val view = demoAuth.loginDemo("127.0.0.1")
+        assertThat(view.token).startsWith("mi_demo_")
+        assertThat(view.owner.username).isEqualTo("sandbox_demo_user")
+        assertThat(demoAuth.validate(view.token)?.username).isEqualTo("sandbox_demo_user")
+        assertThat(demoAuth.validate(view.token + "tampered")).isNull()
+
+        val interceptor = AuthInterceptor(demoAuth, mapper)
+        val getReq = org.springframework.mock.web.MockHttpServletRequest("GET", "/api/v1/messages")
+        getReq.addHeader("Authorization", "Bearer ${view.token}")
+        assertThat(interceptor.preHandle(getReq, org.springframework.mock.web.MockHttpServletResponse(), Any())).isTrue()
+        assertThat(getReq.getAttribute("mailisleDemo")).isEqualTo(true)
+
+        val trReq = org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/translate")
+        trReq.addHeader("Authorization", "Bearer ${view.token}")
+        assertThat(interceptor.preHandle(trReq, org.springframework.mock.web.MockHttpServletResponse(), Any())).isTrue()
+
+        val tokReq = org.springframework.mock.web.MockHttpServletRequest("GET", "/api/v1/api-tokens")
+        tokReq.addHeader("Authorization", "Bearer ${view.token}")
+        val tokResp = org.springframework.mock.web.MockHttpServletResponse()
+        assertThat(interceptor.preHandle(tokReq, tokResp, Any())).isFalse()
+        assertThat(tokResp.status).isEqualTo(403)
+
+        for (blockedPath in listOf("/api/v1/send", "/api/v1/accounts", "/api/v1/auth/password", "/api/v1/auth/account/delete")) {
+            val req = org.springframework.mock.web.MockHttpServletRequest("POST", blockedPath)
+            req.addHeader("Authorization", "Bearer ${view.token}")
+            req.addHeader("Accept-Language", "en")
+            val resp = org.springframework.mock.web.MockHttpServletResponse()
+            assertThat(interceptor.preHandle(req, resp, Any())).isFalse()
+            assertThat(resp.status).isEqualTo(403)
+            assertThat(resp.contentAsString).contains("Read-only demo mode")
+        }
     }
 }

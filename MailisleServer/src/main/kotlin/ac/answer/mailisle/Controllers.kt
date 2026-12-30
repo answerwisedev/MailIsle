@@ -76,6 +76,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
         "allowRegistration" to auth.allowRegistration(),
+        "demoEnabled" to auth.demoEnabled(),
         "passwordRecovery" to true,
         "socialProviders" to (socialAuth?.configuredProviders() ?: emptyList<String>()),
     ))
@@ -177,6 +178,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
     @PostMapping("/auth/register") fun register(@Valid @RequestBody input: RegisterInput, request: HttpServletRequest) =
         ApiResponse(data = auth.register(input, request.remoteAddr))
     @PostMapping("/auth/login") fun login(@Valid @RequestBody input: LoginInput, request: HttpServletRequest) = ApiResponse(data = auth.login(input,request.remoteAddr))
+    @PostMapping("/auth/demo") fun demo(request: HttpServletRequest) = ApiResponse(data = auth.loginDemo(request.remoteAddr))
     @GetMapping("/auth/me") fun me(request: HttpServletRequest): ApiResponse<Map<String, Any>> {
         val current = owner(request)
         val expiresAt = auth.sessionExpiry(bearer(request))
@@ -184,6 +186,7 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
             put("id", current.id)
             put("username", current.username)
             if (expiresAt != null) put("expiresAt", expiresAt)
+            put("demo", request.getAttribute("mailisleDemo") == true)
             val security = auth.security(current.id)
             put("hasPassword", security.hasPassword)
             put("hasRecoveryCode", security.hasRecoveryCode)

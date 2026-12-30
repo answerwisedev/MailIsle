@@ -23,6 +23,7 @@ class WebConfiguration(private val auth: AuthInterceptor, private val properties
                 "/api/v1/auth/setup",
                 "/api/v1/auth/register",
                 "/api/v1/auth/login",
+                "/api/v1/auth/demo",
                 "/api/v1/auth/recover",
                 "/api/v1/auth/social/**",
                 "/api/v1/oauth/callback/*",
