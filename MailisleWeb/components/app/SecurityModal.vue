@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
-import type { AccountSecurity, ApiTokenScope, ApiTokenView } from '~/types/mailisle'
+import type { AccountSecurity, ApiTokenScope, ApiTokenView, McpAuditLogView, McpOAuthGrantView } from '~/types/mailisle'
 
 const emit = defineEmits<{ close: [] }>()
 const auth = useAuthStore()
@@ -22,8 +22,10 @@ let popup: Window | null = null
 // Bumped on cancel or a new attempt, so an old poll loop stops itself.
 let attempt = 0
 
-// AI / MCP Access Token state
+// AI / MCP Access Token, OAuth Grants & Audit Log state
 const apiTokens = ref<ApiTokenView[]>([])
+const oauthGrants = ref<McpOAuthGrantView[]>([])
+const auditLogs = ref<McpAuditLogView[]>([])
 const tokenName = ref('')
 const tokenScopes = ref<ApiTokenScope[]>(['read', 'draft'])
 const createdPlainToken = ref('')
@@ -82,6 +84,8 @@ async function run(action: () => Promise<void>) {
     if (auth.isAuthenticated) {
       security.value = await auth.api.accountSecurity()
       apiTokens.value = await auth.api.listApiTokens().catch(() => apiTokens.value)
+      oauthGrants.value = await auth.api.listMcpOAuthGrants().catch(() => oauthGrants.value)
+      auditLogs.value = await auth.api.listMcpAuditLogs(25).catch(() => auditLogs.value)
     }
   } catch (err) {
     report(err)
@@ -117,6 +121,18 @@ async function revokeToken(id: string) {
     await auth.api.revokeApiToken(id)
     notice.value = t('API token revoked.', 'API 令牌已吊销。')
   })
+}
+
+async function revokeOAuthGrant(id: string) {
+  await run(async () => {
+    await auth.api.revokeMcpOAuthGrant(id)
+    notice.value = t('OAuth client access revoked.', '已撤销该 OAuth 应用授权。')
+  })
+}
+
+async function refreshAuditLogs() {
+  if (!auth.isAuthenticated) return
+  auditLogs.value = await auth.api.listMcpAuditLogs(25).catch(() => auditLogs.value)
 }
 
 async function copyText(key: string, text: string) {
@@ -463,6 +479,84 @@ onBeforeUnmount(cancelVerification)
                 >
                   {{ t('Revoke', '吊销') }}
                 </button>
+              </div>
+            </div>
+          </section>
+          <section class="space-y-2 border-t border-[#d4ded5] pt-4">
+            <h3 class="font-bold">{{ t('Connected OAuth AI apps', '已授权的 OAuth AI 应用') }} ({{ oauthGrants.length }})</h3>
+            <p v-if="oauthGrants.length === 0" class="text-xs text-[#52635c]">
+              {{ t('No OAuth 2.1 AI clients connected yet (Claude / ChatGPT Connectors).', '暂未通过 OAuth 2.1 授权外部 AI 应用。') }}
+            </p>
+            <div v-else class="space-y-2">
+              <div
+                v-for="grant in oauthGrants"
+                :key="grant.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#d4ded5] bg-white px-3 py-2.5 text-xs"
+              >
+                <div class="min-w-0 space-y-0.5">
+                  <div class="flex items-center gap-2">
+                    <strong class="text-[#142e2a]">{{ grant.clientName }}</strong>
+                    <code class="rounded bg-[#f6f8f2] px-1.5 py-0.5 font-mono text-[11px] text-[#52635c]">{{ grant.tokenPrefix }}…</code>
+                  </div>
+                  <div class="flex flex-wrap gap-1">
+                    <span
+                      v-for="sc in grant.scopes"
+                      :key="sc"
+                      class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      :class="sc === 'send' ? 'bg-[#fdf5f2] text-[#8a3a26]' : 'bg-[#e9f1e9] text-[#145a46]'"
+                    >
+                      {{ sc }}
+                    </span>
+                  </div>
+                  <p class="text-[11px] text-[#52635c]">{{ t('Last used:', '最近使用：') }} {{ formatTokenDate(grant.lastUsedAt) }}</p>
+                </div>
+                <button
+                  type="button"
+                  class="rounded-md border border-[#e3c4b8] bg-[#fdf5f2] px-2.5 py-1 text-[11px] font-semibold text-[#8a3a26] hover:bg-[#fae8e2] disabled:opacity-60"
+                  :disabled="busy"
+                  @click="revokeOAuthGrant(grant.id)"
+                >
+                  {{ t('Revoke', '吊销') }}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="space-y-2 border-t border-[#d4ded5] pt-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-bold">{{ t('Recent AI activity', '最近 AI 调用审计记录') }} ({{ auditLogs.length }})</h3>
+              <button
+                type="button"
+                class="rounded-md border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+                @click="refreshAuditLogs"
+              >
+                {{ t('Refresh', '刷新') }}
+              </button>
+            </div>
+            <p class="text-[11px] text-[#52635c]">
+              {{ t('Records tool names and redacted metadata only — never email bodies or credentials.', '仅记录工具名与脱敏摘要，绝不记录邮件正文或凭据。') }}
+            </p>
+            <p v-if="auditLogs.length === 0" class="text-xs text-[#52635c]">{{ t('No AI tool calls recorded yet.', '暂无 AI 工具调用记录。') }}</p>
+            <div v-else class="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+              <div
+                v-for="entry in auditLogs"
+                :key="entry.id"
+                class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2]/70 px-3 py-2 text-[11px]"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                  <div class="flex items-center gap-1.5">
+                    <code class="font-mono font-semibold text-[#142e2a]">{{ entry.toolName }}</code>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      :class="entry.outcome === 'SUCCESS' ? 'bg-[#e9f1e9] text-[#145a46]' : 'bg-[#fdf5f2] text-[#8a3a26]'"
+                    >
+                      {{ entry.outcome }}
+                    </span>
+                    <span class="text-[#52635c]">{{ entry.tokenName }}</span>
+                  </div>
+                  <span class="text-[10px] text-[#52635c]">{{ entry.durationMs }}ms · {{ formatTokenDate(entry.createdAt) }}</span>
+                </div>
+                <p class="mt-0.5 truncate font-mono text-[10px] text-[#52635c]">{{ entry.summary }}</p>
               </div>
             </div>
           </section>

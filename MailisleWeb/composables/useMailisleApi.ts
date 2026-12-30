@@ -9,6 +9,9 @@ import type {
   AttachmentHubPage,
   SubscriptionHubPage,
   ApiTokenView,
+  McpAuditLogView,
+  McpOAuthClientInfoView,
+  McpOAuthGrantView,
   ApiTokenCreatedView,
   CreateApiTokenInput,
   AuthView,
@@ -722,7 +725,7 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         timeoutMs: 60_000
       }),
 
-    // AI / MCP Personal Access Tokens
+    // AI / MCP Personal Access Tokens, Audit Log & OAuth 2.1 Grants
     listApiTokens: () => request<ApiTokenView[]>('/api/v1/api-tokens'),
     createApiToken: (input: CreateApiTokenInput) =>
       request<ApiTokenCreatedView>('/api/v1/api-tokens', {
@@ -730,7 +733,40 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         body: input
       }),
     revokeApiToken: (id: string) =>
-      request<boolean>(`/api/v1/api-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      request<boolean>(`/api/v1/api-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    listMcpAuditLogs: (limit = 30) =>
+      request<McpAuditLogView[]>(`/api/v1/api-tokens/audit?limit=${encodeURIComponent(String(limit))}`),
+    listMcpOAuthGrants: () => request<McpOAuthGrantView[]>('/api/v1/oauth/mcp/grants'),
+    revokeMcpOAuthGrant: (id: string) =>
+      request<boolean>(`/api/v1/oauth/mcp/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    getMcpOAuthClientInfo: (params: {
+      clientId: string
+      redirectUri: string
+      scope?: string
+      codeChallenge: string
+      codeChallengeMethod?: string
+    }) => {
+      const q = new URLSearchParams({
+        client_id: params.clientId,
+        redirect_uri: params.redirectUri,
+        code_challenge: params.codeChallenge,
+        code_challenge_method: params.codeChallengeMethod || 'S256'
+      })
+      if (params.scope) q.set('scope', params.scope)
+      return request<McpOAuthClientInfoView>(`/api/v1/oauth/mcp/client-info?${q.toString()}`)
+    },
+    approveMcpOAuth: (input: {
+      clientId: string
+      redirectUri: string
+      scopes: ApiTokenScope[]
+      codeChallenge: string
+      codeChallengeMethod?: string
+      state?: string
+    }) =>
+      request<{ redirectUrl: string }>('/api/v1/oauth/mcp/approve', {
+        method: 'POST',
+        body: input
+      })
   }
 }
 

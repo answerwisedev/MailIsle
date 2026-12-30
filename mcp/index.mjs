@@ -50,6 +50,25 @@ const TOOLS = [
     },
   },
   {
+    name: 'list_folders',
+    title: 'List Mailbox Folders',
+    description: 'List all folders available on a connected email account (e.g. INBOX, Archive, Sent, Trash, custom folders) before calling sync_folder.',
+    annotations: {
+      title: 'List Mailbox Folders',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['accountId'],
+      properties: {
+        accountId: { type: 'string', description: 'Mailbox account ID from list_accounts.' },
+      },
+    },
+  },
+  {
     name: 'sync_folder',
     title: 'Sync Mailbox Folder',
     description: "Force a live sync of a mailbox folder from the remote IMAP/JMAP server into MailIsle's cache and return refreshed messages with up-to-date IDs. Call this when an operation fails with a stale UIDValidity / changed identifier error (409) or to refresh non-INBOX folders such as Archive or Sent.",
@@ -109,6 +128,26 @@ const TOOLS = [
       required: ['id'],
       properties: {
         id: { type: 'string', description: 'Encoded message ID from list_inbox or search_emails.' },
+      },
+    },
+  },
+  {
+    name: 'read_attachment_text',
+    title: 'Read Attachment Text',
+    description: 'Extract plain text from an email attachment (plain text, CSV, Markdown, JSON, XML, ICS, HTML, or text-layer PDF up to 5 MB) using the part identifier returned by read_email.',
+    annotations: {
+      title: 'Read Attachment Text',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'part'],
+      properties: {
+        id: { type: 'string', description: 'Encoded message ID from read_email.' },
+        part: { type: 'string', description: 'Attachment part identifier from read_email.attachments.' },
       },
     },
   },
@@ -278,6 +317,28 @@ const TOOLS = [
         subject: { type: 'string', description: 'Email subject.' },
         bodyText: { type: 'string', description: 'Plain-text email body.' },
         inReplyTo: { type: 'string', description: 'Optional Message-ID header when drafting a reply.' },
+      },
+    },
+  },
+  {
+    name: 'create_reply_draft',
+    title: 'Create Reply Draft',
+    description: 'Create a thread-aware reply draft for an existing email, automatically populating recipients, Re: subject, In-Reply-To header, account signature, and optional quoted original text for the user to review and send manually.',
+    annotations: {
+      title: 'Create Reply Draft',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['messageId', 'bodyText'],
+      properties: {
+        messageId: { type: 'string', description: 'Encoded message ID to reply to.' },
+        bodyText: { type: 'string', description: 'Plain-text reply body written above the signature and quote.' },
+        replyAll: { type: 'boolean', description: 'Include original CC/other recipients (default false).' },
+        includeQuote: { type: 'boolean', description: 'Include quoted original email below reply (default true).' },
       },
     },
   },

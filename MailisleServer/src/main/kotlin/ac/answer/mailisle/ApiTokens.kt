@@ -45,6 +45,8 @@ data class CreateApiTokenInput(
 data class ApiTokenPrincipal(
     val owner: Owner,
     val tokenId: String,
+    val tokenName: String,
+    val tokenPrefix: String,
     val scopes: Set<String>,
 )
 
@@ -53,7 +55,10 @@ private const val API_TOKEN_PREFIX = "mi_pat_"
 private const val LAST_USED_TOUCH_INTERVAL_MS = 60_000L
 
 @Service
-class ApiTokenService(private val jdbc: JdbcTemplate) {
+class ApiTokenService(
+    private val jdbc: JdbcTemplate,
+    private val mcpOAuth: McpOAuthService? = null,
+) {
     private val lastTouched = ConcurrentHashMap<String, Long>()
 
     fun list(ownerId: String): List<ApiTokenView> = jdbc.query(
@@ -124,16 +129,29 @@ class ApiTokenService(private val jdbc: JdbcTemplate) {
     }
 
     fun authenticate(rawToken: String?): ApiTokenPrincipal? {
-        if (rawToken.isNullOrBlank() || !rawToken.startsWith(API_TOKEN_PREFIX) || rawToken.length > 256) {
+        if (rawToken.isNullOrBlank() || rawToken.length > 256) {
+            return null
+        }
+        if (rawToken.startsWith("mi_mcp_")) {
+            return mcpOAuth?.authenticateAccessToken(rawToken)
+        }
+        if (!rawToken.startsWith(API_TOKEN_PREFIX)) {
             return null
         }
         val hash = sha256(rawToken)
         val now = System.currentTimeMillis()
         val tokenRow = jdbc.query(
-            """SELECT id,owner_id,scopes,expires_at FROM api_token WHERE token_hash=?""",
+            """SELECT id,owner_id,name,token_prefix,scopes,expires_at FROM api_token WHERE token_hash=?""",
             { rs, _ ->
                 val expiresAt = rs.getObject("expires_at")?.let { (it as Number).toLong() }
-                Quad(rs.getString("id"), rs.getString("owner_id"), rs.getString("scopes"), expiresAt)
+                TokenRow(
+                    rs.getString("id"),
+                    rs.getString("owner_id"),
+                    rs.getString("name"),
+                    rs.getString("token_prefix"),
+                    rs.getString("scopes"),
+                    expiresAt,
+                )
             },
             hash,
         ).firstOrNull() ?: return null
@@ -156,6 +174,8 @@ class ApiTokenService(private val jdbc: JdbcTemplate) {
         return ApiTokenPrincipal(
             owner = owner,
             tokenId = tokenRow.id,
+            tokenName = tokenRow.name,
+            tokenPrefix = tokenRow.tokenPrefix,
             scopes = parseScopes(tokenRow.scopes).toSet(),
         )
     }
@@ -163,15 +183,32 @@ class ApiTokenService(private val jdbc: JdbcTemplate) {
     private fun parseScopes(raw: String?): List<String> =
         raw.orEmpty().split(',').map { it.trim() }.filter { it in ApiTokenScopes.ALL }.distinct()
 
-    private data class Quad(val id: String, val ownerId: String, val scopes: String, val expiresAt: Long?)
+    private data class TokenRow(
+        val id: String,
+        val ownerId: String,
+        val name: String,
+        val tokenPrefix: String,
+        val scopes: String,
+        val expiresAt: Long?,
+    )
 }
 
 @RestController
 @RequestMapping("/api/v1/api-tokens")
-class ApiTokenController(private val tokens: ApiTokenService) {
+class ApiTokenController(
+    private val tokens: ApiTokenService,
+    private val audit: McpAuditService,
+) {
     @GetMapping
     fun list(request: HttpServletRequest): ApiResponse<List<ApiTokenView>> =
         ApiResponse(data = tokens.list(owner(request).id))
+
+    @GetMapping("/audit")
+    fun auditLog(
+        @RequestParam(defaultValue = "30") limit: Int,
+        request: HttpServletRequest,
+    ): ApiResponse<List<McpAuditLogView>> =
+        ApiResponse(data = audit.list(owner(request).id, limit))
 
     @PostMapping
     fun create(

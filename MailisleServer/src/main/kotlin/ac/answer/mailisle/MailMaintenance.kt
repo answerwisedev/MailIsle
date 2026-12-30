@@ -16,14 +16,26 @@ internal const val SEND_ATTEMPT_RETENTION_MS = 90 * DAY_MS
 @EnableScheduling
 class SchedulingConfiguration
 
-data class MaintenanceReport(val sentAttachments: Int, val sendAttempts: Int, val sessions: Int, val oauthFlows: Int)
+data class MaintenanceReport(
+    val sentAttachments: Int,
+    val sendAttempts: Int,
+    val sessions: Int,
+    val oauthFlows: Int,
+    val mcpAuditLogs: Int = 0,
+    val mcpOAuthRecords: Int = 0,
+)
 
 /**
  * Removes data that has a durable copy elsewhere or no remaining use, so the database and its backups stop
  * growing without bound. Cached mail, drafts and their deletion markers are kept.
  */
 @Service
-class MailMaintenance(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper) {
+class MailMaintenance(
+    private val jdbc: JdbcTemplate,
+    private val mapper: ObjectMapper,
+    private val mcpAudit: McpAuditService? = null,
+    private val mcpOAuth: McpOAuthService? = null,
+) {
     private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -33,7 +45,7 @@ class MailMaintenance(private val jdbc: JdbcTemplate, private val mapper: Object
     fun scheduled() {
         try {
             val report = run()
-            if (report != MaintenanceReport(0,0,0,0)) log.info("Removed stale data: {}",report)
+            if (report != MaintenanceReport(0,0,0,0,0,0)) log.info("Removed stale data: {}",report)
         } catch (error: Exception) {
             // Maintenance must never affect requests; try again on the next run.
             log.warn("Maintenance failed: {}",error.javaClass.simpleName)
@@ -41,9 +53,14 @@ class MailMaintenance(private val jdbc: JdbcTemplate, private val mapper: Object
     }
 
     fun run(now: Long = System.currentTimeMillis()): MaintenanceReport =
-        MaintenanceReport(sentAttachments(now),sendAttempts(now),
-            jdbc.update("DELETE FROM app_session WHERE expires_at < ?",now),
-            jdbc.update("DELETE FROM oauth_flow WHERE expires_at < ?",now - DAY_MS))
+        MaintenanceReport(
+            sentAttachments(now),
+            sendAttempts(now),
+            jdbc.update("DELETE FROM app_session WHERE expires_at < ?", now),
+            jdbc.update("DELETE FROM oauth_flow WHERE expires_at < ?", now - DAY_MS),
+            mcpAudit?.pruneOlderThan(now - 30L * DAY_MS) ?: 0,
+            mcpOAuth?.pruneExpired(now) ?: 0,
+        )
 
     /**
      * Local copies of sent attachments are dropped once the provider's Sent copy has replaced the local record

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.answerwisedev/mailisle",
+  "title": "MailIsle",
+  "description": "Unified multi-account email MCP server (IMAP, SMTP, JMAP, Gmail & Outlook) with scoped API tokens, OAuth 2.1, and audit logging.",
+  "websiteUrl": "https://mailisle.com",
+  "repository": {
+    "url": "https://github.com/answerwisedev/MailIsle",
+    "source": "github"
+  },
+  "version": "1.0.6",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.mailisle.com/api/v1/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Scoped Personal Access Token or MCP OAuth 2.1 access token (Bearer mi_pat_... or Bearer mi_mcp_...)",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

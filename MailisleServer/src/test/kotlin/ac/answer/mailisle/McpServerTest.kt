@@ -92,7 +92,17 @@ class McpServerTest {
         ).andExpect(status().isOk).andReturn().response.contentAsString
         val anonTools = mapper.readTree(anonToolsRes).path("result").path("tools")
         val anonToolNames = anonTools.map { it.path("name").asText() }
-        assertThat(anonToolNames).contains("list_accounts", "list_inbox", "sync_folder", "create_draft", "send_email")
+        assertThat(anonToolNames).contains(
+            "list_accounts",
+            "list_inbox",
+            "list_folders",
+            "sync_folder",
+            "read_attachment_text",
+            "create_draft",
+            "create_reply_draft",
+            "send_email",
+        )
+        assertThat(anonToolNames).hasSize(18)
         assertThat(anonTools).allSatisfy { tool ->
             assertThat(tool.path("title").asText()).isNotBlank()
             val ann = tool.path("annotations")
@@ -114,6 +124,7 @@ class McpServerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
         ).andExpect(status().isUnauthorized)
+            .andExpect(header().string("WWW-Authenticate", org.hamcrest.Matchers.containsString("oauth-protected-resource")))
 
         mvc.perform(
             post("/api/v1/mcp")
@@ -179,6 +190,16 @@ class McpServerTest {
         assertThat(listRes).doesNotContain(plainToken)
         assertThat(mapper.readTree(listRes).path("data")[0].path("lastUsedAt").asLong()).isGreaterThan(0L)
 
+        // 8b. Audit log captured all tool calls (SUCCESS, ERROR, DENIED) without leaking private bodies.
+        val auditRes = mvc.perform(
+            get("/api/v1/api-tokens/audit?limit=20").header("Authorization", "Bearer $sessionToken"),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val auditEntries = mapper.readTree(auditRes).path("data")
+        assertThat(auditEntries.size()).isGreaterThanOrEqualTo(3)
+        assertThat(auditEntries.map { it.path("toolName").asText() to it.path("outcome").asText() })
+            .contains("list_accounts" to "SUCCESS", "sync_folder" to "ERROR", "send_email" to "DENIED")
+        assertThat(auditRes).doesNotContain(plainToken)
+
         // 9. Revoking the token immediately blocks subsequent MCP calls.
         mvc.perform(
             delete("/api/v1/api-tokens/$tokenId").header("Authorization", "Bearer $sessionToken"),
@@ -190,5 +211,162 @@ class McpServerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""{"jsonrpc":"2.0","id":5,"method":"ping"}"""),
         ).andExpect(status().isUnauthorized)
+    }
+
+    @Test
+    fun `MCP OAuth 2_1 discovery, DCR, PKCE S256 token flow, refresh rotation, and grant revocation work end-to-end`() {
+        val sessionToken = registerSession("mcp_oauth_user")
+
+        // 1. Well-known discovery endpoints (RFC 9728 & RFC 8414)
+        val resourceMeta = mvc.perform(get("/.well-known/oauth-protected-resource"))
+            .andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(resourceMeta).path("resource").asText()).endsWith("/api/v1/mcp")
+
+        val authMeta = mvc.perform(get("/.well-known/oauth-authorization-server"))
+            .andExpect(status().isOk).andReturn().response.contentAsString
+        val authMetaJson = mapper.readTree(authMeta)
+        assertThat(authMetaJson.path("registration_endpoint").asText()).endsWith("/api/v1/oauth/mcp/register")
+        assertThat(authMetaJson.path("code_challenge_methods_supported").map { it.asText() }).containsExactly("S256")
+
+        // 2. Dynamic Client Registration rejects unsafe redirect URIs and accepts https/localhost
+        mvc.perform(
+            post("/api/v1/oauth/mcp/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"client_name":"Evil","redirect_uris":["http://evil.example.com/cb"]}"""),
+        ).andExpect(status().isBadRequest)
+
+        val regRes = mvc.perform(
+            post("/api/v1/oauth/mcp/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"client_name":"Claude Connector","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}"""),
+        ).andExpect(status().isCreated).andReturn().response.contentAsString
+        val clientId = mapper.readTree(regRes).path("client_id").asText()
+        assertThat(clientId).startsWith("mi_cli_")
+
+        // 3. PKCE S256 challenge & approve flow
+        val codeVerifier = "a".repeat(64)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(codeVerifier.toByteArray(Charsets.US_ASCII))
+        val codeChallenge = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+
+        val approveRes = mvc.perform(
+            post("/api/v1/oauth/mcp/approve")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mapper.writeValueAsString(
+                        mapOf(
+                            "clientId" to clientId,
+                            "redirectUri" to "https://claude.ai/api/mcp/auth_callback",
+                            "scopes" to listOf("read", "draft"),
+                            "codeChallenge" to codeChallenge,
+                            "codeChallengeMethod" to "S256",
+                            "state" to "xyz123",
+                        ),
+                    ),
+                ),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val redirectUrl = mapper.readTree(approveRes).path("data").path("redirectUrl").asText()
+        assertThat(redirectUrl).startsWith("https://claude.ai/api/mcp/auth_callback?code=mi_code_")
+        assertThat(redirectUrl).contains("&state=xyz123")
+        val code = redirectUrl.substringAfter("code=").substringBefore("&")
+
+        // 4. Wrong PKCE verifier is rejected
+        mvc.perform(
+            post("/api/v1/oauth/mcp/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("grant_type", "authorization_code")
+                .param("client_id", clientId)
+                .param("redirect_uri", "https://claude.ai/api/mcp/auth_callback")
+                .param("code", code)
+                .param("code_verifier", "b".repeat(64)),
+        ).andExpect(status().isBadRequest)
+
+        // 5. Valid PKCE verifier exchanges code for access_token & refresh_token
+        val tokenRes = mvc.perform(
+            post("/api/v1/oauth/mcp/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("grant_type", "authorization_code")
+                .param("client_id", clientId)
+                .param("redirect_uri", "https://claude.ai/api/mcp/auth_callback")
+                .param("code", code)
+                .param("code_verifier", codeVerifier),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val tokenJson = mapper.readTree(tokenRes)
+        val accessToken = tokenJson.path("access_token").asText()
+        val refreshToken = tokenJson.path("refresh_token").asText()
+        assertThat(accessToken).startsWith("mi_mcp_")
+        assertThat(refreshToken).startsWith("mi_mcpr_")
+
+        // 6. Access token authenticates MCP calls & respects scopes
+        val mcpCall = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $accessToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(mcpCall).path("result").path("isError").asBoolean()).isFalse()
+
+        // 7. Refresh token rotates both tokens & invalidates old access token
+        val refreshedRes = mvc.perform(
+            post("/api/v1/oauth/mcp/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("grant_type", "refresh_token")
+                .param("client_id", clientId)
+                .param("refresh_token", refreshToken),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val newAccessToken = mapper.readTree(refreshedRes).path("access_token").asText()
+        assertThat(newAccessToken).startsWith("mi_mcp_").isNotEqualTo(accessToken)
+
+        mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $accessToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":2,"method":"ping"}"""),
+        ).andExpect(status().isUnauthorized)
+
+        // 8. Listing & revoking OAuth grant immediately blocks new access token
+        val grantsRes = mvc.perform(
+            get("/api/v1/oauth/mcp/grants").header("Authorization", "Bearer $sessionToken"),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val grantId = mapper.readTree(grantsRes).path("data")[0].path("id").asText()
+
+        mvc.perform(
+            delete("/api/v1/oauth/mcp/grants/$grantId").header("Authorization", "Bearer $sessionToken"),
+        ).andExpect(status().isOk)
+
+        mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $newAccessToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":3,"method":"ping"}"""),
+        ).andExpect(status().isUnauthorized)
+    }
+
+    @Test
+    fun `AttachmentTextExtractor safely extracts plain text, HTML, ICS, and FlateDecode PDFs`() {
+        val plain = AttachmentTextExtractor.extract(AttachmentDownload("notes.txt", "Invoice #42\nTotal: $99".toByteArray()))
+        assertThat(plain.text).contains("Invoice #42").contains("Total: $99")
+
+        val html = AttachmentTextExtractor.extract(AttachmentDownload("receipt.html", "<html><body><h1>Paid</h1><script>evil()</script><p>Order 7</p></body></html>".toByteArray()))
+        assertThat(html.text).contains("Paid").contains("Order 7").doesNotContain("evil")
+
+        // Build a minimal FlateDecode PDF stream containing BT (Hello MailIsle PDF) Tj ET
+        val pdfOps = "BT /F1 12 Tf (Hello MailIsle PDF) Tj [( Total ) (120.00)] TJ ET".toByteArray(Charsets.ISO_8859_1)
+        val deflater = java.util.zip.Deflater()
+        deflater.setInput(pdfOps)
+        deflater.finish()
+        val compBuf = ByteArray(512)
+        val compLen = deflater.deflate(compBuf)
+        deflater.end()
+        val pdfStream = ("%PDF-1.4\n1 0 obj << /Filter /FlateDecode >>\nstream\n".toByteArray(Charsets.ISO_8859_1)) +
+            compBuf.copyOf(compLen) +
+            "\nendstream\nendobj\n%%EOF".toByteArray(Charsets.ISO_8859_1)
+
+        val pdf = AttachmentTextExtractor.extract(AttachmentDownload("invoice.pdf", pdfStream))
+        assertThat(pdf.text).contains("Hello MailIsle PDF").contains("Total 120.00")
+
+        org.assertj.core.api.Assertions.assertThatThrownBy {
+            AttachmentTextExtractor.extract(AttachmentDownload("archive.zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
+        }.isInstanceOf(ApiException::class.java)
     }
 }

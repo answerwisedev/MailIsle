@@ -23,6 +23,8 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
   final _name = TextEditingController();
   final Set<String> _scopes = {'read', 'draft'};
   List<Map<String, dynamic>> _tokens = const [];
+  List<Map<String, dynamic>> _oauthGrants = const [];
+  List<Map<String, dynamic>> _auditLogs = const [];
   String? _createdPlainToken;
   String? _error;
   String? _notice;
@@ -84,16 +86,28 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
       _error = null;
     });
     try {
-      final raw = await context.read<AppState>().api.request(
-        'GET',
-        '/api-tokens',
-      );
+      final api = context.read<AppState>().api;
+      final raw = await api.request('GET', '/api-tokens');
+      final rawGrants = await api.request('GET', '/oauth/mcp/grants').catchError((_) => const []);
+      final rawAudit = await api.request('GET', '/api-tokens/audit?limit=25').catchError((_) => const []);
       if (!mounted) return;
       final list = (raw as List? ?? const [])
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      setState(() => _tokens = list);
+      final grants = (rawGrants as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final logs = (rawAudit as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      setState(() {
+        _tokens = list;
+        _oauthGrants = grants;
+        _auditLogs = logs;
+      });
     } on ApiFailure catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
@@ -155,6 +169,30 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) setState(() => _error = _t('吊销失败', 'Failed to revoke token'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _revokeOAuthGrant(String id) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await context.read<AppState>().api.request(
+        'DELETE',
+        '/oauth/mcp/grants/${Uri.encodeComponent(id)}',
+      );
+      if (!mounted) return;
+      _notice = _t('已撤销该 OAuth 应用授权。', 'OAuth client access revoked.');
+      await _load();
+    } on ApiFailure catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = _t('撤销失败', 'Failed to revoke OAuth grant'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -466,6 +504,74 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
                                 style: TextButton.styleFrom(foregroundColor: scheme.error),
                                 onPressed: _busy ? null : () => _revoke(tok['id'] as String),
                                 child: Text(_t('吊销', 'Revoke')),
+                              ),
+                            ),
+                          ),
+                      const SizedBox(height: 16),
+                      Text(
+                        '${_t('已授权的 OAuth AI 应用', 'Connected OAuth AI Apps')} (${_oauthGrants.length})',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 6),
+                      if (_oauthGrants.isEmpty)
+                        Text(
+                          _t('暂未通过 OAuth 2.1 授权外部 AI 应用。', 'No OAuth 2.1 AI clients connected yet.'),
+                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                        )
+                      else
+                        for (final grant in _oauthGrants)
+                          Card(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            child: ListTile(
+                              dense: true,
+                              title: Text(
+                                '${grant['clientName'] ?? ''}  (${grant['tokenPrefix'] ?? ''}…)',
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                '${(grant['scopes'] as List? ?? const []).join(', ')}  ·  ${_t('最近使用：', 'Last used: ')}${_formatTime(grant['lastUsedAt'])}',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              trailing: TextButton(
+                                style: TextButton.styleFrom(foregroundColor: scheme.error),
+                                onPressed: _busy ? null : () => _revokeOAuthGrant(grant['id'] as String),
+                                child: Text(_t('撤销', 'Revoke')),
+                              ),
+                            ),
+                          ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${_t('最近 AI 调用审计记录', 'Recent AI Activity')} (${_auditLogs.length})',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loading ? null : _load,
+                            child: Text(_t('刷新', 'Refresh')),
+                          ),
+                        ],
+                      ),
+                      if (_auditLogs.isEmpty)
+                        Text(
+                          _t('暂无 AI 工具调用记录。', 'No AI tool calls recorded yet.'),
+                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                        )
+                      else
+                        for (final entry in _auditLogs.take(15))
+                          Card(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            child: ListTile(
+                              dense: true,
+                              title: Text(
+                                '${entry['toolName'] ?? ''} · ${entry['outcome'] ?? ''} (${entry['durationMs'] ?? 0}ms)',
+                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                '${entry['tokenName'] ?? ''}  ·  ${entry['summary'] ?? ''}\n${_formatTime(entry['createdAt'])}',
+                                style: const TextStyle(fontSize: 11),
                               ),
                             ),
                           ),

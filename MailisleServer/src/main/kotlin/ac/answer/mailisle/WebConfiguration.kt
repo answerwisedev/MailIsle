@@ -16,7 +16,22 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 class WebConfiguration(private val auth: AuthInterceptor, private val properties: MailProperties) : WebMvcConfigurer {
     override fun addInterceptors(registry: InterceptorRegistry) {
         registry.addInterceptor(auth).addPathPatterns("/api/v1/**")
-            .excludePathPatterns("/api/v1/health", "/api/v1/system/status", "/api/v1/auth/setup", "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/recover", "/api/v1/auth/social/**", "/api/v1/oauth/callback/*", "/api/v1/mcp", "/api/v1/mcp/.well-known/glama.json")
+            .excludePathPatterns(
+                "/api/v1/health",
+                "/api/v1/system/status",
+                "/api/v1/system/metrics",
+                "/api/v1/auth/setup",
+                "/api/v1/auth/register",
+                "/api/v1/auth/login",
+                "/api/v1/auth/recover",
+                "/api/v1/auth/social/**",
+                "/api/v1/oauth/callback/*",
+                "/api/v1/oauth/mcp/register",
+                "/api/v1/oauth/mcp/authorize",
+                "/api/v1/oauth/mcp/token",
+                "/api/v1/mcp",
+                "/api/v1/mcp/.well-known/glama.json",
+            )
     }
     override fun addCorsMappings(registry: CorsRegistry) {
         registry.addMapping("/api/v1/**").allowedOrigins(*properties.corsOrigins.toTypedArray())

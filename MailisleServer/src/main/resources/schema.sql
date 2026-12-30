@@ -391,3 +391,51 @@ CREATE TABLE IF NOT EXISTS api_token (
     last_used_at BIGINT,
     expires_at BIGINT
 );
+
+CREATE TABLE IF NOT EXISTS mcp_audit_log (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    token_id VARCHAR(64) NOT NULL,
+    token_name VARCHAR(100) NOT NULL,
+    token_prefix VARCHAR(24) NOT NULL,
+    tool_name VARCHAR(64) NOT NULL,
+    outcome VARCHAR(20) NOT NULL,
+    summary VARCHAR(300) NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_client (
+    client_id VARCHAR(64) PRIMARY KEY,
+    client_name VARCHAR(120) NOT NULL,
+    redirect_uris_json TEXT NOT NULL,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_code (
+    code_hash VARCHAR(64) PRIMARY KEY,
+    client_id VARCHAR(64) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    redirect_uri VARCHAR(500) NOT NULL,
+    scopes VARCHAR(200) NOT NULL,
+    code_challenge VARCHAR(128) NOT NULL,
+    code_challenge_method VARCHAR(16) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_token (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    client_id VARCHAR(64) NOT NULL,
+    client_name VARCHAR(120) NOT NULL,
+    token_prefix VARCHAR(24) NOT NULL,
+    access_token_hash VARCHAR(64) NOT NULL UNIQUE,
+    refresh_token_hash VARCHAR(64) UNIQUE,
+    scopes VARCHAR(200) NOT NULL,
+    created_at BIGINT NOT NULL,
+    last_used_at BIGINT,
+    expires_at BIGINT NOT NULL,
+    refresh_expires_at BIGINT NOT NULL,
+    revoked BOOLEAN NOT NULL DEFAULT FALSE
+);

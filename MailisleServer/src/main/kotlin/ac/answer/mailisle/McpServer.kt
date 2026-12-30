@@ -4,11 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletRequest
 import org.jsoup.Jsoup
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 private const val MCP_PROTOCOL_VERSION = "2025-03-26"
 private const val MCP_MAX_BODY_CHARS = 60_000
@@ -28,15 +30,19 @@ private const val MCP_MAX_BODY_CHARS = 60_000
 class McpController(
     private val tokens: ApiTokenService,
     private val accounts: AccountRepository,
+    private val gateways: GatewayRegistry,
     private val mail: MailService,
     private val conversations: ConversationService,
     private val drafts: DraftService,
     private val send: SendService,
     private val labels: LabelService,
+    private val audit: McpAuditService,
     private val mapper: ObjectMapper,
 ) {
     private val rateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 5_000)
     private val anonRateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 2_000)
+    internal val totalToolCalls = AtomicLong(0)
+    internal val rateLimitedRequests = AtomicLong(0)
 
     private data class ToolAnnotations(
         val title: String,
@@ -95,6 +101,26 @@ class McpController(
                 "properties" to mapOf(
                     "accountId" to mapOf("type" to "string", "description" to "Optional mailbox account ID to filter by."),
                     "limit" to mapOf("type" to "integer", "description" to "Max messages to return (1-50, default 20)."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "list_folders",
+            scope = ApiTokenScopes.READ,
+            title = "List Mailbox Folders",
+            description = "List all folders available on a connected email account (e.g. INBOX, Archive, Sent, Trash, custom folders) before calling sync_folder.",
+            annotations = ToolAnnotations(
+                title = "List Mailbox Folders",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("accountId"),
+                "properties" to mapOf(
+                    "accountId" to mapOf("type" to "string", "description" to "Mailbox account ID from list_accounts."),
                 ),
             ),
         ),
@@ -161,6 +187,27 @@ class McpController(
                 "required" to listOf("id"),
                 "properties" to mapOf(
                     "id" to mapOf("type" to "string", "description" to "Encoded message ID from list_inbox or search_emails."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "read_attachment_text",
+            scope = ApiTokenScopes.READ,
+            title = "Read Attachment Text",
+            description = "Extract plain text from an email attachment (plain text, CSV, Markdown, JSON, XML, ICS, HTML, or text-layer PDF up to 5 MB) using the part identifier returned by read_email.",
+            annotations = ToolAnnotations(
+                title = "Read Attachment Text",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id", "part"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Encoded message ID from read_email."),
+                    "part" to mapOf("type" to "string", "description" to "Attachment part identifier from read_email.attachments."),
                 ),
             ),
         ),
@@ -351,6 +398,29 @@ class McpController(
             ),
         ),
         ToolDef(
+            name = "create_reply_draft",
+            scope = ApiTokenScopes.DRAFT,
+            title = "Create Reply Draft",
+            description = "Create a thread-aware reply draft for an existing email, automatically populating recipients, Re: subject, In-Reply-To header, account signature, and optional quoted original text for the user to review and send manually.",
+            annotations = ToolAnnotations(
+                title = "Create Reply Draft",
+                readOnlyHint = false,
+                destructiveHint = false,
+                idempotentHint = false,
+                openWorldHint = false,
+            ),
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("messageId", "bodyText"),
+                "properties" to mapOf(
+                    "messageId" to mapOf("type" to "string", "description" to "Encoded message ID to reply to."),
+                    "bodyText" to mapOf("type" to "string", "description" to "Plain-text reply body written above the signature and quote."),
+                    "replyAll" to mapOf("type" to "boolean", "description" to "Include original CC/other recipients (default false)."),
+                    "includeQuote" to mapOf("type" to "boolean", "description" to "Include quoted original email below reply (default true)."),
+                ),
+            ),
+        ),
+        ToolDef(
             name = "send_email",
             scope = ApiTokenScopes.SEND,
             title = "Send Email",
@@ -398,8 +468,7 @@ class McpController(
         val authHeader = request.getHeader("Authorization")?.trim()?.ifEmpty { null }
         val principal = if (authHeader != null) {
             tokens.authenticate(bearer(request))
-                ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+                ?: return unauthorized(idNode, request)
         } else {
             null
         }
@@ -410,6 +479,7 @@ class McpController(
             anonRateLimiter.allow("anon:${request.remoteAddr ?: "unknown"}")
         }
         if (!allowed) {
+            rateLimitedRequests.incrementAndGet()
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .body(jsonRpcError(idNode, -32029, "Rate limit exceeded, please retry later"))
         }
@@ -422,9 +492,9 @@ class McpController(
         return when (method) {
             "initialize" -> {
                 val instructions = if (principal != null) {
-                    "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft over send_email unless the user explicitly asked to send. If an action fails because server message identifiers changed (stale UIDValidity), call sync_folder for that accountId and folder, then retry with the refreshed message IDs."
+                    "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft or create_reply_draft over send_email unless the user explicitly asked to send. Use list_folders to discover custom folders before sync_folder, and read_attachment_text to inspect text/PDF attachments."
                 } else {
-                    "MailIsle unified multi-mailbox MCP server. Authenticate tool calls with Authorization: Bearer <mi_pat_...> (create a scoped Personal Access Token in MailIsle under Account & AI Access -> AI / MCP Access). Prefer create_draft over send_email unless the user explicitly asked to send."
+                    "MailIsle unified multi-mailbox MCP server. Authenticate tool calls via OAuth 2.1 (/.well-known/oauth-protected-resource) or Authorization: Bearer <mi_pat_...> (create a scoped Personal Access Token in MailIsle under Account & AI Access -> AI / MCP Access). Prefer create_draft or create_reply_draft over send_email unless the user explicitly asked to send."
                 }
                 ResponseEntity.ok(
                     jsonRpcResult(
@@ -432,7 +502,7 @@ class McpController(
                         mapOf(
                             "protocolVersion" to MCP_PROTOCOL_VERSION,
                             "capabilities" to mapOf("tools" to mapOf("listChanged" to false)),
-                            "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.0"),
+                            "serverInfo" to mapOf("name" to "mailisle-mcp", "version" to "1.0.6"),
                             "instructions" to instructions,
                         ),
                     ),
@@ -453,14 +523,16 @@ class McpController(
             }
             "tools/call" -> {
                 if (principal == null) {
-                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                        .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+                    return unauthorized(idNode, request)
                 }
                 val toolName = params.path("name").asText("")
                 val args = params.path("arguments")
                 val tool = allTools.firstOrNull { it.name == toolName }
                     ?: return ResponseEntity.ok(jsonRpcError(idNode, -32602, "Unknown tool: $toolName"))
+                val startMs = System.currentTimeMillis()
+                val summary = redactToolSummary(toolName, args)
                 if (tool.scope !in principal.scopes) {
+                    audit.record(principal, toolName, "DENIED", summary, 0)
                     return ResponseEntity.ok(
                         jsonRpcResult(
                             idNode,
@@ -468,6 +540,8 @@ class McpController(
                         ),
                     )
                 }
+                totalToolCalls.incrementAndGet()
+                var outcome = "SUCCESS"
                 val result = try {
                     val data = executeTool(principal.owner.id, toolName, args)
                     mapOf(
@@ -475,16 +549,19 @@ class McpController(
                         "isError" to false,
                     )
                 } catch (error: ApiException) {
+                    outcome = "ERROR"
                     toolError(ErrorLocalizer.localize(error.message, request.getHeader("Accept-Language")))
                 } catch (_: Exception) {
+                    outcome = "ERROR"
                     toolError("Tool execution failed, please retry.")
                 }
+                val durationMs = (System.currentTimeMillis() - startMs).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                audit.record(principal, toolName, outcome, summary, durationMs)
                 ResponseEntity.ok(jsonRpcResult(idNode, result))
             }
             else -> {
                 if (principal == null) {
-                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                        .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+                    return unauthorized(idNode, request)
                 }
                 ResponseEntity.ok(jsonRpcError(idNode, -32601, "Method not found: $method"))
             }
@@ -506,6 +583,17 @@ class McpController(
             val limit = args.path("limit").asInt(20).coerceIn(1, 50)
             val view = mail.cachedInbox(ownerId, accountId, "INBOX", limit)
             mapOf("messages" to view.messages.map(::compactSummary), "failures" to view.failures)
+        }
+        "list_folders" -> {
+            val accountId = requireArg(args, "accountId")
+            val account = accounts.get(ownerId, accountId)
+            val folders = gateways.forAccount(account).folders(account)
+            mapOf(
+                "accountId" to accountId,
+                "folders" to folders.map { f ->
+                    mapOf("path" to f.path, "name" to f.name, "role" to f.role, "inTrash" to f.inTrash)
+                },
+            )
         }
         "sync_folder" -> {
             val accountId = requireArg(args, "accountId")
@@ -553,6 +641,22 @@ class McpController(
                 "attachments" to detail.attachments.filterNot { it.inline }.map { a ->
                     mapOf("part" to a.part, "name" to a.name, "contentType" to a.contentType, "size" to a.size)
                 },
+            )
+        }
+        "read_attachment_text" -> {
+            val id = requireArg(args, "id")
+            val part = requireArg(args, "part")
+            val download = mail.attachment(ownerId, id, part)
+            val extracted = AttachmentTextExtractor.extract(download)
+            mapOf(
+                "id" to id,
+                "part" to part,
+                "name" to download.name,
+                "contentType" to extracted.contentType,
+                "size" to download.bytes.size,
+                "text" to extracted.text,
+                "truncated" to extracted.truncated,
+                "note" to extracted.note,
             )
         }
         "list_conversations" -> {
@@ -634,6 +738,83 @@ class McpController(
             )
             mapOf("ok" to true, "draftId" to saved.id, "subject" to saved.subject, "recipient" to saved.recipient)
         }
+        "create_reply_draft" -> {
+            val messageId = requireArg(args, "messageId")
+            val bodyInput = args.path("bodyText").asText("")
+            val replyAll = args.path("replyAll").asBoolean(false)
+            val includeQuote = args.path("includeQuote").asBoolean(true)
+            val detail = mail.cachedDetail(ownerId, messageId)
+            val account = accounts.get(ownerId, detail.summary.accountId)
+            val ownEmails = (listOf(account.view.email) + account.view.identities.map { it.email })
+                .map { it.trim().lowercase() }.toSet()
+            val primaryRecipients = if (detail.summary.outgoing) {
+                detail.to.map { it.email }
+            } else {
+                detail.summary.replyTo.takeIf { it.isNotEmpty() }?.map { it.email }
+                    ?: listOf(detail.summary.from.email)
+            }.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+            if (primaryRecipients.isEmpty()) throw ApiException(400, "无法解析原邮件回复收件人")
+            val ccRecipients = if (replyAll) {
+                (detail.to + detail.cc)
+                    .map { it.email.trim() }
+                    .filter { email ->
+                        val lower = email.lowercase()
+                        lower.isNotEmpty() && lower !in ownEmails && primaryRecipients.none { it.equals(email, true) }
+                    }
+                    .distinctBy { it.lowercase() }
+            } else {
+                emptyList()
+            }
+            val rawSubject = detail.summary.subject.trim()
+            val subject = if (Regex("^(re|回复)\\s*[:：]", RegexOption.IGNORE_CASE).containsMatchIn(rawSubject)) {
+                rawSubject
+            } else {
+                "Re: ${rawSubject.ifEmpty { "(No subject)" }}"
+            }
+            val sig = account.view.signature.trim()
+            val origBody = detail.bodyText.takeIf { it.isNotBlank() }
+                ?: detail.bodyHtml?.takeIf { it.isNotBlank() }?.let { Jsoup.parse(it).text() }
+                ?: ""
+            val quoteBlock = if (includeQuote && origBody.isNotBlank()) {
+                val quoted = origBody.take(8_000).lines().joinToString("\n") { "> $it" }
+                "\n\n--- Original Message ---\nFrom: ${detail.summary.from.email}\nSubject: ${detail.summary.subject}\n\n$quoted"
+            } else {
+                ""
+            }
+            val fullBody = buildString {
+                append(bodyInput.trimEnd())
+                if (sig.isNotEmpty()) append("\n\n-- \n").append(sig)
+                append(quoteBlock)
+            }
+            val draftId = UUID.randomUUID().toString()
+            val revision = UUID.randomUUID().toString()
+            val saved = drafts.save(
+                owner = ownerId,
+                id = draftId,
+                input = DraftWrite(
+                    slot = "draft",
+                    revision = revision,
+                    content = DraftContent(
+                        accountId = account.view.id,
+                        from = account.view.email,
+                        toText = primaryRecipients.joinToString(", "),
+                        ccText = ccRecipients.joinToString(", "),
+                        subject = subject,
+                        bodyText = fullBody,
+                        inReplyTo = detail.messageId,
+                    ),
+                ),
+                uploads = emptyList(),
+            )
+            mapOf(
+                "ok" to true,
+                "draftId" to saved.id,
+                "to" to primaryRecipients,
+                "cc" to ccRecipients,
+                "subject" to saved.subject,
+                "inReplyTo" to detail.messageId,
+            )
+        }
         "send_email" -> {
             val accountId = requireArg(args, "accountId")
             val account = accounts.get(ownerId, accountId)
@@ -674,6 +855,37 @@ class McpController(
         "snippet" to s.snippet,
         "attachmentNames" to s.attachmentNames,
     )
+
+    private fun unauthorized(idNode: JsonNode?, request: HttpServletRequest): ResponseEntity<Any> {
+        val origin = requestOrigin(request)
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+            .header(
+                HttpHeaders.WWW_AUTHENTICATE,
+                """Bearer resource_metadata="$origin/.well-known/oauth-protected-resource"""",
+            )
+            .body(jsonRpcError(idNode, -32001, "Invalid or missing MailIsle API token"))
+    }
+
+    /** Metadata-only redacted summary for audit logs; never records credentials, bodies, or private message text. */
+    private fun redactToolSummary(toolName: String, args: JsonNode): String = when (toolName) {
+        "list_accounts", "list_labels" -> "all"
+        "list_inbox" -> "account=${args.path("accountId").asText("all").take(36)}, limit=${args.path("limit").asInt(20)}"
+        "list_folders" -> "account=${args.path("accountId").asText("").take(36)}"
+        "sync_folder" -> "account=${args.path("accountId").asText("").take(36)}, folder=${args.path("folder").asText("INBOX").take(40)}"
+        "search_emails" -> "queryLen=${args.path("query").asText("").length}, limit=${args.path("limit").asInt(20)}"
+        "read_email" -> "id=${args.path("id").asText("").take(32)}"
+        "read_attachment_text" -> "id=${args.path("id").asText("").take(24)}, part=${args.path("part").asText("").take(24)}"
+        "list_conversations" -> "limit=${args.path("limit").asInt(20)}"
+        "get_contact_history" -> "contact=${args.path("email").asText("").take(64)}"
+        "mark_read" -> "id=${args.path("id").asText("").take(28)}, seen=${args.path("seen").asBoolean(true)}"
+        "star_email" -> "id=${args.path("id").asText("").take(28)}, starred=${args.path("starred").asBoolean(true)}"
+        "archive_email", "trash_email" -> "id=${args.path("id").asText("").take(32)}"
+        "set_email_labels" -> "id=${args.path("id").asText("").take(28)}, labels=${args.path("labelIds").size()}"
+        "create_draft" -> "account=${args.path("accountId").asText("").take(36)}, subjectLen=${args.path("subject").asText("").length}"
+        "create_reply_draft" -> "messageId=${args.path("messageId").asText("").take(32)}, replyAll=${args.path("replyAll").asBoolean(false)}"
+        "send_email" -> "account=${args.path("accountId").asText("").take(36)}, toCount=${args.path("to").size()}, ccCount=${args.path("cc").size()}"
+        else -> toolName
+    }
 
     private fun requireArg(args: JsonNode, field: String): String {
         val value = args.path(field).asText("").trim()

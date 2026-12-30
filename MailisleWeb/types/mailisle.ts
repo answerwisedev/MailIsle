@@ -690,3 +690,33 @@ export interface CreateApiTokenInput {
   scopes: ApiTokenScope[]
   expiresInDays?: number | null
 }
+
+export interface McpAuditLogView {
+  id: string
+  tokenId: string
+  tokenName: string
+  tokenPrefix: string
+  toolName: string
+  outcome: 'SUCCESS' | 'DENIED' | 'ERROR' | string
+  summary: string
+  durationMs: number
+  createdAt: number
+}
+
+export interface McpOAuthGrantView {
+  id: string
+  clientId: string
+  clientName: string
+  tokenPrefix: string
+  scopes: ApiTokenScope[]
+  createdAt: number
+  lastUsedAt?: number | null
+  expiresAt: number
+}
+
+export interface McpOAuthClientInfoView {
+  clientId: string
+  clientName: string
+  redirectUri: string
+  requestedScopes: ApiTokenScope[]
+}
