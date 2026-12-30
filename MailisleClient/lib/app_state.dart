@@ -2030,8 +2030,8 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     if (action == 'PERMANENT_DELETE') {
-      if (labels.isNotEmpty) unawaited(this.loadLabels().catchError((_) {}));
-      unawaited(this.loadMessageTriageState());
+      if (labels.isNotEmpty) unawaited(loadLabels().catchError((_) {}));
+      unawaited(loadMessageTriageState());
       unawaited(loadConversations().catchError((_) {}));
     }
     if (!isReadToggle && displayedKey == key) {
@@ -2211,9 +2211,9 @@ class AppState extends ChangeNotifier {
           unawaited(loadInbox().catchError((_) {}));
           unawaited(loadConversations().catchError((_) {}));
           if (labels.isNotEmpty) {
-            unawaited(this.loadLabels().catchError((_) {}));
+            unawaited(loadLabels().catchError((_) {}));
           }
-          unawaited(this.loadMessageTriageState());
+          unawaited(loadMessageTriageState());
         }
       }
     }
@@ -2379,11 +2379,11 @@ class AppState extends ChangeNotifier {
     }
 
     if (labelAssignments.containsKey(summary.id)) {
-      unawaited(this.loadLabels().catchError((_) {}));
+      unawaited(loadLabels().catchError((_) {}));
     }
     if (pinnedMessageIds.contains(summary.id) ||
         snoozedMessages.containsKey(summary.id)) {
-      unawaited(this.loadMessageTriageState());
+      unawaited(loadMessageTriageState());
     }
     if (!optimistic) {
       applyLocalRemoval();
@@ -2432,8 +2432,8 @@ class AppState extends ChangeNotifier {
         notifyListeners();
         unawaited(loadInbox().catchError((_) {}));
         unawaited(loadConversations().catchError((_) {}));
-        if (labels.isNotEmpty) unawaited(this.loadLabels().catchError((_) {}));
-        unawaited(this.loadMessageTriageState());
+        if (labels.isNotEmpty) unawaited(loadLabels().catchError((_) {}));
+        unawaited(loadMessageTriageState());
       }
     }
     if (version != _sessionVersion) return;

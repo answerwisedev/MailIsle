@@ -43,14 +43,18 @@ internal object SystemMailAddresses : MailAddressResolver {
 }
 
 /** Existing glibc utility only, no shell, no extra DNS service or hard-coded mail IP. */
-internal fun systemMailIpv4(host: String, executable: Path = Path.of("/usr/bin/getent")): List<InetAddress> {
+internal fun systemMailIpv4(
+    host: String,
+    executable: Path = Path.of("/usr/bin/getent"),
+    timeoutMs: Long = 1_000,
+): List<InetAddress> {
     if (!Files.isExecutable(executable)) return emptyList()
     val process=try { ProcessBuilder(executable.toString(),"ahostsv4",host)
         .redirectError(ProcessBuilder.Redirect.DISCARD).start() }
         catch (_: IOException) { return emptyList() }
     try {
         process.outputStream.close()
-        if (!process.waitFor(1000,TimeUnit.MILLISECONDS)) return emptyList()
+        if (!process.waitFor(timeoutMs,TimeUnit.MILLISECONDS)) return emptyList()
         if (process.exitValue() != 0) return emptyList()
         val bytes=process.inputStream.readNBytes(8193)
         if (bytes.size > 8192) return emptyList()

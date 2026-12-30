@@ -16,3 +16,14 @@ main:
           script: gradle --init-script "$PWD/scripts/ci/maven-mirrors.gradle" -p MailisleServer --no-daemon --max-workers=2 test bootJar
         - name: Build, smoke-test and publish MailisleServer and MailisleWeb images
           script: sh scripts/ci/publish-images.sh
+        - name: Trigger Coolify deployment (when configured)
+          script: |
+            if [ -z "${COOLIFY_URL:-}" ] || [ -z "${COOLIFY_DEPLOY_TOKEN:-}" ] || [ -z "${MAILISLE_COOLIFY_SERVER_UUID:-}" ] || [ -z "${MAILISLE_COOLIFY_WEB_UUID:-}" ]; then
+              echo "Coolify deployment variables are not configured; skipping automatic deployment."
+              exit 0
+            fi
+            docker run --rm -v "$PWD:/work" -w /work \
+              -e COOLIFY_URL -e COOLIFY_DEPLOY_TOKEN \
+              -e MAILISLE_COOLIFY_SERVER_UUID -e MAILISLE_COOLIFY_WEB_UUID \
+              -e CNB_BRANCH \
+              node:22 node scripts/deploy-coolify.mjs

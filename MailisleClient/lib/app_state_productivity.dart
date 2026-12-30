@@ -116,7 +116,7 @@ extension AppStateProductivity on AppState {
             .firstOrNull
             ?.email ??
         targetAccount.email;
-    final ownSet = this.ownAddresses.toSet();
+    final ownSet = ownAddresses.toSet();
     final isOutgoing = ownSet.contains(replyTo.summary.from.email.toLowerCase());
     final recipient = isOutgoing
         ? (replyTo.to.firstOrNull?.email ?? replyTo.summary.from.email)
@@ -128,7 +128,7 @@ extension AppStateProductivity on AppState {
         RegExp(r'^(re|回复)\s*[:：]', caseSensitive: false).hasMatch(rawSubject)
         ? rawSubject
         : 'Re: ${rawSubject.isEmpty ? trLocale('(无主题)', '(No subject)') : rawSubject}';
-    final sig = this.signatureFor(targetAccount.id, fromEmail);
+    final sig = signatureFor(targetAccount.id, fromEmail);
     final quote =
         '\n\n${trLocale('—— 原始邮件 ——', '—— Original Message ——')}\n> ${replyTo.bodyText.replaceAll('\n', '\n> ')}';
     final fullBody = sig.isEmpty

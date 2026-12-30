@@ -104,7 +104,7 @@ extension AppStatePrefsAndFolders on AppState {
           (m) =>
               m.unread &&
               m.inInbox &&
-              this.messageSnoozedUntil(m.id) == null &&
+              messageSnoozedUntil(m.id) == null &&
               (accountId == null || m.accountId == accountId),
         )
         .length;

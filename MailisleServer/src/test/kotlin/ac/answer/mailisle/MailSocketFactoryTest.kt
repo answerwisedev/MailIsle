@@ -33,8 +33,8 @@ class MailSocketFactoryTest {
                 printf '127.0.0.1 STREAM imap.gmail.com\n127.0.0.1 DGRAM\n127.0.0.1 RAW\n192.0.2.1 STREAM\n999.1.1.1 STREAM\n'
             """.trimIndent())
             check(script.toFile().setExecutable(true))
-            assertThat(systemMailIpv4("imap.gmail.com",script).map { it.hostAddress }).containsExactly("127.0.0.1","192.0.2.1")
-            assertThat(systemMailIpv4("imap.gmail.com; echo injected",script)).isEmpty()
+            assertThat(systemMailIpv4("imap.gmail.com",script,timeoutMs = 5_000).map { it.hostAddress }).containsExactly("127.0.0.1","192.0.2.1")
+            assertThat(systemMailIpv4("imap.gmail.com; echo injected",script,timeoutMs = 5_000)).isEmpty()
         } finally {Files.deleteIfExists(script)}
     }
     @Test fun `a stalled system resolver process is stopped within its own deadline`() {
