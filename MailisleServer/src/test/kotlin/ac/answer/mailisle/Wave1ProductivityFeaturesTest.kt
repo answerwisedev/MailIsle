@@ -129,7 +129,7 @@ class Wave1ProductivityFeaturesTest {
                     mapOf("partId" to "ics1", "blobId" to "blob-ics", "name" to "invite.ics", "type" to "text/calendar", "size" to icsBytes.size, "disposition" to "attachment"),
                 ),
             ),
-            "header:List-Unsubscribe:asText" to "<$baseUrl/unsub-hook>",
+            "header:List-Unsubscribe" to " <$baseUrl/unsub-hook>",
             "header:List-Unsubscribe-Post:asText" to "List-Unsubscribe=One-Click",
             "header:Authentication-Results:asText" to "mx.test; spf=pass; dkim=pass; dmarc=pass",
         )
@@ -205,9 +205,14 @@ class Wave1ProductivityFeaturesTest {
                         responses += listOf(name, mapOf("ids" to ids), cid)
                     }
                     "Email/get" -> {
-                        val requested = args["ids"]?.map { it.asText() } ?: listOf("e-invite")
-                        val list = if ("e-invite" in requested) listOf(sampleEmail) else emptyList()
-                        responses += listOf(name, mapOf("list" to list), cid)
+                        val props = args["properties"]?.map { it.asText() }.orEmpty()
+                        if (props.any { it.equals("header:List-Unsubscribe:asText", ignoreCase = true) }) {
+                            responses += listOf("error", mapOf("type" to "invalidArguments"), cid)
+                        } else {
+                            val requested = args["ids"]?.map { it.asText() } ?: listOf("e-invite")
+                            val list = if ("e-invite" in requested) listOf(sampleEmail) else emptyList()
+                            responses += listOf(name, mapOf("list" to list), cid)
+                        }
                     }
                     "Email/set" -> {
                         val created = mutableMapOf<String, Any>()

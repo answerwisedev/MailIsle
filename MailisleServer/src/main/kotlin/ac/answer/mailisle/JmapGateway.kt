@@ -543,7 +543,8 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             remote(locator),
             jmapHeaders + listOf(
                 "textBody","htmlBody","bodyStructure","bodyValues",
-                "header:List-Unsubscribe:asText","header:List-Unsubscribe-Post:asText",
+                // RFC 8621 §4.1.2 restricts List-Unsubscribe to raw or :asURLs (:asText is rejected by strict JMAP servers such as Stalwart).
+                "header:List-Unsubscribe","header:List-Unsubscribe-Post:asText",
                 "header:Authentication-Results:asText",
             ),
         )
@@ -556,7 +557,7 @@ class JmapGateway(private val mapper: ObjectMapper, private val vault: SecretVau
             it.path("type").asText(""),it.path("size").asLong().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
             it.path("cid").asText("").takeIf { v -> v.isNotBlank() }?.removeSurrounding("<",">"),it.path("disposition").asText("") != "attachment") }
         val unsub = MailMetadataParser.parseUnsubscribe(
-            email.path("header:List-Unsubscribe:asText").asText("").takeIf { it.isNotBlank() },
+            email.path("header:List-Unsubscribe").asText("").takeIf { it.isNotBlank() },
             email.path("header:List-Unsubscribe-Post:asText").asText("").takeIf { it.isNotBlank() },
         )
         val authStatus = MailMetadataParser.parseAuthResults(
