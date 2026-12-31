@@ -162,6 +162,7 @@ const confirmDelete = ref(false)
 watch([() => props.detail?.summary.id, () => props.allowPermanentDelete], () => { confirmDelete.value = false })
 const showMoveMenu = ref(false)
 const showLabelMenu = ref(false)
+const showMoreMenu = ref(false)
 const showSenderRuleForm = ref(false)
 const senderRuleName = ref('')
 const senderRuleMatchFrom = ref('')
@@ -233,6 +234,13 @@ function adjustFontScale(delta: number) {
   } catch {}
 }
 
+function closeReaderMenus() {
+  showMoreMenu.value = false
+  showMoveMenu.value = false
+  showLabelMenu.value = false
+  showAiReplyMenu.value = false
+}
+
 function onReaderKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
   if (previewAttachment.value) {
@@ -247,12 +255,10 @@ function onReaderKeydown(e: KeyboardEvent) {
     e.preventDefault()
     e.stopImmediatePropagation()
     rawSourceText.value = null
-  } else if (showMoveMenu.value || showLabelMenu.value || showAiReplyMenu.value) {
+  } else if (showMoreMenu.value || showMoveMenu.value || showLabelMenu.value || showAiReplyMenu.value) {
     e.preventDefault()
     e.stopImmediatePropagation()
-    showMoveMenu.value = false
-    showLabelMenu.value = false
-    showAiReplyMenu.value = false
+    closeReaderMenus()
   }
 }
 
@@ -262,6 +268,7 @@ onMounted(() => {
     if (Number.isFinite(saved) && saved >= 0.9 && saved <= 1.3) readerFontScale.value = saved
   } catch {}
   window.addEventListener('keydown', onReaderKeydown, true)
+  window.addEventListener('click', closeReaderMenus)
 })
 
 // Translation state
@@ -824,6 +831,7 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onReaderKeydown, true)
+  window.removeEventListener('click', closeReaderMenus)
   revokeBlobUrls()
 })
 
@@ -971,12 +979,12 @@ async function handlePreview(att: AttachmentView) {
         </button>
       </div>
       <!-- Header -->
-      <div class="flex items-start justify-between gap-4 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-4">
+      <div class="flex items-start justify-between gap-3 border-b border-[#d4ded5] bg-[#f6f8f2] px-5 py-3">
         <div class="min-w-0 flex-1">
-          <h2 class="truncate text-lg font-bold text-[#142e2a]">
+          <h2 class="truncate text-base font-bold text-[#142e2a] sm:text-lg">
             {{ displayedSubject || (loading ? t('Loading message…', '正在加载邮件正文…') : t('Message', '邮件正文')) }}
           </h2>
-          <div v-if="detail" class="mt-1.5 space-y-0.5 text-xs text-[#52635c]">
+          <div v-if="detail" class="mt-1 space-y-0.5 text-xs text-[#52635c]">
             <div class="flex flex-wrap items-center gap-2">
               <span><strong>{{ t('From: ', '发件人：') }}</strong>{{ formatAddress(detail.summary.from) }}</span>
               <button
@@ -1021,15 +1029,16 @@ async function handlePreview(att: AttachmentView) {
         </div>
         <button
           type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1 text-xs font-semibold text-[#142e2a] hover:bg-[#e9f1e9]"
+          class="shrink-0 rounded-lg border border-[#c3d3c6] bg-white px-2 py-1 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] hover:text-[#142e2a]"
+          :title="inline ? t('Close reader pane', '关闭阅读面板') : t('Close (Esc)', '关闭 (Esc)')"
           @click="emit('close')"
         >
-          {{ t('Close', '关闭') }}
+          {{ inline ? '✕' : t('Close', '关闭') }}
         </button>
       </div>
 
-      <!-- Toolbar -->
-      <div v-if="detail" class="flex flex-wrap items-center gap-2 border-b border-[#d4ded5] bg-white px-5 py-2.5 text-xs">
+      <!-- Streamlined Primary Toolbar -->
+      <div v-if="detail" class="flex flex-wrap items-center gap-1.5 border-b border-[#d4ded5] bg-white px-5 py-2 text-xs">
         <button
           type="button"
           class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b]"
@@ -1039,230 +1048,264 @@ async function handlePreview(att: AttachmentView) {
         </button>
         <button
           type="button"
-          class="rounded-lg border border-[#145a46] bg-[#eef8f1] px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#d9eadf]"
-          @click="toggleHistorySidebar"
-        >
-          {{ showHistorySidebar ? t('Hide History', '收起往来历史') : t('History', '往来历史') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#145a46] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('replyAll', detail)"
         >
           {{ t('Reply All', '回复全部') }}
         </button>
         <button
           type="button"
-          class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('forward', detail)"
         >
           {{ t('Forward', '转发') }}
+        </button>
+
+        <span class="mx-0.5 hidden h-4 w-px bg-[#d4ded5] sm:inline-block" />
+
+        <button
+          v-if="!detail.summary.inTrash && !isArchivedMail(detail.summary)"
+          type="button"
+          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+          :title="t('Archive (E)', '归档 (E)')"
+          @click="emit('archive', detail)"
+        >
+          {{ t('Archive', '归档') }}
+        </button>
+        <button
+          v-if="allowTrash && !detail.summary.inTrash"
+          type="button"
+          class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+          @click="emit('trash', detail)"
+        >
+          {{ t('Trash', '删除') }}
+        </button>
+        <template v-if="allowPermanentDelete && detail.summary.inTrash">
+          <button
+            v-if="!confirmDelete"
+            type="button"
+            class="rounded-lg border border-[#d6907e] bg-[#fdf5f2] px-2.5 py-1.5 font-semibold text-[#8a3a26] hover:bg-[#f9e5de]"
+            @click="confirmDelete = true"
+          >
+            {{ t('Delete Forever', '永久删除') }}
+          </button>
+          <div v-else class="flex flex-wrap items-center gap-1.5">
+            <span class="max-w-xs break-words text-[#8a3a26]">
+              {{ t(
+                `Permanently delete "${detail.summary.subject}"?`,
+                `永久删除「${detail.summary.subject}」？无法恢复。`
+              ) }}
+            </span>
+            <button
+              type="button"
+              class="rounded-lg bg-[#a83824] px-2.5 py-1 font-semibold text-white hover:bg-[#8c2c1b]"
+              @click="emit('permanentDelete', detail)"
+            >
+              {{ t('Confirm', '确认删除') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-[#c3d3c6] px-2 py-1 text-[#52635c]"
+              @click="confirmDelete = false"
+            >
+              {{ t('Cancel', '取消') }}
+            </button>
+          </div>
+        </template>
+        <button
+          type="button"
+          class="rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 font-medium hover:bg-[#e9f1e9]"
+          :class="detail.summary.starred ? 'text-[#b57c16]' : 'text-[#52635c]'"
+          :title="detail.summary.starred ? t('Remove star', '取消收藏') : t('Add star', '收藏邮件')"
+          @click="emit('toggleStar', detail)"
+        >
+          {{ detail.summary.starred ? '★' : '☆' }}
         </button>
         <button
           type="button"
           class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
           @click="emit('toggleSeen', detail)"
         >
-          {{ detail.summary.unread ? t('Mark Read', '标为已读') : t('Mark Unread', '标为未读') }}
+          {{ detail.summary.unread ? t('Read', '标已读') : t('Unread', '标未读') }}
         </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          @click="emit('toggleStar', detail)"
-        >
-          {{ detail.summary.starred ? t('★ Starred', '★ 已收藏') : t('☆ Star', '☆ 收藏') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border px-2.5 py-1.5 font-semibold"
-          :class="aiSummary ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
-          :disabled="summarizing"
-          @click="handleSummarize"
-        >
-          {{ summarizing ? t('Summarizing…', '摘要中…') : aiSummary ? t('Hide Summary', '收起摘要') : t('✨ AI Summary', '✨ AI 摘要') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border px-2.5 py-1.5 font-semibold"
-          :class="showingTranslation ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
-          :disabled="translating"
-          @click="toggleTranslate"
-        >
-          {{ translating ? t('Translating…', '翻译中…') : showingTranslation ? t('Show Original', '查看原文') : t('Translate', '翻译') }}
-        </button>
-        <button
-          v-if="detail.bodyHtml"
-          type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-          @click="preferPlainText = !preferPlainText"
-        >
-          {{ preferPlainText ? 'HTML' : t('Plain Text', '纯文本') }}
-        </button>
-        <button
-          v-if="ui.isDark.value && detail.bodyHtml && !preferPlainText"
-          type="button"
-          class="rounded-lg border px-2.5 py-1.5 font-medium"
-          :class="forceLightCanvas ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
-          :title="forceLightCanvas ? t('Return to dark canvas', '恢复深色背景') : t('Read HTML email on a light canvas', '浅色底阅读原文')"
-          @click="forceLightCanvas = !forceLightCanvas"
-        >
-          {{ forceLightCanvas ? t('Dark Canvas', '恢复深底') : t('Light Canvas', '浅底阅读') }}
-        </button>
-        <div class="inline-flex items-center rounded-lg border border-[#c3d3c6] bg-white">
+        <div class="relative">
           <button
             type="button"
-            class="px-2 py-1.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
-            :title="t('Decrease font size', '缩小阅读字号')"
-            :disabled="readerFontScale <= 0.9"
-            @click="adjustFontScale(-0.1)"
+            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
+            @click.stop="showMoreMenu = false; showLabelMenu = false; toggleMoveMenu()"
           >
-            A-
-          </button>
-          <span class="border-x border-[#e6ede7] px-1.5 text-[11px] text-[#52635c]">{{ Math.round(readerFontScale * 100) }}%</span>
-          <button
-            type="button"
-            class="px-2 py-1.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
-            :title="t('Increase font size', '放大阅读字号')"
-            :disabled="readerFontScale >= 1.3"
-            @click="adjustFontScale(0.1)"
-          >
-            A+
-          </button>
-        </div>
-        <div v-if="mail.labels.length > 0" class="relative">
-          <button
-            type="button"
-            class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-            @click="showLabelMenu = !showLabelMenu"
-          >
-            {{ t('Labels ▾', '标签 ▾') }}
+            {{ t('Move ▾', '移动 ▾') }}
           </button>
           <div
-            v-if="showLabelMenu"
-            class="absolute left-0 z-20 mt-1 w-44 rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+            v-if="showMoveMenu"
+            class="absolute left-0 z-20 mt-1 max-h-60 w-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+            @click.stop
           >
+            <div v-if="loadingFolders" class="px-3 py-2 text-[#52635c]">{{ t('Loading folders…', '加载文件夹…') }}</div>
+            <div v-else-if="accountFolders.length === 0" class="px-3 py-2 text-[#52635c]">{{ t('No folders available', '暂无可选文件夹') }}</div>
             <button
-              v-for="label in mail.labels"
-              :key="label.id"
+              v-for="folder in accountFolders"
+              :key="folder.path"
               type="button"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-[#e8f3ea]"
-              @click="toggleLabelOnMessage(label.id)"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-[#142e2a] hover:bg-[#e8f3ea]"
+              :disabled="folder.path === detail.summary.folder"
+              @click="selectMoveFolder(folder.path)"
             >
-              <span class="inline-flex items-center gap-1.5">
-                <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: label.color }" />
-                <span>{{ label.name }}</span>
-              </span>
-              <span v-if="currentLabelIds.includes(label.id)" class="font-bold text-[#145a46]">✓</span>
+              <span class="truncate">{{ folder.name }}</span>
+              <span v-if="folder.path === detail.summary.folder" class="text-[10px] text-[#52635c]">{{ t('Current', '当前') }}</span>
             </button>
           </div>
         </div>
-        <button
-          type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-          :disabled="loadingRaw"
-          @click="handleDownloadRawEml"
-        >
-          {{ t('Export .eml', '导出 .eml') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-          :disabled="loadingRaw"
-          @click="handleViewRawSource"
-        >
-          {{ t('Raw Source', '原始源码') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#c3d3c6] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-          @click="handlePrint"
-        >
-          {{ t('Print', '打印') }}
-        </button>
+
         <div class="ml-auto flex flex-wrap items-center gap-1.5">
           <button
-            v-if="!detail.summary.inTrash && !isArchivedMail(detail.summary)"
             type="button"
-            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-            @click="emit('archive', detail)"
+            class="rounded-lg border px-2.5 py-1.5 font-semibold"
+            :class="aiSummary ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+            :disabled="summarizing"
+            @click="handleSummarize"
           >
-            {{ t('Archive', '归档') }}
+            {{ summarizing ? t('…', '摘要中…') : aiSummary ? t('Hide AI', '收起摘要') : t('✨ Summary', '✨ 摘要') }}
           </button>
           <button
-            v-if="!detail.summary.inTrash"
             type="button"
-            class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-            @click="emit('spam', detail)"
+            class="rounded-lg border px-2.5 py-1.5 font-semibold"
+            :class="showingTranslation ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+            :disabled="translating"
+            @click="toggleTranslate"
           >
-            {{ t('Spam', '垃圾邮件') }}
+            {{ translating ? t('…', '翻译中…') : showingTranslation ? t('Original', '原文') : t('Translate', '翻译') }}
           </button>
+          <button
+            type="button"
+            class="rounded-lg border px-2.5 py-1.5 font-semibold"
+            :class="showHistorySidebar ? 'border-[#145a46] bg-[#eef8f1] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+            @click="toggleHistorySidebar"
+          >
+            {{ t('History', '往来') }}
+          </button>
+
+          <!-- Overflow Menu for Display, Labels, Spam, Rules & Export -->
           <div class="relative">
             <button
               type="button"
-              class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-              @click="toggleMoveMenu"
+              class="rounded-lg border px-2.5 py-1.5 font-semibold transition"
+              :class="showMoreMenu ? 'border-[#145a46] bg-[#e8f3ea] text-[#145a46]' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+              :title="t('More reading & message actions', '更多阅读与邮件操作')"
+              @click.stop="showMoreMenu = !showMoreMenu; showMoveMenu = false; showLabelMenu = false"
             >
-              {{ t('Move to ▾', '移动到 ▾') }}
+              ···
             </button>
             <div
-              v-if="showMoveMenu"
-              class="absolute right-0 z-20 mt-1 max-h-60 w-48 overflow-y-auto rounded-xl border border-[#d4ded5] bg-white py-1 shadow-lg"
+              v-if="showMoreMenu"
+              class="absolute right-0 z-30 mt-1.5 w-60 rounded-xl border border-[#c3d3c6] bg-white py-1.5 text-xs text-[#142e2a] shadow-xl"
+              @click.stop
             >
-              <div v-if="loadingFolders" class="px-3 py-2 text-[#52635c]">{{ t('Loading folders…', '加载文件夹…') }}</div>
-              <div v-else-if="accountFolders.length === 0" class="px-3 py-2 text-[#52635c]">{{ t('No folders available', '暂无可选文件夹') }}</div>
+              <!-- Reading Display Controls -->
+              <div class="flex items-center justify-between px-3 py-1.5">
+                <span class="text-[11px] font-medium text-[#52635c]">{{ t('Text Size', '阅读字号') }}</span>
+                <div class="inline-flex items-center rounded-lg border border-[#c3d3c6] bg-[#f6f8f2]">
+                  <button
+                    type="button"
+                    class="px-2 py-0.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
+                    :disabled="readerFontScale <= 0.9"
+                    @click="adjustFontScale(-0.1)"
+                  >
+                    A-
+                  </button>
+                  <span class="border-x border-[#e6ede7] px-1.5 text-[11px] text-[#52635c]">{{ Math.round(readerFontScale * 100) }}%</span>
+                  <button
+                    type="button"
+                    class="px-2 py-0.5 text-xs font-semibold text-[#52635c] hover:bg-[#e9f1e9] disabled:opacity-40"
+                    :disabled="readerFontScale >= 1.3"
+                    @click="adjustFontScale(0.1)"
+                  >
+                    A+
+                  </button>
+                </div>
+              </div>
               <button
-                v-for="folder in accountFolders"
-                :key="folder.path"
+                v-if="detail.bodyHtml"
                 type="button"
-                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-[#142e2a] hover:bg-[#e8f3ea]"
-                :disabled="folder.path === detail.summary.folder"
-                @click="selectMoveFolder(folder.path)"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                @click="preferPlainText = !preferPlainText; showMoreMenu = false"
               >
-                <span class="truncate">{{ folder.name }}</span>
-                <span v-if="folder.path === detail.summary.folder" class="text-[10px] text-[#52635c]">{{ t('Current', '当前') }}</span>
+                <span>{{ preferPlainText ? t('View Rich HTML', '切换 HTML 排版') : t('View Plain Text', '切换纯文本视图') }}</span>
+              </button>
+              <button
+                v-if="ui.isDark.value && detail.bodyHtml && !preferPlainText"
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                @click="forceLightCanvas = !forceLightCanvas; showMoreMenu = false"
+              >
+                <span>{{ forceLightCanvas ? t('Return to Dark Canvas', '恢复深色背景') : t('Light Reading Canvas', '浅底阅读原文') }}</span>
+              </button>
+
+              <!-- Labels -->
+              <template v-if="mail.labels.length > 0">
+                <div class="my-1 border-t border-[#e6ede7]" />
+                <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#52635c]">
+                  {{ t('Labels', '标签') }}
+                </div>
+                <button
+                  v-for="label in mail.labels"
+                  :key="label.id"
+                  type="button"
+                  class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                  @click="toggleLabelOnMessage(label.id)"
+                >
+                  <span class="inline-flex items-center gap-1.5">
+                    <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: label.color }" />
+                    <span>{{ label.name }}</span>
+                  </span>
+                  <span v-if="currentLabelIds.includes(label.id)" class="font-bold text-[#145a46]">✓</span>
+                </button>
+              </template>
+
+              <!-- Organize & Source -->
+              <div class="my-1 border-t border-[#e6ede7]" />
+              <button
+                v-if="detail.summary.from?.email"
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                @click="showMoreMenu = false; openSenderRuleForm()"
+              >
+                <span>{{ t('Create Rule from Sender…', '为此发件人创建规则…') }}</span>
+              </button>
+              <button
+                v-if="!detail.summary.inTrash"
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-[#8a3a26] hover:bg-[#fdf5f2]"
+                @click="showMoreMenu = false; emit('spam', detail)"
+              >
+                <span>{{ t('Report Spam', '标记为垃圾邮件') }}</span>
+              </button>
+              <div class="my-1 border-t border-[#e6ede7]" />
+              <button
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                :disabled="loadingRaw"
+                @click="showMoreMenu = false; handleDownloadRawEml()"
+              >
+                <span>{{ t('Export .eml', '导出 .eml 原始文件') }}</span>
+              </button>
+              <button
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                :disabled="loadingRaw"
+                @click="showMoreMenu = false; handleViewRawSource()"
+              >
+                <span>{{ t('View Raw Source', '查看原始邮件源码') }}</span>
+              </button>
+              <button
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+                @click="showMoreMenu = false; handlePrint()"
+              >
+                <span>{{ t('Print Message', '打印邮件') }}</span>
               </button>
             </div>
           </div>
-          <button
-            v-if="allowTrash && !detail.summary.inTrash"
-            type="button"
-            class="rounded-lg border border-[#e3c4b8] bg-white px-2.5 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-            @click="emit('trash', detail)"
-          >
-            {{ t('Move to Trash', '移入垃圾箱') }}
-          </button>
-          <template v-if="allowPermanentDelete && detail.summary.inTrash">
-            <button
-              v-if="!confirmDelete"
-              type="button"
-              class="rounded-lg border border-[#d6907e] bg-[#fdf5f2] px-3 py-1.5 font-semibold text-[#8a3a26] hover:bg-[#f9e5de]"
-              @click="confirmDelete = true"
-            >
-              {{ t('Delete Forever', '永久删除') }}
-            </button>
-            <div v-else class="flex items-center gap-1.5">
-              <span class="max-w-xs break-words text-[#8a3a26]">
-                {{ t(
-                  `Permanently delete "${detail.summary.subject}" from ${detail.summary.accountEmail}? This cannot be undone.`,
-                  `将从 ${detail.summary.accountEmail} 永久删除「${detail.summary.subject}」，无法恢复。确认删除？`
-                ) }}
-              </span>
-              <button
-                type="button"
-                class="rounded-lg bg-[#a83824] px-2.5 py-1 font-semibold text-white hover:bg-[#8c2c1b]"
-                @click="emit('permanentDelete', detail)"
-              >
-                {{ t('Confirm Delete', '确认永久删除') }}
-              </button>
-              <button
-                type="button"
-                class="rounded-lg border border-[#c3d3c6] px-2 py-1 text-[#52635c]"
-                @click="confirmDelete = false"
-              >
-                {{ t('Cancel', '取消') }}
-              </button>
-            </div>
-          </template>
         </div>
       </div>
 
@@ -1753,13 +1796,14 @@ async function handlePreview(att: AttachmentView) {
             class="rounded-lg border border-[#145a46] bg-[#eef8f1] px-2.5 py-2 text-xs font-semibold text-[#145a46] hover:bg-[#d9eadf] disabled:opacity-50"
             :disabled="draftingAiReply"
             :title="t('Generate a smart reply draft based on this message', 'AI 根据邮件内容智能生成回复草稿')"
-            @click="showAiReplyMenu = !showAiReplyMenu"
+            @click.stop="showAiReplyMenu = !showAiReplyMenu; showMoreMenu = false; showMoveMenu = false"
           >
             {{ draftingAiReply ? t('Drafting…', '拟稿中…') : t('✨ AI Reply', '✨ AI 拟回复') }}
           </button>
           <div
             v-if="showAiReplyMenu"
             class="absolute bottom-full right-0 z-30 mb-1.5 w-44 rounded-xl border border-[#d4ded5] bg-white py-1 text-xs text-[#142e2a] shadow-xl"
+            @click.stop
           >
             <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('POLITE_CONFIRM')">{{ t('👍 Polite Confirm', '👍 礼貌确认') }}</button>
             <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-[#e8f3ea]" @click="handleAiReplyDraft('ASK_DETAILS')">{{ t('❓ Ask Details', '❓ 询问细节') }}</button>

@@ -41,6 +41,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   VoidCallback? _cancelDetail;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
+  final _listScroll = ScrollController();
   final _rowIndices = Expando<Map<String, int>>();
   bool _unreadOnly = false;
   bool _starredOnly = false;
@@ -296,6 +297,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     _cancelDetail?.call();
     _search.dispose();
     _searchFocus.dispose();
+    _listScroll.dispose();
     _translateSignal.dispose();
     _shellFocus.dispose();
     super.dispose();
@@ -2028,6 +2030,35 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     );
   }
 
+  void _scrollListToIndex(int index, bool compact) {
+    if (!_listScroll.hasClients || index < 0) return;
+    final rowExtent = compact ? 64.0 : 94.0;
+    final itemTop = index * rowExtent;
+    final itemBottom = itemTop + rowExtent;
+    final pos = _listScroll.position;
+    if (itemTop < pos.pixels) {
+      unawaited(
+        _listScroll.animateTo(
+          itemTop.clamp(0.0, pos.maxScrollExtent),
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+        ),
+      );
+    } else if (itemBottom > pos.pixels + pos.viewportDimension) {
+      final target = (itemBottom - pos.viewportDimension).clamp(
+        0.0,
+        pos.maxScrollExtent,
+      );
+      unawaited(
+        _listScroll.animateTo(
+          target,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+        ),
+      );
+    }
+  }
+
   KeyEventResult _handleShellKeyEvent(
     KeyEvent event,
     AppState state,
@@ -2105,6 +2136,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             ? 0
             : (currentIdx + 1).clamp(0, visible.length - 1);
         _open(visible[nextIdx], wide);
+        _scrollListToIndex(nextIdx, state.compactList);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowUp) {
@@ -2113,6 +2145,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         );
         final prevIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
         _open(visible[prevIdx], wide);
+        _scrollListToIndex(prevIdx, state.compactList);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.backspace ||
@@ -2168,6 +2201,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           ? 0
           : (currentIdx + 1).clamp(0, visible.length - 1);
       _open(visible[nextIdx], wide);
+      _scrollListToIndex(nextIdx, state.compactList);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyK) {
@@ -2176,6 +2210,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       );
       final prevIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
       _open(visible[prevIdx], wide);
+      _scrollListToIndex(prevIdx, state.compactList);
       return KeyEventResult.handled;
     }
 
@@ -2422,16 +2457,25 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   if (sidebar)
                     Padding(
                       padding: const EdgeInsets.only(left: 10),
-                      child: CircleAvatar(
-                        radius: 17,
-                        backgroundColor: chipBg(context),
-                        child: Text(
-                          view.username.characters.firstOrNull
-                                  ?.toUpperCase() ??
-                              'M',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: accentColor(context),
+                      child: Tooltip(
+                        message:
+                            '${view.username} · ${t('账户与设置', 'Account & settings')}',
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => showSettings(context),
+                          child: CircleAvatar(
+                            radius: 17,
+                            backgroundColor: chipBg(context),
+                            child: Text(
+                              view.username.characters.firstOrNull
+                                      ?.toUpperCase() ??
+                                  'M',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: accentColor(context),
+                              ),
+                            ),
                           ),
                         ),
                       ),

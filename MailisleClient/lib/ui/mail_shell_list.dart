@@ -451,6 +451,7 @@ extension _MailShellList on _MailShellState {
               : RefreshIndicator(
                   onRefresh: state.loadInbox,
                   child: ListView.separated(
+                    controller: _listScroll,
                     physics: const AlwaysScrollableScrollPhysics(),
                     itemCount: messages.length,
                     findItemIndexCallback: (key) {

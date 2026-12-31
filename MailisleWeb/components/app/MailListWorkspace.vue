@@ -39,6 +39,7 @@ const focusedId = ref<string | null>(null)
 const compactDensity = ref(false)
 const showShortcutsModal = ref(false)
 const showSearchHelper = ref(false)
+const showViewMenu = ref(false)
 const contextMenu = ref<{ x: number; y: number; msg: MessageSummary } | null>(null)
 const listContainerRef = ref<HTMLElement | null>(null)
 
@@ -673,6 +674,7 @@ function openRowContextMenu(e: MouseEvent, msg: MessageSummary) {
 function closeContextMenu() {
   contextMenu.value = null
   showSearchHelper.value = false
+  showViewMenu.value = false
 }
 
 let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null
@@ -726,6 +728,10 @@ function onWindowKeydown(e: KeyboardEvent) {
     }
     if (showSearchHelper.value) {
       showSearchHelper.value = false
+      return
+    }
+    if (showViewMenu.value) {
+      showViewMenu.value = false
       return
     }
     if (contextMenu.value) {
@@ -836,124 +842,140 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full min-h-0 flex-col bg-white">
     <!-- Controls -->
-    <div class="flex flex-wrap items-center gap-2 border-b border-[#d4ded5] bg-[#f6f8f2] px-4 py-3 text-xs">
-      <select
-        :value="mail.selectedMailAccountId || ''"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
-        @change="onAccountChange(($event.target as HTMLSelectElement).value)"
-      >
-        <option value="">
-          {{ t('All accounts (Unified Inbox', '全部邮箱（统一收件箱') }}{{ unreadByAccount.total > 0 ? t(` · ${unreadByAccount.total} unread`, ` · ${unreadByAccount.total} 未读`) : '' }}{{ t(')', '）') }}
-        </option>
-        <option v-for="acc in mail.accounts" :key="acc.id" :value="acc.id">
-          {{ acc.name }} ({{ acc.email }}){{ unreadByAccount.byAccount[acc.id] ? t(` · ${unreadByAccount.byAccount[acc.id]} unread`, ` · ${unreadByAccount.byAccount[acc.id]} 未读`) : '' }}
-        </option>
-      </select>
+    <div class="space-y-2 border-b border-[#d4ded5] bg-[#f6f8f2] px-3.5 py-2.5 text-xs">
+      <!-- Row 1: Mailbox / Folder + Refresh + View Options -->
+      <div class="flex items-center gap-1.5">
+        <select
+          :value="mail.selectedMailAccountId || ''"
+          class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 text-xs text-[#142e2a]"
+          @change="onAccountChange(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">
+            {{ t('Unified Inbox', '统一收件箱') }}{{ unreadByAccount.total > 0 ? t(` · ${unreadByAccount.total} unread`, ` · ${unreadByAccount.total} 未读`) : '' }}
+          </option>
+          <option v-for="acc in mail.accounts" :key="acc.id" :value="acc.id">
+            {{ acc.name }} ({{ acc.email }}){{ unreadByAccount.byAccount[acc.id] ? t(` · ${unreadByAccount.byAccount[acc.id]} unread`, ` · ${unreadByAccount.byAccount[acc.id]} 未读`) : '' }}
+          </option>
+        </select>
 
-      <select
-        v-if="mail.selectedMailAccountId && currentFolders.length > 0"
-        :value="mail.selectedFolder"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
-        @change="onFolderChange(($event.target as HTMLSelectElement).value)"
-      >
-        <option v-for="folder in currentFolders" :key="folder.path" :value="folder.path">
-          {{ folder.name }} {{ folder.inTrash ? t('(Trash)', '(垃圾箱)') : '' }}
-        </option>
-      </select>
+        <select
+          v-if="mail.selectedMailAccountId && currentFolders.length > 0"
+          :value="mail.selectedFolder"
+          class="max-w-[132px] shrink-0 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 text-xs text-[#142e2a]"
+          @change="onFolderChange(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="folder in currentFolders" :key="folder.path" :value="folder.path">
+            {{ folder.name }} {{ folder.inTrash ? t('(Trash)', '(垃圾箱)') : '' }}
+          </option>
+        </select>
 
-      <button v-if="trashAccount" type="button" :disabled="batchBusy"
-        class="rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-        @click="emptyTrash">{{ t('Empty trash', '清空垃圾箱') }}</button>
-      <button
-        v-if="mail.selectedMailAccountId"
-        type="button"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
-        :title="t('Create server folder', '新建服务器文件夹')"
-        @click="handleCreateFolder"
-      >
-        {{ t('+ Folder', '+ 文件夹') }}
-      </button>
-      <button
-        v-if="mail.selectedMailAccountId && activeFolderObj && !activeFolderObj.role"
-        type="button"
-        class="rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
-        :title="t('Delete current custom folder', '删除当前自定义文件夹')"
-        @click="handleDeleteFolder"
-      >
-        {{ t('Delete folder', '删文件夹') }}
-      </button>
+        <button
+          v-if="trashAccount"
+          type="button"
+          :disabled="batchBusy"
+          class="shrink-0 rounded-lg border border-[#e3c4b8] bg-white px-2 py-1.5 font-medium text-[#8a3a26] hover:bg-[#fdf5f2]"
+          @click="emptyTrash"
+        >
+          {{ t('Empty', '清空') }}
+        </button>
 
-      <select
-        v-if="mail.labels.length > 0"
-        :value="filterLabelId"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
-        @change="onLabelFilterChange(($event.target as HTMLSelectElement).value)"
-      >
-        <option value="">{{ t('All labels', '全部标签') }}</option>
-        <option v-for="l in mail.labels" :key="l.id" :value="l.id">🏷 {{ l.name }}</option>
-      </select>
+        <button
+          type="button"
+          class="shrink-0 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-semibold text-[#145a46] hover:bg-[#e9f1e9]"
+          :disabled="mail.loadingMail"
+          :title="t('Refresh mail list (Shift+R)', '刷新邮件列表 (Shift+R)')"
+          @click="mail.loadMailList()"
+        >
+          {{ mail.loadingMail ? '…' : '↻' }}
+        </button>
 
-      <button
-        type="button"
-        class="rounded-lg border px-2.5 py-1.5 font-medium"
-        :class="filterUnread ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
-        @click="filterUnread = !filterUnread"
-      >
-        {{ t('Unread', '仅未读') }}
-      </button>
+        <div class="relative shrink-0">
+          <button
+            type="button"
+            class="rounded-lg border px-2 py-1.5 font-semibold transition"
+            :class="showViewMenu ? 'border-[#145a46] bg-[#e8f3ea] text-[#145a46]' : 'border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+            :title="t('List & view options', '列表与视图选项')"
+            @click.stop="showViewMenu = !showViewMenu; showSearchHelper = false"
+          >
+            ···
+          </button>
+          <div
+            v-if="showViewMenu"
+            class="absolute right-0 top-full z-30 mt-1 w-52 rounded-xl border border-[#c3d3c6] bg-white py-1.5 text-xs text-[#142e2a] shadow-xl"
+            @click.stop
+          >
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea] disabled:opacity-50"
+              :disabled="markingAllRead || mail.loadingMail"
+              @click="showViewMenu = false; handleMarkAllRead()"
+            >
+              <span>{{ t('Mark all read', '当前视图全部已读') }}</span>
+              <span v-if="unreadInCurrentView.length > 0" class="rounded-full bg-[#e8f3ea] px-1.5 text-[10px] font-bold text-[#145a46]">{{ unreadInCurrentView.length }}</span>
+            </button>
+            <div class="my-1 border-t border-[#e6ede7]" />
+            <button
+              type="button"
+              class="hidden w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea] lg:flex"
+              @click="showViewMenu = false; emit('toggleSplitPane')"
+            >
+              <span>{{ t('Split-Pane Reader', '分栏阅读模式') }}</span>
+              <span v-if="splitPaneActive" class="font-bold text-[#145a46]">✓</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+              @click="showViewMenu = false; toggleCompactDensity()"
+            >
+              <span>{{ t('Compact List', '紧凑列表密度') }}</span>
+              <span v-if="compactDensity" class="font-bold text-[#145a46]">✓</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+              @click="showViewMenu = false; threadMode = !threadMode"
+            >
+              <span>{{ t('Group by Thread', '按主题聚合') }}</span>
+              <span v-if="threadMode" class="font-bold text-[#145a46]">✓</span>
+            </button>
+            <template v-if="mail.selectedMailAccountId">
+              <div class="my-1 border-t border-[#e6ede7]" />
+              <button
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-[#145a46] hover:bg-[#e8f3ea]"
+                @click="showViewMenu = false; handleCreateFolder()"
+              >
+                <span>{{ t('+ New Folder…', '+ 新建服务器文件夹…') }}</span>
+              </button>
+              <button
+                v-if="activeFolderObj && !activeFolderObj.role"
+                type="button"
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-[#8a3a26] hover:bg-[#fdf5f2]"
+                @click="showViewMenu = false; handleDeleteFolder()"
+              >
+                <span>{{ t('Delete Current Folder', '删除当前自定义文件夹') }}</span>
+              </button>
+            </template>
+            <div class="my-1 border-t border-[#e6ede7]" />
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f3ea]"
+              @click="showViewMenu = false; showShortcutsModal = true"
+            >
+              <span>{{ t('Keyboard Shortcuts', '键盘快捷键') }}</span>
+              <kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1 font-mono text-[10px] text-[#52635c]">?</kbd>
+            </button>
+          </div>
+        </div>
+      </div>
 
-      <button
-        type="button"
-        class="rounded-lg border px-2.5 py-1.5 font-medium"
-        :class="filterStarred ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
-        @click="filterStarred = !filterStarred"
-      >
-        {{ t('Starred', '仅收藏') }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border px-2.5 py-1.5 font-medium"
-        :class="filterAttachments ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
-        @click="filterAttachments = !filterAttachments"
-      >
-        {{ t('Attachments', '含附件') }}
-      </button>
-
-      <button
-        v-if="activeSnoozedCount > 0 || filterSnoozed"
-        type="button"
-        class="rounded-lg border px-2.5 py-1.5 font-medium"
-        :class="filterSnoozed ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
-        @click="filterSnoozed = !filterSnoozed"
-      >
-        {{ t(`⏰ Snoozed (${activeSnoozedCount})`, `⏰ 稍后提醒 (${activeSnoozedCount})`) }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border px-2.5 py-1.5 font-medium"
-        :class="threadMode ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
-        @click="threadMode = !threadMode"
-      >
-        {{ t('Threads', '按主题聚合') }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border px-2.5 py-1.5 font-medium"
-        :class="fullTextMode && quickSearch.trim() === 'in:sent' ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
-        @click="fullTextMode && quickSearch.trim() === 'in:sent' ? resetSearch() : openQuickView('in:sent')"
-      >
-        {{ t('Sent', '已发送') }}
-      </button>
-
-      <div class="relative flex min-w-[13rem] flex-1 items-center gap-1">
+      <!-- Row 2: Search input + Operators -->
+      <div class="relative flex items-center gap-1.5">
         <input
           ref="searchInputRef"
           v-model="quickSearch"
           type="search"
-          :placeholder="t('Search (from:, filename:, newer_than:7d, label:, -exclude)…', '回车全文搜索（支持 from:、filename:、newer_than:7d、label:、-排除）')"
+          :placeholder="t('Search mail (from:, filename:, newer_than:7d, -exclude)…', '搜索邮件（支持 from:、filename:、newer_than:7d、-排除）')"
           class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
           @keyup.enter="runLocalFullTextSearch"
         >
@@ -961,10 +983,38 @@ onBeforeUnmount(() => {
           type="button"
           class="shrink-0 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
           :title="t('Insert search operators', '快捷插入搜索语法')"
-          @click.stop="showSearchHelper = !showSearchHelper"
+          @click.stop="showSearchHelper = !showSearchHelper; showViewMenu = false"
         >
           {{ t('Filters ▾', '语法 ▾') }}
         </button>
+        <button
+          v-if="quickSearch.trim()"
+          type="button"
+          class="shrink-0 rounded-lg border border-[#145a46] bg-white px-2 py-1.5 font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
+          :disabled="fullTextSearching"
+          @click="runLocalFullTextSearch"
+        >
+          {{ fullTextSearching ? '…' : t('Go', '搜') }}
+        </button>
+        <button
+          v-if="quickSearch.trim()"
+          type="button"
+          class="shrink-0 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-medium text-[#145a46] hover:bg-[#e8f3ea]"
+          :title="t('Save current search as a synced Smart View', '将当前搜索条件收藏为跨端智能视图')"
+          @click="handleSaveSmartView"
+        >
+          ★
+        </button>
+        <button
+          v-if="fullTextMode"
+          type="button"
+          class="shrink-0 rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 text-[#52635c] hover:bg-[#e9f1e9]"
+          :title="t('Back to mail list', '返回邮件列表')"
+          @click="resetSearch"
+        >
+          ✕
+        </button>
+
         <div
           v-if="showSearchHelper"
           class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-[#c3d3c6] bg-white p-1.5 text-xs shadow-xl"
@@ -1009,79 +1059,67 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <button
-        v-if="quickSearch.trim()"
-        type="button"
-        class="rounded-lg border border-[#145a46] bg-white px-2.5 py-1.5 font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
-        :disabled="fullTextSearching"
-        @click="runLocalFullTextSearch"
-      >
-        {{ fullTextSearching ? t('Searching…', '搜索中…') : t('Search', '全文搜') }}
-      </button>
-      <button
-        v-if="quickSearch.trim()"
-        type="button"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#145a46] hover:bg-[#e8f3ea]"
-        :title="t('Save current search as a synced Smart View', '将当前搜索条件收藏为跨端智能视图')"
-        @click="handleSaveSmartView"
-      >
-        {{ t('★ Save view', '★ 保存视图') }}
-      </button>
-      <button
-        v-if="fullTextMode"
-        type="button"
-        class="rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 text-[#52635c]"
-        @click="resetSearch"
-      >
-        {{ t('Back to list', '返回列表') }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e9f1e9] disabled:opacity-50"
-        :disabled="markingAllRead || mail.loadingMail"
-        :title="t('Mark all unread messages in current view as read', '将当前视图未读邮件一键标为已读')"
-        @click="handleMarkAllRead"
-      >
-        {{ markingAllRead ? t('Working…', '处理中…') : unreadInCurrentView.length > 0 ? t(`Mark all read (${unreadInCurrentView.length})`, `全部已读 (${unreadInCurrentView.length})`) : t('Mark all read', '全部已读') }}
-      </button>
-
-      <button
-        type="button"
-        class="hidden rounded-lg border px-2.5 py-1.5 font-medium lg:inline-block"
-        :class="splitPaneActive ? 'border-[#145a46] bg-[#e8f3ea] text-[#145a46]' : 'border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
-        :title="splitPaneActive ? t('Switch to modal reader', '切换为弹窗阅读') : t('Switch to split-pane reader', '切换为分栏阅读')"
-        @click="emit('toggleSplitPane')"
-      >
-        {{ splitPaneActive ? t('Split View', '分栏阅读') : t('Modal View', '弹窗阅读') }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-        :title="compactDensity ? t('Switch to comfortable view', '切换为舒适视图') : t('Switch to compact view', '切换为紧凑视图')"
-        @click="toggleCompactDensity"
-      >
-        {{ compactDensity ? t('Comfortable', '舒适视图') : t('Compact', '紧凑视图') }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
-        :title="t('View keyboard shortcuts (?)', '查看键盘快捷键 (?)')"
-        @click="showShortcutsModal = true"
-      >
-        {{ t('⌨ Shortcuts', '⌨ 快捷键') }}
-      </button>
-
-      <button
-        type="button"
-        class="rounded-lg border border-[#b9cabd] bg-white px-3 py-1.5 font-semibold text-[#145a46] hover:bg-[#e9f1e9]"
-        :disabled="mail.loadingMail"
-        @click="mail.loadMailList()"
-      >
-        {{ mail.loadingMail ? t('Refreshing…', '刷新中…') : t('Refresh', '刷新') }}
-      </button>
+      <!-- Row 3: Compact Filter Chips -->
+      <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <button
+          type="button"
+          class="rounded-full border px-2.5 py-0.5 font-medium transition"
+          :class="filterUnread ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:text-[#142e2a]'"
+          @click="filterUnread = !filterUnread"
+        >
+          {{ t('Unread', '未读') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-full border px-2.5 py-0.5 font-medium transition"
+          :class="filterStarred ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:text-[#142e2a]'"
+          @click="filterStarred = !filterStarred"
+        >
+          {{ t('Starred', '星标') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-full border px-2.5 py-0.5 font-medium transition"
+          :class="filterAttachments ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:text-[#142e2a]'"
+          @click="filterAttachments = !filterAttachments"
+        >
+          {{ t('Attachments', '含附件') }}
+        </button>
+        <button
+          type="button"
+          class="rounded-full border px-2.5 py-0.5 font-medium transition"
+          :class="fullTextMode && quickSearch.trim() === 'in:sent' ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:text-[#142e2a]'"
+          @click="fullTextMode && quickSearch.trim() === 'in:sent' ? resetSearch() : openQuickView('in:sent')"
+        >
+          {{ t('Sent', '已发送') }}
+        </button>
+        <button
+          v-if="activeSnoozedCount > 0 || filterSnoozed"
+          type="button"
+          class="rounded-full border px-2.5 py-0.5 font-medium transition"
+          :class="filterSnoozed ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#52635c] hover:text-[#142e2a]'"
+          @click="filterSnoozed = !filterSnoozed"
+        >
+          {{ t(`⏰ Snoozed (${activeSnoozedCount})`, `⏰ 稍后 (${activeSnoozedCount})`) }}
+        </button>
+        <button
+          v-if="threadMode"
+          type="button"
+          class="rounded-full border border-[#145a46] bg-[#e8f3ea] px-2.5 py-0.5 font-medium text-[#145a46]"
+          @click="threadMode = false"
+        >
+          {{ t('Threads ×', '主题聚合 ×') }}
+        </button>
+        <select
+          v-if="mail.labels.length > 0"
+          :value="filterLabelId"
+          class="rounded-full border border-[#c3d3c6] bg-white px-2 py-0.5 text-[11px] text-[#52635c]"
+          @change="onLabelFilterChange(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">{{ t('Labels', '全部标签') }}</option>
+          <option v-for="l in mail.labels" :key="l.id" :value="l.id">🏷 {{ l.name }}</option>
+        </select>
+      </div>
     </div>
 
     <!-- Synced Smart Views bar -->

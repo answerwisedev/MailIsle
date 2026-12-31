@@ -2700,22 +2700,43 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
-                      child: TextField(
-                        controller: _quickReply,
-                        minLines: 1,
-                        maxLines: 4,
-                        textInputAction: TextInputAction.newline,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
+                      child: Focus(
+                        onKeyEvent: (_, event) {
+                          if (event is! KeyDownEvent) {
+                            return KeyEventResult.ignored;
+                          }
+                          final hw = HardwareKeyboard.instance;
+                          if ((hw.isControlPressed || hw.isMetaPressed) &&
+                              !hw.isAltPressed &&
+                              !hw.isShiftPressed &&
+                              (event.logicalKey == LogicalKeyboardKey.enter ||
+                                  event.logicalKey ==
+                                      LogicalKeyboardKey.numpadEnter)) {
+                            if (!_quickSending &&
+                                _quickReply.text.trim().isNotEmpty) {
+                              unawaited(_sendQuickReply(mail));
+                            }
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: TextField(
+                          controller: _quickReply,
+                          minLines: 1,
+                          maxLines: 4,
+                          textInputAction: TextInputAction.newline,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            hintText: trLocale(
+                              '快速回复给 ${m.from.name.isEmpty ? m.from.email : m.from.name}… (⌘/Ctrl+Enter 发送)',
+                              'Quick reply to ${m.from.name.isEmpty ? m.from.email : m.from.name}... (⌘/Ctrl+Enter)',
+                            ),
+                            hintMaxLines: 1,
                           ),
-                          hintText: trLocale(
-                            '快速回复给 ${m.from.name.isEmpty ? m.from.email : m.from.name}…',
-                            'Quick reply to ${m.from.name.isEmpty ? m.from.email : m.from.name}...',
-                          ),
-                          hintMaxLines: 1,
                         ),
                       ),
                     ),

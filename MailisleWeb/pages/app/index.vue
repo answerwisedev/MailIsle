@@ -89,6 +89,13 @@ const showHistorySearch = ref(false)
 const historyAttachmentOnly = ref(false)
 const showShortcutsHelp = ref(false)
 const showCommandPalette = ref(false)
+const showToolsMenu = ref(false)
+const showAccountMenu = ref(false)
+
+function closeTopMenus() {
+  showToolsMenu.value = false
+  showAccountMenu.value = false
+}
 
 // Modals
 const showAccountsModal = ref(false)
@@ -194,7 +201,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return
   }
   if (e.key === 'Escape') {
-    if (showCommandPalette.value) {
+    if (showToolsMenu.value || showAccountMenu.value) {
+      closeTopMenus()
+    } else if (showCommandPalette.value) {
       showCommandPalette.value = false
     } else if (showShortcutsHelp.value) {
       showShortcutsHelp.value = false
@@ -268,6 +277,7 @@ onMounted(async () => {
   updateViewportMode()
   window.addEventListener('resize', updateViewportMode)
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('click', closeTopMenus)
   const alreadyAuthenticated = auth.isAuthenticated
   await auth.hydrate()
   if (!auth.isAuthenticated && route.query.demo === '1' && auth.demoEnabled) {
@@ -313,6 +323,7 @@ watch(
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportMode)
   window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('click', closeTopMenus)
   mail.stopChangeLoop()
 })
 
@@ -612,17 +623,17 @@ async function runRemoteHistorySearch(append = false) {
     </div>
 
     <!-- App top navigation bar -->
-    <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d4ded5] bg-white px-3.5 py-2.5">
-      <div class="flex items-center gap-3">
-        <NuxtLink to="/" class="inline-flex items-center gap-2 text-[#142e2a] no-underline">
-          <img src="/assets/mailisle.png" :alt="t('MailIsle', '信屿')" width="28" height="28" class="rounded-[24%]">
-          <span class="text-base font-bold">{{ t('MailIsle', '信屿') }}</span>
+    <header class="flex shrink-0 items-center justify-between gap-2 border-b border-[#d4ded5] bg-white px-3.5 py-2">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <NuxtLink to="/" class="inline-flex shrink-0 items-center gap-2 text-[#142e2a] no-underline">
+          <img src="/assets/mailisle.png" :alt="t('MailIsle', '信屿')" width="26" height="26" class="rounded-[24%]">
+          <span class="text-sm font-bold sm:text-base">{{ t('MailIsle', '信屿') }}</span>
         </NuxtLink>
 
-        <div class="flex rounded-lg border border-[#d4ded5] bg-[#f6f8f2] p-0.5 text-xs">
+        <div class="flex shrink-0 rounded-lg border border-[#d4ded5] bg-[#f6f8f2] p-0.5 text-xs">
           <button
             type="button"
-            class="rounded-md px-3 py-1 font-semibold transition"
+            class="rounded-md px-2.5 py-1 font-semibold transition"
             :class="workspaceMode === 'chat' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
             @click="workspaceMode = 'chat'"
           >
@@ -633,7 +644,7 @@ async function runRemoteHistorySearch(append = false) {
           </button>
           <button
             type="button"
-            class="rounded-md px-3 py-1 font-semibold transition"
+            class="rounded-md px-2.5 py-1 font-semibold transition"
             :class="workspaceMode === 'mail' ? 'bg-[#145a46] text-white' : 'text-[#52635c] hover:text-[#142e2a]'"
             @click="workspaceMode = 'mail'"
           >
@@ -642,7 +653,7 @@ async function runRemoteHistorySearch(append = false) {
         </div>
 
         <span
-          class="hidden items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] sm:inline-flex"
+          class="hidden shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] lg:inline-flex"
           :class="mail.liveMode ? 'bg-[#e8f3ea] text-[#145a46]' : 'bg-[#f0f3ee] text-[#52635c]'"
         >
           <span class="h-1.5 w-1.5 rounded-full" :class="mail.liveMode ? 'bg-[#145a46]' : 'bg-[#7d9187]'" />
@@ -650,7 +661,7 @@ async function runRemoteHistorySearch(append = false) {
         </span>
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+      <div class="flex shrink-0 items-center gap-1.5 text-xs">
         <button
           type="button"
           class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b]"
@@ -660,11 +671,11 @@ async function runRemoteHistorySearch(append = false) {
         </button>
         <button
           type="button"
-          class="hidden items-center gap-1.5 rounded-lg border border-[#b9cabd] bg-[#f6f8f2] px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9] sm:inline-flex"
+          class="hidden items-center gap-1.5 rounded-lg border border-[#b9cabd] bg-[#f6f8f2] px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9] md:inline-flex"
           :title="t('Open Command Palette (⌘/Ctrl+K)', '打开快捷命令面板 (⌘/Ctrl+K)')"
           @click="showCommandPalette = true"
         >
-          <span>{{ t('Command', '命令面板') }}</span>
+          <span>{{ t('Command', '命令') }}</span>
           <kbd class="rounded border border-[#c3d3c6] bg-white px-1 py-0.2 font-mono text-[10px] text-[#52635c]">⌘K</kbd>
         </button>
         <button
@@ -675,43 +686,79 @@ async function runRemoteHistorySearch(append = false) {
         >
           {{ mail.syncing ? t('Syncing…', '同步中…') : t('Sync', '同步') }}
         </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          @click="showScheduledModal = true"
-        >
-          {{ t('Scheduled', '定时') }}
-          <span v-if="mail.scheduledSends.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.scheduledSends.length }})</span>
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          @click="showDraftsModal = true"
-        >
-          {{ t('Drafts', '同步草稿') }}
-          <span v-if="mail.drafts.length > 0" class="ml-0.5 text-[#145a46]">({{ mail.drafts.length }})</span>
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          @click="hubModalTab = 'attachments'"
-        >
-          {{ t('Hub', '附件/订阅') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          @click="showProductivityModal = true"
-        >
-          {{ t('Tools', '标签/规则/模板') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9]"
-          @click="showAccountsModal = true"
-        >
-          {{ t('Accounts', '邮箱管理') }} ({{ mail.accounts.length }})
-        </button>
+
+        <!-- Consolidated Workspace Tools Menu -->
+        <div class="relative">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-medium transition"
+            :class="showToolsMenu ? 'border-[#145a46] bg-[#e8f3ea] text-[#145a46]' : 'border-[#b9cabd] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+            @click.stop="showToolsMenu = !showToolsMenu; showAccountMenu = false"
+          >
+            <span>{{ t('Workspace', '工具箱') }}</span>
+            <span
+              v-if="mail.drafts.length + mail.scheduledSends.length > 0"
+              class="rounded-full bg-[#e8f3ea] px-1.5 text-[10px] font-bold text-[#145a46]"
+            >
+              {{ mail.drafts.length + mail.scheduledSends.length }}
+            </span>
+            <span class="text-[10px] text-[#52635c]">▾</span>
+          </button>
+          <div
+            v-if="showToolsMenu"
+            class="absolute right-0 z-40 mt-1.5 w-56 rounded-xl border border-[#c3d3c6] bg-white py-1.5 text-xs text-[#142e2a] shadow-xl"
+            @click.stop
+          >
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); showDraftsModal = true"
+            >
+              <span>{{ t('Synced Drafts', '同步草稿箱') }}</span>
+              <span v-if="mail.drafts.length > 0" class="rounded-full bg-[#e8f3ea] px-1.5 text-[10px] font-bold text-[#145a46]">{{ mail.drafts.length }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); showScheduledModal = true"
+            >
+              <span>{{ t('Scheduled Sends', '定时发送队列') }}</span>
+              <span v-if="mail.scheduledSends.length > 0" class="rounded-full bg-[#e8f3ea] px-1.5 text-[10px] font-bold text-[#145a46]">{{ mail.scheduledSends.length }}</span>
+            </button>
+            <div class="my-1 border-t border-[#e6ede7]" />
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); hubModalTab = 'attachments'"
+            >
+              <span>{{ t('Attachments Hub', '附件中心') }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); hubModalTab = 'subscriptions'"
+            >
+              <span>{{ t('Subscriptions & Unsubscribe', '订阅与一键退订') }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); showProductivityModal = true"
+            >
+              <span>{{ t('Labels, Rules & Templates', '标签 / 规则 / 模板') }}</span>
+            </button>
+            <div class="my-1 border-t border-[#e6ede7]" />
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); showAccountsModal = true"
+            >
+              <span>{{ t('Mailbox Accounts', '邮箱连接与管理') }}</span>
+              <span class="text-[11px] text-[#52635c]">{{ mail.accounts.length }}</span>
+            </button>
+          </div>
+        </div>
+
         <button
           type="button"
           class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-[#52635c] hover:text-[#142e2a]"
@@ -720,45 +767,74 @@ async function runRemoteHistorySearch(append = false) {
         >
           {{ ui.theme.value === 'dark' ? '🌙' : ui.theme.value === 'light' ? '☀️' : '🌓' }}
         </button>
-        <button
-          type="button"
-          class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 text-[#52635c] hover:text-[#142e2a] sm:inline-block"
-          :title="t('Browser desktop notifications', '浏览器新邮件桌面通知')"
-          @click="ui.toggleDesktopNotifications()"
-        >
-          {{ ui.desktopNotifications.value ? '🔔' : '🔕' }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a]"
-          :title="t('Switch language', '切换语言')"
-          @click="toggleLocale()"
-        >
-          {{ isZh ? 'EN' : '中文' }}
-        </button>
-        <button
-          type="button"
-          class="hidden rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2 py-1.5 font-mono text-[#52635c] hover:text-[#142e2a] sm:inline-block"
-          :title="t('Keyboard shortcuts (?)', '键盘快捷键 (?)')"
-          @click="showShortcutsHelp = true"
-        >
-          ?
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
-          @click="showSecurityModal = true"
-        >
-          {{ t('Account Security', '账户安全') }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-[#d4ded5] bg-[#f6f8f2] px-2.5 py-1.5 text-[#52635c] hover:text-[#142e2a]"
-          :title="t(`Signed in as: ${auth.owner?.username}`, `当前账号：${auth.owner?.username}`)"
-          @click="handleLogout"
-        >
-          {{ t('Sign out', '退出') }} ({{ auth.owner?.username }})
-        </button>
+
+        <!-- Consolidated Account & Preferences Menu -->
+        <div class="relative">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition"
+            :class="showAccountMenu ? 'border-[#145a46] bg-[#e8f3ea] text-[#145a46]' : 'border-[#d4ded5] bg-[#f6f8f2] text-[#142e2a] hover:bg-[#e9f1e9]'"
+            :title="t(`Signed in as: ${auth.owner?.username}`, `当前账号：${auth.owner?.username}`)"
+            @click.stop="showAccountMenu = !showAccountMenu; showToolsMenu = false"
+          >
+            <span class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-[#145a46] text-[10px] font-bold text-white">
+              {{ extractAvatarChar(auth.owner?.username) }}
+            </span>
+            <span class="hidden max-w-[96px] truncate sm:inline">{{ auth.owner?.username }}</span>
+            <span class="text-[10px] text-[#52635c]">▾</span>
+          </button>
+          <div
+            v-if="showAccountMenu"
+            class="absolute right-0 z-40 mt-1.5 w-56 rounded-xl border border-[#c3d3c6] bg-white py-1.5 text-xs text-[#142e2a] shadow-xl"
+            @click.stop
+          >
+            <div class="border-b border-[#e6ede7] px-3 py-2">
+              <div class="truncate font-semibold text-[#142e2a]">{{ auth.owner?.username }}</div>
+              <div class="text-[10px] text-[#52635c]">
+                {{ auth.isDemo ? t('Read-Only Live Demo', '只读演示账号') : t(`${mail.accounts.length} mailbox(es) connected`, `已连接 ${mail.accounts.length} 个邮箱`) }}
+              </div>
+            </div>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="ui.toggleDesktopNotifications()"
+            >
+              <span>{{ t('Desktop Notifications', '桌面新邮件通知') }}</span>
+              <span class="text-[11px] text-[#52635c]">{{ ui.desktopNotifications.value ? '🔔' : '🔕' }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="toggleLocale()"
+            >
+              <span>{{ t('Language', '界面语言') }}</span>
+              <span class="font-mono text-[11px] text-[#145a46]">{{ isZh ? '中文 → EN' : 'EN → 中文' }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); showShortcutsHelp = true"
+            >
+              <span>{{ t('Keyboard Shortcuts', '键盘快捷键') }}</span>
+              <kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1 font-mono text-[10px] text-[#52635c]">?</kbd>
+            </button>
+            <div class="my-1 border-t border-[#e6ede7]" />
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[#e8f3ea]"
+              @click="closeTopMenus(); showSecurityModal = true"
+            >
+              <span>{{ t('Account Security & AI/MCP', '账户安全与 AI / MCP') }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between px-3 py-2 text-left text-[#8a3a26] hover:bg-[#fdf5f2]"
+              @click="closeTopMenus(); handleLogout()"
+            >
+              <span>{{ t('Sign out', '退出登录') }}</span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
