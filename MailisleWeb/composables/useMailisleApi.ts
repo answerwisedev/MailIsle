@@ -569,6 +569,8 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       }),
     downloadAttachmentBlob: (messageId: string, part: string, signal?: AbortSignal) =>
       fetchBlob(`/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part)}`, signal),
+    downloadAttachmentsZipBlob: (messageId: string, signal?: AbortSignal) =>
+      fetchBlob(`/api/v1/messages/${encodeURIComponent(messageId)}/attachments/zip`, signal),
     previewAttachment: (messageId: string, part: string) =>
       request<import('~/types/mailisle').AttachmentPreviewResult>(
         `/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part)}/preview`,

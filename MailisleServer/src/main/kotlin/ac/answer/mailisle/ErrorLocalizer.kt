@@ -329,6 +329,8 @@ object ErrorLocalizer {
         "附件文件名无效" to "Invalid attachment filename.",
         "附件超过大小限制" to "Attachment exceeds size limit.",
         "附件超过下载限制（10 MB）" to "Attachment exceeds the 10 MB download limit.",
+        "该邮件没有可打包下载的附件" to "This message has no attachments available to download as a ZIP archive.",
+        "附件总大小超过打包下载限制（32 MB）" to "Total attachment size exceeds the 32 MB ZIP download limit.",
         "缓存保留设置超出范围" to "Cache retention setting is out of range.",
         "请确认清理缓存正文" to "Please confirm clearing cached message bodies.",
 

@@ -6,9 +6,15 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.support.JdbcTransactionManager
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 private val messageIdPattern = Regex("<[^\\s<>]+@[^\\s<>]+>")
+private const val MAX_ATTACHMENT_ZIP_BYTES = 32 * 1024 * 1024L
 
 data class MailboxFailure(val accountId: String, val accountName: String, val message: String)
 data class InboxView(val messages: List<MessageSummary>, val failures: List<MailboxFailure>)
@@ -109,6 +115,58 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         val locator = ids.decode(id)
         val account = accounts.get(ownerId,locator.accountId)
         return gateways.forAccount(account).attachment(account,locator,part)
+    }
+    fun attachmentsZip(ownerId: String, id: String): AttachmentDownload {
+        val detail = cachedDetail(ownerId, id)
+        val nonInline = detail.attachments.filter { !it.inline }
+        val targets = if (nonInline.isNotEmpty()) nonInline else detail.attachments.filter { !(it.inline && !it.contentId.isNullOrBlank()) }
+        if (targets.isEmpty()) throw ApiException(404, "该邮件没有可打包下载的附件")
+        val declaredTotal = targets.sumOf { it.size.toLong().coerceAtLeast(0L) }
+        if (declaredTotal > MAX_ATTACHMENT_ZIP_BYTES) throw ApiException(413, "附件总大小超过打包下载限制（32 MB）")
+
+        val usedNames = mutableSetOf<String>()
+        val out = ByteArrayOutputStream()
+        var actualTotal = 0L
+        ZipOutputStream(out, StandardCharsets.UTF_8).use { zip ->
+            for ((index, att) in targets.withIndex()) {
+                val msgId = att.downloadMessageId?.takeIf { it.isNotBlank() } ?: id
+                val downloaded = attachment(ownerId, msgId, att.part)
+                actualTotal += downloaded.bytes.size
+                if (actualTotal > MAX_ATTACHMENT_ZIP_BYTES) {
+                    throw ApiException(413, "附件总大小超过打包下载限制（32 MB）")
+                }
+                val entryName = uniqueZipEntryName(downloaded.name.ifBlank { att.name }, index + 1, usedNames)
+                zip.putNextEntry(ZipEntry(entryName))
+                zip.write(downloaded.bytes)
+                zip.closeEntry()
+            }
+        }
+        val subjectSlug = detail.summary.subject
+            .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s+"), "-")
+            .trim('-', '.', ' ')
+            .take(48)
+            .ifBlank { "mail" }
+        return AttachmentDownload("$subjectSlug-attachments.zip", out.toByteArray())
+    }
+    private fun uniqueZipEntryName(rawName: String, fallbackIndex: Int, usedLowerNames: MutableSet<String>): String {
+        val cleaned = rawName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001f\\\\/:*?\"<>|]+"), "_")
+            .trim('.', ' ')
+            .take(120)
+            .ifBlank { "attachment-$fallbackIndex" }
+        val dot = cleaned.lastIndexOf('.')
+        val stem = if (dot > 0) cleaned.substring(0, dot) else cleaned
+        val ext = if (dot > 0) cleaned.substring(dot) else ""
+        var candidate = cleaned
+        var suffix = 2
+        while (!usedLowerNames.add(candidate.lowercase(Locale.ROOT))) {
+            candidate = "$stem ($suffix)$ext"
+            suffix++
+        }
+        return candidate
     }
     fun seen(ownerId: String, id: String, value: Boolean) {
         val locator = ids.decode(id)

@@ -36,9 +36,48 @@ const useInlineSplitReader = computed(() =>
   workspaceMode.value === 'mail' && ui.splitPane.value && isDesktopViewport.value
 )
 
+const SPLIT_WIDTH_KEY = 'mailisle_split_list_width'
+const DEFAULT_SPLIT_WIDTH = 440
+const splitListWidth = ref(DEFAULT_SPLIT_WIDTH)
+const resizingSplit = ref(false)
+
+function clampSplitWidth(px: number): number {
+  const maxWidth = import.meta.client ? Math.min(680, Math.floor(window.innerWidth * 0.52)) : 640
+  return Math.max(320, Math.min(maxWidth, Math.round(px)))
+}
+
+function startSplitResize(e: MouseEvent) {
+  if (!import.meta.client) return
+  e.preventDefault()
+  resizingSplit.value = true
+  const startX = e.clientX
+  const startW = splitListWidth.value
+  const onMove = (ev: MouseEvent) => {
+    splitListWidth.value = clampSplitWidth(startW + (ev.clientX - startX))
+  }
+  const onUp = () => {
+    resizingSplit.value = false
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+    try {
+      localStorage.setItem(SPLIT_WIDTH_KEY, String(splitListWidth.value))
+    } catch {}
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function resetSplitWidth() {
+  splitListWidth.value = DEFAULT_SPLIT_WIDTH
+  try {
+    localStorage.setItem(SPLIT_WIDTH_KEY, String(DEFAULT_SPLIT_WIDTH))
+  } catch {}
+}
+
 function updateViewportMode() {
   if (!import.meta.client) return
   isDesktopViewport.value = window.innerWidth >= 1024
+  splitListWidth.value = clampSplitWidth(splitListWidth.value)
 }
 
 const accountFilter = ref<string>('')
@@ -220,6 +259,12 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 }
 
 onMounted(async () => {
+  try {
+    const savedW = Number(localStorage.getItem(SPLIT_WIDTH_KEY))
+    if (Number.isFinite(savedW) && savedW >= 320 && savedW <= 680) {
+      splitListWidth.value = savedW
+    }
+  } catch {}
   updateViewportMode()
   window.addEventListener('resize', updateViewportMode)
   window.addEventListener('keydown', handleGlobalKeydown)
@@ -249,6 +294,19 @@ watch(
       readerOpen.value = false
       mail.resetAll()
     }
+  }
+)
+
+watch(
+  () => mail.mailMessages,
+  (nextList, prevList) => {
+    if (!useInlineSplitReader.value || readerContext.value?.kind !== 'mail' || !readerDetail.value) return
+    const openId = readerDetail.value.summary.id
+    if (nextList.some(m => m.id === openId)) return
+    const prevIdx = (prevList || []).findIndex(m => m.id === openId)
+    if (prevIdx < 0) return
+    const replacement = nextList[prevIdx] || nextList[prevIdx - 1] || null
+    finishMailRemoval(replacement)
   }
 )
 
@@ -420,14 +478,37 @@ async function handleReaderToggleSeen(detail: MessageDetail) {
   }
 }
 
+function findNextMailAfterRemoval(removedId: string): MessageSummary | null {
+  const idx = mail.mailMessages.findIndex(m => m.id === removedId)
+  if (idx < 0) return mail.mailMessages[0] || null
+  return mail.mailMessages[idx + 1] || mail.mailMessages[idx - 1] || null
+}
+
+function finishMailRemoval(next: MessageSummary | null) {
+  if (useInlineSplitReader.value) {
+    if (next) {
+      void openMailSummary(next)
+    } else {
+      readerRequest++
+      readerOpen.value = false
+      readerDetail.value = null
+      readerError.value = null
+      readerContext.value = null
+    }
+  } else {
+    readerOpen.value = false
+  }
+}
+
 async function handleReaderTrash(detail: MessageDetail) {
   if (readerContext.value?.kind === 'conversation') {
     await mail.trashConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
     readerOpen.value = false
   } else {
+    const next = findNextMailAfterRemoval(detail.summary.id)
     try {
       await mail.trashMail(detail.summary.id)
-      readerOpen.value = false
+      finishMailRemoval(next)
     } catch (err) {
       mail.showToast(err instanceof Error ? err.message : t('Failed to move to trash', '移入垃圾箱失败'), 'error')
     }
@@ -439,9 +520,10 @@ async function handleReaderArchive(detail: MessageDetail) {
     await mail.archiveConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
     readerOpen.value = false
   } else {
+    const next = findNextMailAfterRemoval(detail.summary.id)
     try {
       await mail.archiveMail(detail.summary.id)
-      readerOpen.value = false
+      finishMailRemoval(next)
     } catch (err) {
       mail.showToast(err instanceof Error ? err.message : t('Failed to archive', '归档失败'), 'error')
     }
@@ -453,9 +535,10 @@ async function handleReaderSpam(detail: MessageDetail) {
     await mail.spamConversationMessage(readerContext.value.conversationId, readerContext.value.messageId)
     readerOpen.value = false
   } else {
+    const next = findNextMailAfterRemoval(detail.summary.id)
     try {
       await mail.spamMail(detail.summary.id)
-      readerOpen.value = false
+      finishMailRemoval(next)
     } catch (err) {
       mail.showToast(err instanceof Error ? err.message : t('Failed to mark as spam', '标记垃圾邮件失败'), 'error')
     }
@@ -467,9 +550,10 @@ async function handleReaderMove(detail: MessageDetail, targetFolder: string) {
     await mail.moveConversationMessage(readerContext.value.conversationId, readerContext.value.messageId, targetFolder)
     readerOpen.value = false
   } else {
+    const next = findNextMailAfterRemoval(detail.summary.id)
     try {
       await mail.moveMail(detail.summary.id, targetFolder)
-      readerOpen.value = false
+      finishMailRemoval(next)
     } catch (err) {
       mail.showToast(err instanceof Error ? err.message : t('Failed to move message', '移动文件夹失败'), 'error')
     }
@@ -480,9 +564,10 @@ async function handleReaderPermanentDelete(detail: MessageDetail) {
   if (deleting.value || !canDelete.value || detail.summary.id !== readerDetail.value?.summary.id) return
   deleting.value = true
   const request = readerRequest
+  const next = findNextMailAfterRemoval(detail.summary.id)
   try {
     await mail.permanentlyDeleteMail(detail.summary.id)
-    if (request === readerRequest) readerOpen.value = false
+    if (request === readerRequest) finishMailRemoval(next)
   } catch (err) {
     mail.showToast(err instanceof Error ? err.message : t('Failed to permanently delete', '永久删除失败'), 'error')
   } finally {
@@ -932,10 +1017,11 @@ async function runRemoteHistorySearch(append = false) {
       </div>
 
       <!-- Mail & folders view (desktop split-pane or full-width list + modal) -->
-      <div v-else class="flex h-full min-h-0 overflow-hidden">
+      <div v-else class="flex h-full min-h-0 overflow-hidden" :class="resizingSplit ? 'select-none' : ''">
         <div
           class="flex h-full min-h-0 flex-col"
-          :class="useInlineSplitReader ? 'w-[420px] xl:w-[470px] shrink-0 border-r border-[#d4ded5]' : 'min-w-0 flex-1'"
+          :class="useInlineSplitReader ? 'shrink-0' : 'min-w-0 flex-1'"
+          :style="useInlineSplitReader ? { width: `${splitListWidth}px` } : undefined"
         >
           <AppMailListWorkspace
             ref="mailWorkspaceRef"
@@ -945,6 +1031,16 @@ async function runRemoteHistorySearch(append = false) {
             @toggle-split-pane="ui.toggleSplitPane()"
           />
         </div>
+        <div
+          v-if="useInlineSplitReader"
+          role="separator"
+          aria-orientation="vertical"
+          :title="t('Drag to resize mail list width · Double-click to reset', '拖动调节邮件列表宽度 · 双击恢复默认')"
+          class="group relative w-1.5 shrink-0 cursor-col-resize border-r border-[#d4ded5] bg-transparent transition hover:bg-[#145a46]/25"
+          :class="resizingSplit ? 'bg-[#145a46]/35' : ''"
+          @mousedown="startSplitResize"
+          @dblclick="resetSplitWidth"
+        />
         <section
           v-if="useInlineSplitReader"
           class="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"

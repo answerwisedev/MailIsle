@@ -39,6 +39,16 @@ const { t, isZh, toggleLocale } = useI18n()
 const query = ref('')
 const activeIndex = ref(0)
 const inputRef = ref<HTMLInputElement | null>(null)
+const listRef = ref<HTMLElement | null>(null)
+
+watch(activeIndex, (idx) => {
+  nextTick(() => {
+    const el = listRef.value?.querySelector(`[data-cmd-idx="${idx}"]`)
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ block: 'nearest' })
+    }
+  })
+})
 
 const commands = computed<PaletteCommand[]>(() => {
   const list: PaletteCommand[] = [
@@ -276,10 +286,11 @@ onMounted(() => {
         >
         <kbd class="rounded border border-[#c3d3c6] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#52635c]">Esc</kbd>
       </div>
-      <div class="max-h-[55vh] overflow-y-auto divide-y divide-[#eef3ee] py-1">
+      <div ref="listRef" class="max-h-[55vh] overflow-y-auto divide-y divide-[#eef3ee] py-1">
         <button
           v-for="(cmd, idx) in filtered"
           :key="cmd.id"
+          :data-cmd-idx="idx"
           type="button"
           class="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition"
           :class="idx === activeIndex ? 'bg-[#e8f3ea]' : 'hover:bg-[#f6f8f2]'"

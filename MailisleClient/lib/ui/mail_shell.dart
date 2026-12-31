@@ -1004,6 +1004,61 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
   }
 
+  String _localTzLabel([DateTime? dt]) {
+    final offset = (dt ?? DateTime.now()).timeZoneOffset;
+    if (offset.inMinutes == 0) return 'UTC';
+    final sign = offset.inMinutes > 0 ? '+' : '-';
+    final absMin = offset.inMinutes.abs();
+    final h = absMin ~/ 60;
+    final m = absMin % 60;
+    return m == 0
+        ? 'UTC$sign$h'
+        : 'UTC$sign$h:${m.toString().padLeft(2, '0')}';
+  }
+
+  String _formatSnoozeTime(DateTime dt) {
+    final local = dt.toLocal();
+    return '${local.toString().substring(5, 16)} (${_localTzLabel(local)})';
+  }
+
+  Future<int?> _pickCustomSnoozeTime(
+    DateTime initial,
+    String Function(String, String) t,
+  ) async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial.isAfter(now) ? initial : now,
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return null;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null || !mounted) return null;
+    final chosen = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      time.hour,
+      time.minute,
+    );
+    if (chosen.isBefore(DateTime.now().add(const Duration(minutes: 1)))) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(t('请选择晚于当前时间的提醒时刻', 'Please choose a future snooze time')),
+          ),
+        );
+      }
+      return null;
+    }
+    return chosen.millisecondsSinceEpoch;
+  }
+
   Future<void> _showSnoozePicker(
     AppState state,
     MailSummary m, {
@@ -1012,6 +1067,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final lc = state.localeCode;
     String t(String zh, String en) => trCode(lc, zh, en);
     final now = DateTime.now();
+    final tz = _localTzLabel(now);
     final in3Hours = now.add(const Duration(hours: 3));
     final tonight = DateTime(now.year, now.month, now.day, 19);
     final tonightTarget = tonight.isAfter(now)
@@ -1030,7 +1086,26 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     final picked = await showDialog<int?>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
-        title: Text(t('稍后提醒 (Snooze)', 'Snooze until…')),
+        title: Row(
+          children: [
+            Expanded(child: Text(t('稍后提醒 (Snooze)', 'Snooze until…'))),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: softAccentBg(dialogContext),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                tz,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: accentColor(dialogContext),
+                ),
+              ),
+            ),
+          ],
+        ),
         children: [
           SimpleDialogOption(
             onPressed: () =>
@@ -1039,7 +1114,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               dense: true,
               leading: const Icon(Icons.schedule_rounded),
               title: Text(t('3 小时后', 'In 3 hours')),
-              subtitle: Text(in3Hours.toString().substring(5, 16)),
+              subtitle: Text(_formatSnoozeTime(in3Hours)),
             ),
           ),
           SimpleDialogOption(
@@ -1051,7 +1126,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               dense: true,
               leading: const Icon(Icons.nights_stay_outlined),
               title: Text(t('今晚 19:00', 'This evening (19:00)')),
-              subtitle: Text(tonightTarget.toString().substring(5, 16)),
+              subtitle: Text(_formatSnoozeTime(tonightTarget)),
             ),
           ),
           SimpleDialogOption(
@@ -1063,7 +1138,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               dense: true,
               leading: const Icon(Icons.wb_sunny_outlined),
               title: Text(t('明早 09:00', 'Tomorrow morning (09:00)')),
-              subtitle: Text(tomorrowMorning.toString().substring(5, 16)),
+              subtitle: Text(_formatSnoozeTime(tomorrowMorning)),
             ),
           ),
           SimpleDialogOption(
@@ -1075,7 +1150,16 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
               dense: true,
               leading: const Icon(Icons.date_range_outlined),
               title: Text(t('下周一 09:00', 'Next Monday (09:00)')),
-              subtitle: Text(nextMonday.toString().substring(5, 16)),
+              subtitle: Text(_formatSnoozeTime(nextMonday)),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, -1),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.edit_calendar_outlined),
+              title: Text(t('自定义提醒时间…', 'Pick custom date & time…')),
+              subtitle: Text(t('按本地时区 ($tz)', 'Using local time ($tz)')),
             ),
           ),
           if (currentlySnoozed)
@@ -1091,13 +1175,20 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       ),
     );
     if (picked == null || !mounted) return;
-    final until = picked <= 0 ? null : picked;
+    final resolved = picked == -1
+        ? await _pickCustomSnoozeTime(tomorrowMorning, t)
+        : picked;
+    if (resolved == null || !mounted) return;
+    final until = resolved <= 0 ? null : resolved;
     if (until != null) {
       _advanceAfterRemoval(state, m, _filteredMessages(state), wide);
     }
     try {
       await state.setMessageSnoozed(m, until);
       if (!mounted) return;
+      final label = until == null
+          ? null
+          : _formatSnoozeTime(DateTime.fromMillisecondsSinceEpoch(until));
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
@@ -1105,8 +1196,8 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
             until == null
                 ? t('已恢复至收件箱', 'Moved back to Inbox')
                 : t(
-                    '已设置稍后提醒，到期自动回到收件箱',
-                    'Snoozed — will return to Inbox on schedule',
+                    '已设置稍后提醒（$label），到期自动回到收件箱',
+                    'Snoozed until $label — will return to Inbox on schedule',
                   ),
           ),
         ),

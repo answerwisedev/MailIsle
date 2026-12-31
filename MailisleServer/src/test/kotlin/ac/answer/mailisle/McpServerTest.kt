@@ -964,4 +964,111 @@ class McpServerTest {
         assertThat(msgs[0].path("bodyText").asText()).contains("First draft of Q3 plan.")
         assertThat(msgs[1].path("bodyText").asText()).contains("Looks great, approved!")
     }
+
+    @Test
+    fun `GET attachments zip bundles non-inline attachments with safe deduplicated filenames and returns 404 when empty`() {
+        val sessionToken = registerSession("zip_user")
+        val ownerId = jdbc.queryForObject("SELECT id FROM app_owner WHERE username=?", String::class.java, "zip_user")!!
+        val now = System.currentTimeMillis()
+        val accId = "acc-zip-${java.util.UUID.randomUUID().toString().take(8)}"
+        jdbc.update(
+            """INSERT INTO mail_account(id,owner_id,name,email,provider_id,protocol,imap_host,imap_port,imap_security,smtp_host,smtp_port,smtp_security,username,auth_type,secret_cipher,identities_json,save_sent_copy,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,FALSE,?,?)""",
+            accId, ownerId, "Work", "zip@acme.com", "custom", "IMAP_SMTP",
+            "imap.acme.com", 993, "TLS", "smtp.acme.com", 465, "TLS",
+            "zip@acme.com", "PASSWORD", secretVault.encrypt("pw"), "[]", now, now,
+        )
+
+        val codec = MessageIds(mapper)
+        val withAttId = codec.encode(MessageLocator(accId, "INBOX", 1L, 201L))
+        val noAttId = codec.encode(MessageLocator(accId, "INBOX", 1L, 202L))
+        val reqId = java.util.UUID.randomUUID().toString()
+
+        val summaryWithAtt = MessageSummary(
+            id = withAttId, accountId = accId, accountName = "Work", accountEmail = "zip@acme.com",
+            folder = "INBOX", subject = "Q4 Reports: Draft/Final",
+            from = MailAddress("alice@acme.com", "Alice"), to = listOf(MailAddress("zip@acme.com", "Zip")),
+            receivedAt = now, unread = false, starred = false, snippet = "Two reports attached.",
+            attachmentNames = listOf("report.txt", "report.txt"),
+        )
+        val detailWithAtt = MessageDetail(
+            summary = summaryWithAtt,
+            to = summaryWithAtt.to,
+            cc = emptyList(),
+            bodyText = "See attached.",
+            bodyHtml = null,
+            attachments = listOf(
+                AttachmentView(part = "0", name = "report.txt", contentType = "text/plain", size = 11, inline = false, contentId = null, downloadMessageId = "local:$reqId"),
+                AttachmentView(part = "1", name = "../report.txt", contentType = "text/plain", size = 12, inline = false, contentId = null, downloadMessageId = "local:$reqId"),
+                AttachmentView(part = "2", name = "logo.png", contentType = "image/png", size = 5, inline = true, contentId = "cid-logo", downloadMessageId = "local:$reqId"),
+            ),
+            contentVersion = MAIL_CONTENT_VERSION,
+        )
+        val cacheIdWith = sha256(withAttId)
+        jdbc.update(
+            """INSERT INTO mail_cache(id,owner_id,account_id,conversation_id,received_at,outgoing,blind_copy,detached,search_ready,summary_json,detail_json,participants_json)
+               VALUES(?,?,?,?,?,FALSE,FALSE,FALSE,FALSE,?,?,?)""",
+            cacheIdWith, ownerId, accId, "conv-zip-1", now,
+            mapper.writeValueAsString(summaryWithAtt), mapper.writeValueAsString(detailWithAtt), "[]",
+        )
+        jdbc.update(
+            """INSERT INTO mail_membership(cache_id,owner_id,account_id,folder_key,folder_path,folder_role,locator_hash,locator_id,received_at,unread,starred)
+               VALUES(?,?,?,?,?,'inbox',?,?,?,?,?)""",
+            cacheIdWith, ownerId, accId, sha256("INBOX"), "INBOX", sha256(withAttId), withAttId, now, false, false,
+        )
+        jdbc.update(
+            "INSERT INTO sent_attachment(request_id,part_index,cache_id,file_name,file_content) VALUES(?,?,?,?,?)",
+            reqId, 0, cacheIdWith, "report.txt", "first-file!".toByteArray(),
+        )
+        jdbc.update(
+            "INSERT INTO sent_attachment(request_id,part_index,cache_id,file_name,file_content) VALUES(?,?,?,?,?)",
+            reqId, 1, cacheIdWith, "../report.txt", "second-file!".toByteArray(),
+        )
+
+        val zipBytes = mvc.perform(
+            get("/api/v1/messages/$withAttId/attachments/zip")
+                .header("Authorization", "Bearer $sessionToken"),
+        )
+            .andExpect(status().isOk)
+            .andExpect(header().string("Content-Type", "application/zip"))
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andReturn().response.contentAsByteArray
+
+        val entries = linkedMapOf<String, String>()
+        java.util.zip.ZipInputStream(zipBytes.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries[entry.name] = String(zis.readAllBytes())
+                zis.closeEntry()
+            }
+        }
+        assertThat(entries.keys).containsExactly("report.txt", "report (2).txt")
+        assertThat(entries["report.txt"]).isEqualTo("first-file!")
+        assertThat(entries["report (2).txt"]).isEqualTo("second-file!")
+
+        // Message with no downloadable attachments returns 404
+        val summaryNoAtt = summaryWithAtt.copy(id = noAttId, subject = "No files", attachmentNames = emptyList())
+        val detailNoAtt = MessageDetail(
+            summary = summaryNoAtt, to = summaryNoAtt.to, cc = emptyList(),
+            bodyText = "Plain only", bodyHtml = null, attachments = emptyList(),
+            contentVersion = MAIL_CONTENT_VERSION,
+        )
+        val cacheIdNo = sha256(noAttId)
+        jdbc.update(
+            """INSERT INTO mail_cache(id,owner_id,account_id,conversation_id,received_at,outgoing,blind_copy,detached,search_ready,summary_json,detail_json,participants_json)
+               VALUES(?,?,?,?,?,FALSE,FALSE,FALSE,FALSE,?,?,?)""",
+            cacheIdNo, ownerId, accId, "conv-zip-2", now,
+            mapper.writeValueAsString(summaryNoAtt), mapper.writeValueAsString(detailNoAtt), "[]",
+        )
+        jdbc.update(
+            """INSERT INTO mail_membership(cache_id,owner_id,account_id,folder_key,folder_path,folder_role,locator_hash,locator_id,received_at,unread,starred)
+               VALUES(?,?,?,?,?,'inbox',?,?,?,?,?)""",
+            cacheIdNo, ownerId, accId, sha256("INBOX"), "INBOX", sha256(noAttId), noAttId, now, false, false,
+        )
+        mvc.perform(
+            get("/api/v1/messages/$noAttId/attachments/zip")
+                .header("Authorization", "Bearer $sessionToken")
+                .header("Accept-Language", "en"),
+        ).andExpect(status().isNotFound)
+    }
 }

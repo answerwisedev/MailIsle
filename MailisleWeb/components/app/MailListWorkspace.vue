@@ -3,7 +3,14 @@ import { inboxCounts } from '~/utils/changes'
 import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { BatchMailAction, MessageSummary } from '~/types/mailisle'
-import { formatAddress, formatMailTime, isArchivedMail } from '~/utils/format'
+import {
+  formatAddress,
+  formatDateTimeWithTz,
+  formatMailTime,
+  isArchivedMail,
+  localTimezoneLabel,
+  toDatetimeLocalValue
+} from '~/utils/format'
 import { matchesLocalMailSearch, parseMailSearchQuery } from '~/utils/searchQuery'
 
 const props = defineProps<{
@@ -33,6 +40,115 @@ const compactDensity = ref(false)
 const showShortcutsModal = ref(false)
 const showSearchHelper = ref(false)
 const contextMenu = ref<{ x: number; y: number; msg: MessageSummary } | null>(null)
+const listContainerRef = ref<HTMLElement | null>(null)
+
+// Drag-and-drop organization state
+const draggingIds = ref<string[]>([])
+const activeDropTarget = ref<string | null>(null)
+
+// Timezone-aware Snooze picker modal state
+const snoozeTarget = ref<MessageSummary | null>(null)
+const customSnoozeAt = ref('')
+const snoozeBusy = ref(false)
+
+function snoozePresets(): Array<{ label: string; at: number }> {
+  const now = new Date()
+  const in3h = now.getTime() + 3 * 3600_000
+  const tonight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 19, 0, 0)
+  if (tonight.getTime() <= now.getTime() + 60_000) tonight.setDate(tonight.getDate() + 1)
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0)
+  const deltaMon = (8 - now.getDay()) % 7 || 7
+  const nextMon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + deltaMon, 9, 0, 0)
+  return [
+    { label: t('In 3 hours', '3 小时后'), at: in3h },
+    { label: t('Tonight 19:00', '今晚 19:00'), at: tonight.getTime() },
+    { label: t('Tomorrow 09:00', '明早 09:00'), at: tomorrow.getTime() },
+    { label: t('Next Monday 09:00', '下周一 09:00'), at: nextMon.getTime() }
+  ]
+}
+
+function scrollRowIntoView(id: string) {
+  nextTick(() => {
+    const el = listContainerRef.value?.querySelector(`[data-msg-id="${CSS.escape(id)}"]`)
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ block: 'nearest' })
+    }
+  })
+}
+
+function onRowDragStart(e: DragEvent, msg: MessageSummary) {
+  const ids = selectedSet.value.has(msg.id) ? [...selectedIds.value] : [msg.id]
+  draggingIds.value = ids
+  activeDropTarget.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', ids.join(','))
+  }
+}
+
+function onRowDragEnd() {
+  draggingIds.value = []
+  activeDropTarget.value = null
+}
+
+async function handleDropAction(kind: 'ARCHIVE' | 'TRASH' | 'MARK_READ' | 'MOVE' | 'LABEL', target?: string) {
+  const ids = [...draggingIds.value]
+  draggingIds.value = []
+  activeDropTarget.value = null
+  if (ids.length === 0 || batchBusy.value) return
+  batchBusy.value = true
+  try {
+    if (kind === 'LABEL' && target) {
+      await Promise.all(
+        ids.map((id) => {
+          const existing = new Set(mail.labelAssignments[id] || [])
+          existing.add(target)
+          return mail.setMessageLabels(id, Array.from(existing))
+        })
+      )
+      const labelName = labelsById.value.get(target)?.name || ''
+      mail.showToast(
+        t(`Applied label "${labelName}" to ${ids.length} message(s)`, `已为 ${ids.length} 封邮件添加标签「${labelName}」`),
+        'success'
+      )
+      return
+    }
+    if (ids.length === 1) {
+      const id = ids[0]
+      if (kind === 'ARCHIVE') await mail.archiveMail(id)
+      else if (kind === 'TRASH') await mail.trashMail(id)
+      else if (kind === 'MARK_READ') {
+        await mail.setMailSeen(id, true)
+        mail.showToast(t('Marked as read', '已标为已读'), 'success')
+      } else if (kind === 'MOVE' && target) {
+        await mail.moveMail(id, target)
+      }
+      if (kind !== 'MARK_READ') {
+        fullTextResults.value = fullTextResults.value.filter(m => m.id !== id)
+        labelResults.value = labelResults.value.filter(m => m.id !== id)
+      }
+      if (unreadResults.value) {
+        unreadResults.value = unreadResults.value.filter(m => m.id !== id)
+      }
+      selectedIds.value = selectedIds.value.filter(item => item !== id)
+      return
+    }
+    const result = await mail.batchMail(ids, kind as BatchMailAction, target)
+    const done = new Set(result.succeeded)
+    selectedIds.value = selectedIds.value.filter(id => !done.has(id))
+    if (kind !== 'MARK_READ') {
+      fullTextResults.value = fullTextResults.value.filter(m => !done.has(m.id))
+      labelResults.value = labelResults.value.filter(m => !done.has(m.id))
+    }
+    if (unreadResults.value) {
+      unreadResults.value = unreadResults.value.filter(m => !done.has(m.id))
+    }
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Drag action failed', '拖拽整理失败'), 'error')
+  } finally {
+    batchBusy.value = false
+  }
+}
 
 function applySearchOperator(token: string, runImmediately = true) {
   showSearchHelper.value = false
@@ -489,25 +605,30 @@ async function quickTogglePin(msg: MessageSummary) {
   }
 }
 
-async function quickSnooze(msg: MessageSummary) {
-  if (isSnoozed(msg.id)) {
-    await mail.setMailSnoozed(msg.id, null).catch(err => mail.showToast(err instanceof Error ? err.message : t('Failed to cancel snooze', '取消提醒失败'), 'error'))
+function quickSnooze(msg: MessageSummary) {
+  snoozeTarget.value = msg
+  const tomorrowMorning = new Date()
+  tomorrowMorning.setDate(tomorrowMorning.getDate() + 1)
+  tomorrowMorning.setHours(9, 0, 0, 0)
+  customSnoozeAt.value = toDatetimeLocalValue(tomorrowMorning.getTime())
+}
+
+async function applySnooze(until: number | null) {
+  const msg = snoozeTarget.value
+  if (!msg || snoozeBusy.value) return
+  if (until !== null && (!Number.isFinite(until) || until < Date.now() + 60_000)) {
+    mail.showToast(t('Snooze time must be at least 1 minute in the future', '稍后提醒时间需晚于当前时间至少 1 分钟'), 'info')
     return
   }
-  const choice = window.prompt(t('Snooze until: 1=In 3 hours, 2=Tonight 19:00, 3=Tomorrow 09:00, 4=Next Mon 09:00', '输入稍后提醒选项：1=3小时后，2=今晚19:00，3=明早09:00，4=下周一09:00'), '3')
-  if (!choice) return
-  const now = new Date()
-  let target = new Date(now.getTime() + 3 * 3600_000)
-  if (choice.trim() === '2') {
-    target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 19, 0, 0)
-    if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1)
-  } else if (choice.trim() === '3') {
-    target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0)
-  } else if (choice.trim() === '4') {
-    const delta = (8 - now.getDay()) % 7 || 7
-    target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta, 9, 0, 0)
+  snoozeBusy.value = true
+  try {
+    await mail.setMailSnoozed(msg.id, until)
+    snoozeTarget.value = null
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Failed to update snooze', '设置稍后提醒失败'), 'error')
+  } finally {
+    snoozeBusy.value = false
   }
-  await mail.setMailSnoozed(msg.id, target.getTime()).catch(err => mail.showToast(err instanceof Error ? err.message : t('Failed to set snooze', '设置提醒失败'), 'error'))
 }
 
 async function quickArchive(msg: MessageSummary) {
@@ -599,6 +720,10 @@ function isEditableTarget(el: EventTarget | null): boolean {
 
 function onWindowKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
+    if (snoozeTarget.value) {
+      snoozeTarget.value = null
+      return
+    }
     if (showSearchHelper.value) {
       showSearchHelper.value = false
       return
@@ -642,6 +767,7 @@ function onWindowKeydown(e: KeyboardEvent) {
     const idx = list.findIndex(m => m.id === focusedId.value)
     const next = list[idx < 0 ? 0 : Math.min(idx + 1, list.length - 1)]
     focusedId.value = next.id
+    scrollRowIntoView(next.id)
     if (props.splitPaneActive) openMailRow(next)
     return
   }
@@ -650,6 +776,7 @@ function onWindowKeydown(e: KeyboardEvent) {
     const idx = list.findIndex(m => m.id === focusedId.value)
     const prev = list[idx <= 0 ? 0 : idx - 1]
     focusedId.value = prev.id
+    scrollRowIntoView(prev.id)
     if (props.splitPaneActive) openMailRow(prev)
     return
   }
@@ -1083,8 +1210,68 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- Drag-to-Organize Drop Target Bar -->
+    <div
+      v-if="draggingIds.length > 0"
+      class="flex flex-wrap items-center gap-2 border-b-2 border-dashed border-[#145a46] bg-[#eef8f1] px-4 py-2 text-xs text-[#142e2a]"
+    >
+      <span class="font-semibold text-[#145a46]">
+        {{ t(`Drop ${draggingIds.length} email(s) onto:`, `拖放 ${draggingIds.length} 封邮件到：`) }}
+      </span>
+      <div
+        class="rounded-lg border px-2.5 py-1 font-medium transition"
+        :class="activeDropTarget === 'archive' ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+        @dragover.prevent="activeDropTarget = 'archive'"
+        @dragleave="activeDropTarget === 'archive' && (activeDropTarget = null)"
+        @drop.prevent="handleDropAction('ARCHIVE')"
+      >
+        {{ t('📥 Archive', '📥 归档') }}
+      </div>
+      <div
+        class="rounded-lg border px-2.5 py-1 font-medium transition"
+        :class="activeDropTarget === 'read' ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+        @dragover.prevent="activeDropTarget = 'read'"
+        @dragleave="activeDropTarget === 'read' && (activeDropTarget = null)"
+        @drop.prevent="handleDropAction('MARK_READ')"
+      >
+        {{ t('✓ Mark read', '✓ 标为已读') }}
+      </div>
+      <div
+        class="rounded-lg border px-2.5 py-1 font-medium transition"
+        :class="activeDropTarget === 'trash' ? 'border-[#a83824] bg-[#a83824] text-white' : 'border-[#e3c4b8] bg-white text-[#8a3a26]'"
+        @dragover.prevent="activeDropTarget = 'trash'"
+        @dragleave="activeDropTarget === 'trash' && (activeDropTarget = null)"
+        @drop.prevent="handleDropAction('TRASH')"
+      >
+        {{ t('🗑 Trash', '🗑 垃圾箱') }}
+      </div>
+      <div
+        v-for="folder in currentFolders.filter(f => f.path !== mail.selectedFolder).slice(0, 6)"
+        :key="`drop-folder-${folder.path}`"
+        class="rounded-lg border px-2.5 py-1 font-medium transition"
+        :class="activeDropTarget === `folder:${folder.path}` ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a]'"
+        @dragover.prevent="activeDropTarget = `folder:${folder.path}`"
+        @dragleave="activeDropTarget === `folder:${folder.path}` && (activeDropTarget = null)"
+        @drop.prevent="handleDropAction('MOVE', folder.path)"
+      >
+        📁 {{ folder.name }}
+      </div>
+      <div
+        v-for="lbl in mail.labels.slice(0, 6)"
+        :key="`drop-label-${lbl.id}`"
+        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-medium transition"
+        :class="activeDropTarget === `label:${lbl.id}` ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#142e2a]'"
+        @dragover.prevent="activeDropTarget = `label:${lbl.id}`"
+        @dragleave="activeDropTarget === `label:${lbl.id}` && (activeDropTarget = null)"
+        @drop.prevent="handleDropAction('LABEL', lbl.id)"
+      >
+        <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: lbl.color }" />
+        <span>{{ lbl.name }}</span>
+      </div>
+    </div>
+
     <!-- Messages list -->
-    <div class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7]">
+    <div ref="listContainerRef" class="min-h-0 flex-1 overflow-y-auto divide-y divide-[#e6ede7]">
       <div v-if="(mail.loadingMail && mail.mailMessages.length === 0) || (unreadLoading && unreadResults === null)" class="py-16 text-center text-sm text-[#52635c]">
         {{ t('Loading messages…', '正在加载邮件列表…') }}
       </div>
@@ -1151,13 +1338,18 @@ onBeforeUnmount(() => {
       <div
         v-for="msg in (threadMode ? [] : filteredMessages)"
         :key="msg.id"
+        :data-msg-id="msg.id"
+        draggable="true"
         class="group flex items-start gap-2.5 px-4 transition hover:bg-[#f6f8f2]"
         :class="[
           compactDensity ? 'py-2' : 'py-3',
           selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : '',
           props.selectedMessageId === msg.id ? 'border-l-2 border-l-[#145a46] bg-[#e8f3ea]' : '',
-          focusedId === msg.id && props.selectedMessageId !== msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : ''
+          focusedId === msg.id && props.selectedMessageId !== msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : '',
+          draggingIds.includes(msg.id) ? 'opacity-50' : ''
         ]"
+        @dragstart="onRowDragStart($event, msg)"
+        @dragend="onRowDragEnd"
         @mouseenter="scheduleHoverPrefetch(msg.id)"
         @mouseleave="cancelHoverPrefetch()"
         @contextmenu="openRowContextMenu($event, msg)"
@@ -1287,6 +1479,80 @@ onBeforeUnmount(() => {
       <button v-if="!contextMenu.msg.inTrash" type="button" class="flex w-full items-center justify-between px-3 py-1.5 hover:bg-[#fdf5f2] text-[#8a3a26]" @click="runContextAction('trash')">
         <span>{{ t('Move to trash', '移入垃圾箱') }}</span><span class="text-[10px]">⌫</span>
       </button>
+    </div>
+
+    <!-- Timezone-Aware Snooze Modal -->
+    <div
+      v-if="snoozeTarget"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      @click.self="snoozeTarget = null"
+    >
+      <div class="w-full max-w-sm rounded-2xl border border-[#d4ded5] bg-white p-5 text-xs shadow-2xl">
+        <div class="flex items-start justify-between gap-2 border-b border-[#e6ede7] pb-3">
+          <div class="min-w-0">
+            <h3 class="text-sm font-bold text-[#142e2a]">
+              {{ t('Snooze until…', '稍后提醒 (Snooze)') }}
+            </h3>
+            <p class="mt-0.5 truncate text-[11px] text-[#52635c]">
+              {{ snoozeTarget.subject || t('(No subject)', '(无主题)') }}
+            </p>
+          </div>
+          <span class="shrink-0 rounded-full bg-[#e8f3ea] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#145a46]">
+            {{ localTimezoneLabel() }}
+          </span>
+        </div>
+        <div class="mt-3 space-y-1.5">
+          <button
+            v-for="preset in snoozePresets()"
+            :key="preset.label"
+            type="button"
+            class="flex w-full items-center justify-between rounded-xl border border-[#e6ede7] bg-[#fafcf9] px-3 py-2 text-left transition hover:border-[#145a46] hover:bg-[#eef8f1]"
+            :disabled="snoozeBusy"
+            @click="applySnooze(preset.at)"
+          >
+            <span class="font-semibold text-[#142e2a]">{{ preset.label }}</span>
+            <span class="font-mono text-[11px] text-[#52635c]">{{ formatDateTimeWithTz(preset.at) }}</span>
+          </button>
+        </div>
+        <div class="mt-3 border-t border-[#e6ede7] pt-3">
+          <label class="block text-[11px] font-semibold text-[#52635c]">
+            {{ t(`Custom date & time (${localTimezoneLabel()})`, `自定义提醒时间（${localTimezoneLabel()}）`) }}
+          </label>
+          <div class="mt-1.5 flex gap-2">
+            <input
+              v-model="customSnoozeAt"
+              type="datetime-local"
+              class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a]"
+            >
+            <button
+              type="button"
+              class="rounded-lg bg-[#145a46] px-3 py-1.5 font-semibold text-white hover:bg-[#104b3b] disabled:opacity-50"
+              :disabled="snoozeBusy || !customSnoozeAt"
+              @click="applySnooze(new Date(customSnoozeAt).getTime())"
+            >
+              {{ t('Set', '确定') }}
+            </button>
+          </div>
+        </div>
+        <div class="mt-3 flex items-center justify-between border-t border-[#e6ede7] pt-3">
+          <button
+            v-if="isSnoozed(snoozeTarget.id)"
+            type="button"
+            class="rounded-lg border border-[#e3c4b8] bg-[#fdf5f2] px-2.5 py-1.5 font-semibold text-[#8a3a26] hover:bg-[#f9e5de]"
+            :disabled="snoozeBusy"
+            @click="applySnooze(null)"
+          >
+            {{ t('Unsnooze now', '取消提醒并恢复') }}
+          </button>
+          <button
+            type="button"
+            class="ml-auto rounded-lg border border-[#c3d3c6] bg-white px-3 py-1.5 text-[#52635c] hover:bg-[#e9f1e9]"
+            @click="snoozeTarget = null"
+          >
+            {{ t('Cancel', '取消') }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Shortcuts Cheat Sheet Modal -->

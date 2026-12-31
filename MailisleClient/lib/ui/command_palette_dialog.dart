@@ -58,7 +58,30 @@ class _CommandPaletteDialog extends StatefulWidget {
 class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   final _controller = TextEditingController();
   final _focus = FocusNode();
+  final _scrollController = ScrollController();
+  final Map<int, GlobalKey> _itemKeys = <int, GlobalKey>{};
   int _selectedIndex = 0;
+
+  void _scrollSelectedIntoView(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _itemKeys[index]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 80),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+          alignment: 0.5,
+        );
+      } else if (_scrollController.hasClients) {
+        final target = (index * 54.0).clamp(
+          0.0,
+          _scrollController.position.maxScrollExtent,
+        );
+        _scrollController.jumpTo(target);
+      }
+    });
+  }
 
   String t(String zh, String en) => trCode(widget.localeCode, zh, en);
 
@@ -99,6 +122,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   void dispose() {
     _controller.dispose();
     _focus.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -128,13 +152,15 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
             }
             if (items.isEmpty) return KeyEventResult.ignored;
             if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-              setState(() => _selectedIndex = (_selectedIndex + 1) % items.length);
+              final next = (_selectedIndex + 1) % items.length;
+              setState(() => _selectedIndex = next);
+              _scrollSelectedIntoView(next);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-              setState(
-                () => _selectedIndex = (_selectedIndex - 1 + items.length) % items.length,
-              );
+              final prev = (_selectedIndex - 1 + items.length) % items.length;
+              setState(() => _selectedIndex = prev);
+              _scrollSelectedIntoView(prev);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.enter) {
@@ -198,6 +224,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
               Divider(height: 1, color: borderLine(context)),
               Flexible(
                 child: ListView.separated(
+                  controller: _scrollController,
                   shrinkWrap: true,
                   itemCount: items.length,
                   separatorBuilder: (_, _) =>
@@ -205,7 +232,9 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                   itemBuilder: (ctx, idx) {
                     final item = items[idx];
                     final selected = idx == _selectedIndex;
+                    final itemKey = _itemKeys.putIfAbsent(idx, GlobalKey.new);
                     return Material(
+                      key: itemKey,
                       color: selected ? selectedTileBg(ctx) : Colors.transparent,
                       child: InkWell(
                         onTap: () => _execute(item),

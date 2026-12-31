@@ -13,11 +13,14 @@ import {
   extractSlashTemplateQuery,
   extractTrailingRecipientQuery,
   formatBytes,
+  formatDateTimeWithTz,
   generateUuid,
+  localTimezoneLabel,
   mentionsForgottenAttachment,
   normalizeForwardSubject,
   normalizeReplySubject,
-  parseEmailList
+  parseEmailList,
+  toDatetimeLocalValue
 } from '~/utils/format'
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward' | 'draft'
@@ -445,6 +448,13 @@ function insertRichLink() {
   execRichCommand('createLink', url.trim())
 }
 
+function toggleScheduleMenu() {
+  showScheduleMenu.value = !showScheduleMenu.value
+  if (showScheduleMenu.value && !customScheduleAt.value) {
+    customScheduleAt.value = toDatetimeLocalValue(Date.now() + 2 * 60 * 60 * 1000)
+  }
+}
+
 function schedulePresets(): Array<{ label: string; at: number }> {
   const now = new Date()
   const inOneHour = now.getTime() + 60 * 60 * 1000
@@ -454,10 +464,13 @@ function schedulePresets(): Array<{ label: string; at: number }> {
   const tomorrowMorning = new Date(now)
   tomorrowMorning.setDate(tomorrowMorning.getDate() + 1)
   tomorrowMorning.setHours(9, 0, 0, 0)
+  const deltaMon = (8 - now.getDay()) % 7 || 7
+  const nextMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + deltaMon, 9, 0, 0)
   return [
     { label: t('In 1 hour', '1 小时后'), at: inOneHour },
     { label: t('Tonight at 18:00', '今晚 18:00'), at: tonight.getTime() },
-    { label: t('Tomorrow at 09:00', '明早 09:00'), at: tomorrowMorning.getTime() }
+    { label: t('Tomorrow at 09:00', '明早 09:00'), at: tomorrowMorning.getTime() },
+    { label: t('Next Monday at 09:00', '下周一 09:00'), at: nextMonday.getTime() }
   ]
 }
 
@@ -934,24 +947,30 @@ onBeforeUnmount(() => {
               type="button"
               class="rounded-lg border border-[#145a46] bg-white px-3 py-2 text-xs font-semibold text-[#145a46] hover:bg-[#e8f3ea] disabled:opacity-60"
               :disabled="sending || scheduling"
-              @click="showScheduleMenu = !showScheduleMenu"
+              @click="toggleScheduleMenu"
             >
               {{ scheduling ? t('Scheduling…', '排期中…') : t('Schedule Send ▾', '定时发送 ▾') }}
             </button>
             <div
               v-if="showScheduleMenu"
-              class="absolute bottom-full right-0 z-30 mb-2 w-60 rounded-xl border border-[#d4ded5] bg-white p-2 text-xs shadow-xl"
+              class="absolute bottom-full right-0 z-30 mb-2 w-72 rounded-xl border border-[#d4ded5] bg-white p-2.5 text-xs shadow-xl"
             >
+              <div class="mb-1.5 flex items-center justify-between px-1 text-[10px] text-[#52635c]">
+                <span class="font-semibold">{{ t('Schedule delivery', '选择发送时间') }}</span>
+                <span class="rounded bg-[#e8f3ea] px-1.5 py-0.5 font-mono font-semibold text-[#145a46]">
+                  {{ localTimezoneLabel() }}
+                </span>
+              </div>
               <button
                 v-for="preset in schedulePresets()"
                 :key="preset.label"
                 type="button"
-                class="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[#142e2a] hover:bg-[#e8f3ea]"
+                class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#142e2a] hover:bg-[#e8f3ea]"
                 @click="handleScheduleSend(preset.at)"
               >
                 <span class="font-medium">{{ preset.label }}</span>
-                <span class="text-[10px] text-[#52635c]">
-                  {{ new Date(preset.at).toLocaleTimeString(isZh ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit' }) }}
+                <span class="shrink-0 font-mono text-[10px] text-[#52635c]">
+                  {{ formatDateTimeWithTz(preset.at) }}
                 </span>
               </button>
               <div class="mt-2 border-t border-[#e6ede7] pt-2">

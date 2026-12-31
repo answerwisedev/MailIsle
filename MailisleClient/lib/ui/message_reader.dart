@@ -116,6 +116,7 @@ class _MessageReaderState extends State<MessageReader> {
   bool _showTranslated = true;
   bool _summarizing = false;
   bool _draftingAiReply = false;
+  bool _downloadingZip = false;
   String? _historyEmailOverride;
   final Set<String> _downloadingParts = <String>{};
   String? _translateError;
@@ -972,6 +973,36 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
       if (mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => _quickSending = false);
+    }
+  }
+
+  Future<void> _downloadAllZip(MailDetail mail) async {
+    if (_downloadingZip) return;
+    setState(() => _downloadingZip = true);
+    try {
+      final bytes = await context.read<AppState>().api.attachmentsZip(
+        mail.summary.id,
+        abortTrigger: _downloadLifetime.future,
+      );
+      if (!mounted || ModalRoute.of(context)?.isActive == false) return;
+      final slug = mail.summary.subject
+          .replaceAll(RegExp(r'[\\/:*?"<>|\r\n\t]+'), ' ')
+          .trim();
+      final baseName = slug.isEmpty
+          ? 'mail'
+          : (slug.length > 40 ? slug.substring(0, 40) : slug);
+      await saveMailAttachment(
+        context,
+        bytes,
+        '$baseName-attachments.zip',
+        'application/zip',
+      );
+    } catch (e) {
+      if (mounted && ModalRoute.of(context)?.isActive != false) {
+        showError(context, e);
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingZip = false);
     }
   }
 
@@ -2605,11 +2636,41 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                     const SizedBox(height: 32),
                                     const Divider(),
                                     const SizedBox(height: 20),
-                                    Text(
-                                      trLocale('附件 · ${attachments.length}', 'Attachments · ${attachments.length}'),
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                                    Row(
+                                      children: [
+                                        Text(
+                                          trLocale('附件 · ${attachments.length}', 'Attachments · ${attachments.length}'),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        if (attachments.length >= 2) ...[
+                                          const Spacer(),
+                                          TextButton.icon(
+                                            onPressed: _downloadingZip
+                                                ? null
+                                                : () => _downloadAllZip(mail),
+                                            icon: _downloadingZip
+                                                ? const SizedBox(
+                                                    width: 14,
+                                                    height: 14,
+                                                    child: CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                    ),
+                                                  )
+                                                : const Icon(
+                                                    Icons.folder_zip_outlined,
+                                                    size: 16,
+                                                  ),
+                                            label: Text(
+                                              _downloadingZip
+                                                  ? trLocale('打包中…', 'Packaging…')
+                                                  : trLocale('全部打包下载 (ZIP)', 'Download all (ZIP)'),
+                                              style: const TextStyle(fontSize: 12),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                     const SizedBox(height: 12),
                                   ],

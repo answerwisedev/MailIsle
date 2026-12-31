@@ -648,6 +648,26 @@ void main() {
       await tester.tap(find.text('预览排版'));
       await tester.pumpAndSettle();
       expect(find.text('返回编辑'), findsOneWidget);
+
+      // Ctrl+Enter triggers send confirmation dialog from ComposeDialog
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('发送这封邮件？'), findsOneWidget);
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+
+      // Schedule Send dialog displays timezone badge and Next Monday / Custom presets
+      await tester.ensureVisible(find.text('定时发送'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('定时发送'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('UTC'), findsWidgets);
+      expect(find.text('下周一 09:00'), findsOneWidget);
+      expect(find.text('自定义日期与时间…'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
     },
   );
 

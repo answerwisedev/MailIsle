@@ -337,3 +337,43 @@ export function extractSlashTemplateQuery(bodyText: string): string | null {
   const match = SLASH_TEMPLATE_RE.exec(bodyText || '')
   return match ? match[1].toLowerCase() : null
 }
+
+export function localTimezoneLabel(date = new Date()): string {
+  const offsetMin = -date.getTimezoneOffset()
+  if (offsetMin === 0) return 'UTC'
+  const sign = offsetMin > 0 ? '+' : '-'
+  const absMin = Math.abs(offsetMin)
+  const hours = Math.floor(absMin / 60)
+  const mins = absMin % 60
+  return mins === 0 ? `UTC${sign}${hours}` : `UTC${sign}${hours}:${String(mins).padStart(2, '0')}`
+}
+
+export function formatDateTimeWithTz(timestampMs: number, nowMs = Date.now()): string {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return ''
+  const date = new Date(timestampMs)
+  const now = new Date(nowMs)
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  const tz = localTimezoneLabel(date)
+  const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const diffDays = Math.round((dayStart(date) - dayStart(now)) / 86_400_000)
+  if (diffDays === 0) {
+    return `${tr('Today', '今天')} ${hh}:${mm} (${tz})`
+  }
+  if (diffDays === 1) {
+    return `${tr('Tomorrow', '明天')} ${hh}:${mm} (${tz})`
+  }
+  const mo = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  return `${mo}/${dd} ${hh}:${mm} (${tz})`
+}
+
+export function toDatetimeLocalValue(timestampMs: number): string {
+  const d = new Date(timestampMs)
+  const yyyy = d.getFullYear()
+  const mo = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${yyyy}-${mo}-${dd}T${hh}:${mm}`
+}

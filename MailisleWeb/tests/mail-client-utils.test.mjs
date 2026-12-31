@@ -13,14 +13,17 @@ import {
   extractTrailingRecipientQuery,
   extractVerificationCode,
   formatBytes,
+  formatDateTimeWithTz,
   isArchivedMail,
   isImageAttachment,
   isPdfAttachment,
+  localTimezoneLabel,
   mentionsForgottenAttachment,
   normalizeForwardSubject,
   normalizeReplySubject,
   parseEmailList,
-  splitQuotedText
+  splitQuotedText,
+  toDatetimeLocalValue
 } from '../utils/format.ts'
 import { sanitizeMailHtml } from '../utils/mailHtml.ts'
 import { matchesLocalMailSearch, parseMailSearchQuery } from '../utils/searchQuery.ts'
@@ -533,4 +536,37 @@ test('detectExternalRecipients flags external domains for work mailboxes and ign
   assert.equal(extractSlashTemplateQuery('Hi Bob,\n/thanks'), 'thanks')
   assert.equal(extractSlashTemplateQuery('https://mailisle.com/docs'), null)
   assert.equal(extractSlashTemplateQuery('Regular text'), null)
+})
+
+test('timezone-aware date helpers format local TZ clearly and downloadAttachmentsZipBlob hits the ZIP endpoint', async () => {
+  const tz = localTimezoneLabel(new Date())
+  assert.match(tz, /^UTC([+-]\d{1,2}(:\d{2})?)?$/)
+
+  const now = new Date(2026, 5, 15, 10, 0, 0).getTime()
+  const tonight = new Date(2026, 5, 15, 19, 0, 0).getTime()
+  const tomorrow = new Date(2026, 5, 16, 9, 0, 0).getTime()
+  setLocale('zh')
+  assert.ok(formatDateTimeWithTz(tonight, now).includes('今天 19:00'))
+  assert.ok(formatDateTimeWithTz(tomorrow, now).includes('明天 09:00'))
+  assert.ok(formatDateTimeWithTz(tomorrow, now).includes('UTC'))
+  assert.equal(toDatetimeLocalValue(tomorrow), '2026-06-16T09:00')
+
+  let seenUrl = ''
+  const server = createServer((req, res) => {
+    seenUrl = req.url || ''
+    res.writeHead(200, { 'Content-Type': 'application/zip' })
+    res.end(Buffer.from('PK\x03\x04demo'))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const api = createMailisleApiClient({
+      getBaseUrl: () => `http://127.0.0.1:${server.address().port}`,
+      getToken: () => 'tok'
+    })
+    const blob = await api.downloadAttachmentsZipBlob('msg/42')
+    assert.equal(seenUrl, '/api/v1/messages/msg%2F42/attachments/zip')
+    assert.equal(blob.size, 8)
+  } finally {
+    server.close()
+  }
 })

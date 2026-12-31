@@ -580,6 +580,15 @@ class MailController(private val service: MailService, private val send: SendSer
         service.permanentlyDelete(owner(request).id,id)
         return ApiResponse(data = true)
     }
+    @GetMapping("/messages/{id}/attachments/zip")
+    fun attachmentsZip(@PathVariable id: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
+        val download = service.attachmentsZip(owner(request).id, id)
+        return ResponseEntity.ok()
+            .contentType(MediaType("application", "zip"))
+            .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(download.name, StandardCharsets.UTF_8).build().toString())
+            .header("X-Content-Type-Options", "nosniff")
+            .body(download.bytes)
+    }
     @GetMapping("/messages/{id}/attachments/{part}") fun attachment(@PathVariable id: String, @PathVariable part: String, request: HttpServletRequest): ResponseEntity<ByteArray> {
         val download = service.attachment(owner(request).id,id,part)
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)

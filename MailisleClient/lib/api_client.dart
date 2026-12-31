@@ -444,6 +444,14 @@ class ApiClient {
     rejectFileSize: rejectFileSize,
   );
 
+  Future<Uint8List> attachmentsZip(
+    String id, {
+    Future<void>? abortTrigger,
+  }) => downloadFile(
+    '/messages/${Uri.encodeComponent(id)}/attachments/zip',
+    abortTrigger: abortTrigger,
+  );
+
   Future<Json> attachmentPreview(String id, String part) async {
     final data = await request(
       'GET',

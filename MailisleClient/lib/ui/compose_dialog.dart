@@ -1128,6 +1128,63 @@ class _ComposeDialogState extends State<ComposeDialog> {
     Navigator.pop(context);
   }
 
+  String _localTzLabel([DateTime? dt]) {
+    final offset = (dt ?? DateTime.now()).timeZoneOffset;
+    if (offset.inMinutes == 0) return 'UTC';
+    final sign = offset.inMinutes > 0 ? '+' : '-';
+    final absMin = offset.inMinutes.abs();
+    final h = absMin ~/ 60;
+    final m = absMin % 60;
+    return m == 0
+        ? 'UTC$sign$h'
+        : 'UTC$sign$h:${m.toString().padLeft(2, '0')}';
+  }
+
+  String _formatDateTimeWithTz(DateTime dt) {
+    final local = dt.toLocal();
+    return '${local.toString().substring(0, 16)} (${_localTzLabel(local)})';
+  }
+
+  Future<int?> _pickCustomDateTime(DateTime initial) async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial.isAfter(now) ? initial : now,
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return null;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null || !mounted) return null;
+    final chosen = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      time.hour,
+      time.minute,
+    );
+    if (chosen.isBefore(DateTime.now().add(const Duration(seconds: 30)))) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              trLocale(
+                '请选择晚于当前时间的发送时刻',
+                'Please choose a future delivery time',
+              ),
+            ),
+          ),
+        );
+      }
+      return null;
+    }
+    return chosen.millisecondsSinceEpoch;
+  }
+
   Future<void> _scheduleSend() async {
     if (_busy ||
         _restoring ||
@@ -1140,38 +1197,108 @@ class _ComposeDialogState extends State<ComposeDialog> {
     if (!await _confirmForgottenAttachmentIfNeeded()) return;
     if (!mounted) return;
     final now = DateTime.now();
+    final inOneHour = now.add(const Duration(hours: 1));
     var tonight = DateTime(now.year, now.month, now.day, 18);
     if (tonight.isBefore(now.add(const Duration(minutes: 2)))) {
       tonight = tonight.add(const Duration(days: 1));
     }
     final tomorrowMorning = DateTime(now.year, now.month, now.day + 1, 9);
-    final sendAt = await showDialog<int>(
+    final daysUntilMonday = (DateTime.monday - now.weekday + 7) % 7;
+    final nextMonday = DateTime(
+      now.year,
+      now.month,
+      now.day + (daysUntilMonday == 0 ? 7 : daysUntilMonday),
+      9,
+    );
+    final tz = _localTzLabel(now);
+    final picked = await showDialog<int>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
-        title: Text(trLocale('定时发送', 'Schedule Send')),
+        title: Row(
+          children: [
+            Expanded(child: Text(trLocale('定时发送', 'Schedule Send'))),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: softAccentBg(dialogContext),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                tz,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: accentColor(dialogContext),
+                ),
+              ),
+            ),
+          ],
+        ),
         children: [
           SimpleDialogOption(
-            onPressed: () => Navigator.pop(
-              dialogContext,
-              now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+            onPressed: () =>
+                Navigator.pop(dialogContext, inOneHour.millisecondsSinceEpoch),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.schedule_rounded, size: 18),
+              title: Text(trLocale('1 小时后', 'In 1 hour')),
+              subtitle: Text(_formatDateTimeWithTz(inOneHour)),
             ),
-            child: Text(trLocale('1 小时后', 'In 1 hour')),
           ),
           SimpleDialogOption(
             onPressed: () =>
                 Navigator.pop(dialogContext, tonight.millisecondsSinceEpoch),
-            child: Text(trLocale('今晚 18:00', 'Tonight 18:00')),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.nights_stay_outlined, size: 18),
+              title: Text(trLocale('今晚 18:00', 'Tonight 18:00')),
+              subtitle: Text(_formatDateTimeWithTz(tonight)),
+            ),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(
               dialogContext,
               tomorrowMorning.millisecondsSinceEpoch,
             ),
-            child: Text(trLocale('明早 09:00', 'Tomorrow 09:00')),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.wb_sunny_outlined, size: 18),
+              title: Text(trLocale('明早 09:00', 'Tomorrow 09:00')),
+              subtitle: Text(_formatDateTimeWithTz(tomorrowMorning)),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(dialogContext, nextMonday.millisecondsSinceEpoch),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.date_range_outlined, size: 18),
+              title: Text(trLocale('下周一 09:00', 'Next Monday 09:00')),
+              subtitle: Text(_formatDateTimeWithTz(nextMonday)),
+            ),
+          ),
+          const Divider(height: 12),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, -1),
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.edit_calendar_outlined, size: 18),
+              title: Text(trLocale('自定义日期与时间…', 'Pick custom date & time…')),
+              subtitle: Text(trLocale('按本地时区 ($tz)', 'Using local time ($tz)')),
+            ),
           ),
         ],
       ),
     );
+    if (picked == null || !mounted) return;
+    final sendAt = picked == -1
+        ? await _pickCustomDateTime(tomorrowMorning)
+        : picked;
     if (sendAt == null || !mounted) return;
     setState(() {
       _busy = true;
@@ -1196,9 +1323,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
       await _state.scheduleSend(message, sendAt, _attachments);
       await _draftSync.sent();
       if (!mounted) return;
-      final when = DateTime.fromMillisecondsSinceEpoch(
-        sendAt,
-      ).toLocal().toString().substring(0, 16);
+      final when = _formatDateTimeWithTz(
+        DateTime.fromMillisecondsSinceEpoch(sendAt),
+      );
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1273,12 +1400,29 @@ class _ComposeDialogState extends State<ComposeDialog> {
   KeyEventResult _handleComposeKeyEvent(KeyEvent event, bool locked) {
     if (locked || event is! KeyDownEvent) return KeyEventResult.ignored;
     final hw = HardwareKeyboard.instance;
-    if ((hw.isControlPressed || hw.isMetaPressed) &&
-        !hw.isAltPressed &&
-        event.logicalKey == LogicalKeyboardKey.keyV &&
+    final primaryMod = (hw.isControlPressed || hw.isMetaPressed) && !hw.isAltPressed;
+    if (!primaryMod) return KeyEventResult.ignored;
+
+    if (!hw.isShiftPressed &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      unawaited(_send());
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyV &&
         hasNativeClipboardImageOrFiles()) {
       unawaited(_pasteClipboardAttachments(quietIfEmpty: true));
       return KeyEventResult.handled;
+    }
+    if (_richHtml && !_previewMarkdown && !hw.isShiftPressed) {
+      if (event.logicalKey == LogicalKeyboardKey.keyB) {
+        _applyMarkdownFormat('**', '**', trLocale('粗体', 'bold'));
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.keyI) {
+        _applyMarkdownFormat('*', '*', trLocale('斜体', 'italic'));
+        return KeyEventResult.handled;
+      }
     }
     return KeyEventResult.ignored;
   }

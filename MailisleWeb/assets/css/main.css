@@ -149,7 +149,10 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
 .mailisle-dark .bg-\[\#fbfcf9\],
 .mailisle-dark .bg-\[\#f8faf7\],
 .mailisle-dark .bg-\[\#f2f6f2\],
-.mailisle-dark .bg-\[\#f1f7f3\] {
+.mailisle-dark .bg-\[\#f1f7f3\],
+.mailisle-dark .bg-\[\#fafcf9\],
+.mailisle-dark .bg-\[\#f6fbf7\],
+.mailisle-dark .bg-\[\#f9fbf9\] {
   background-color: #111b18 !important;
 }
 .mailisle-dark .bg-\[\#e8f3ea\],
@@ -180,19 +183,32 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
 }
 .mailisle-dark .bg-\[\#fbf8ee\],
 .mailisle-dark .bg-\[\#fdf5e8\],
-.mailisle-dark .bg-\[\#f5efd9\] {
+.mailisle-dark .bg-\[\#f5efd9\],
+.mailisle-dark .bg-\[\#fdf9ee\] {
   background-color: #2c2516 !important;
 }
 .mailisle-dark .border-\[\#d4ded5\],
 .mailisle-dark .border-\[\#b9cabd\],
 .mailisle-dark .border-\[\#c3d3c6\],
+.mailisle-dark .border-\[\#c5dccb\],
 .mailisle-dark .border-\[\#e6ede7\],
+.mailisle-dark .border-\[\#e3ebe4\],
 .mailisle-dark .border-\[\#edf2ee\],
 .mailisle-dark .border-\[\#bcd8c5\],
+.mailisle-dark .border-\[\#b9d8c4\],
 .mailisle-dark .border-\[\#e3c4b8\],
 .mailisle-dark .divide-\[\#e6ede7\] > :not([hidden]) ~ :not([hidden]),
-.mailisle-dark .divide-\[\#edf2ee\] > :not([hidden]) ~ :not([hidden]) {
+.mailisle-dark .divide-\[\#edf2ee\] > :not([hidden]) ~ :not([hidden]),
+.mailisle-dark .divide-\[\#eef3ee\] > :not([hidden]) ~ :not([hidden]) {
   border-color: #283a33 !important;
+}
+.mailisle-dark .border-\[\#e5d2a4\],
+.mailisle-dark .border-\[\#e5dec9\],
+.mailisle-dark .border-\[\#d7c89c\] {
+  border-color: #5e4a22 !important;
+}
+.mailisle-dark .border-\[\#d6907e\] {
+  border-color: #6b352c !important;
 }
 .mailisle-dark .text-\[\#142e2a\],
 .mailisle-dark .text-\[\#1d3b36\],
@@ -206,7 +222,8 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
 .mailisle-dark .text-\[\#35524b\],
 .mailisle-dark .text-\[\#4e6058\],
 .mailisle-dark .text-\[\#5b6d65\],
-.mailisle-dark .text-\[\#60736b\] {
+.mailisle-dark .text-\[\#60736b\],
+.mailisle-dark .text-\[\#6e7e77\] {
   color: #9cb3a8 !important;
 }
 .mailisle-dark .text-\[\#145a46\] {
@@ -216,16 +233,20 @@ figcaption { text-align: right; margin-top: .7rem; font-size: .82rem; color: var
   color: #f29a86 !important;
 }
 .mailisle-dark .text-\[\#6e5624\],
+.mailisle-dark .text-\[\#6e5214\],
 .mailisle-dark .text-\[\#5b451a\],
-.mailisle-dark .text-\[\#805638\] {
+.mailisle-dark .text-\[\#805638\],
+.mailisle-dark .text-\[\#b57c16\] {
   color: #e6c27a !important;
 }
 .mailisle-dark .hover\:bg-\[\#f6f8f2\]:hover,
 .mailisle-dark .hover\:bg-\[\#e9f1e9\]:hover,
 .mailisle-dark .hover\:bg-\[\#e8f3ea\]:hover,
+.mailisle-dark .hover\:bg-\[\#eef8f1\]:hover,
 .mailisle-dark .hover\:bg-\[\#edf4ee\]:hover,
 .mailisle-dark .hover\:bg-\[\#d9eadf\]:hover,
 .mailisle-dark .hover\:bg-\[\#f2f6f2\]:hover,
+.mailisle-dark .hover\:bg-\[\#f1f6f1\]:hover,
 .mailisle-dark .hover\:bg-\[\#e1ece3\]:hover,
 .mailisle-dark .hover\:bg-\[\#def0e4\]:hover {
   background-color: #1d2e28 !important;

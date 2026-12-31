@@ -49,6 +49,7 @@ const preferPlainText = ref(false)
 const forceLightCanvas = ref(false)
 const cidBlobUrls = ref<Record<string, string>>({})
 const downloadingPart = ref<string | null>(null)
+const downloadingZip = ref(false)
 const previewAttachment = ref<{
   name: string
   url?: string
@@ -232,11 +233,35 @@ function adjustFontScale(delta: number) {
   } catch {}
 }
 
+function onReaderKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  if (previewAttachment.value) {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    closeAttachmentPreview()
+  } else if (showSenderRuleForm.value) {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    showSenderRuleForm.value = false
+  } else if (rawSourceText.value !== null) {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    rawSourceText.value = null
+  } else if (showMoveMenu.value || showLabelMenu.value || showAiReplyMenu.value) {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    showMoveMenu.value = false
+    showLabelMenu.value = false
+    showAiReplyMenu.value = false
+  }
+}
+
 onMounted(() => {
   try {
     const saved = Number(localStorage.getItem('mailisle_reader_font_scale'))
     if (Number.isFinite(saved) && saved >= 0.9 && saved <= 1.3) readerFontScale.value = saved
   } catch {}
+  window.addEventListener('keydown', onReaderKeydown, true)
 })
 
 // Translation state
@@ -798,6 +823,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onReaderKeydown, true)
   revokeBlobUrls()
 })
 
@@ -830,6 +856,30 @@ async function copyOtp(code: string) {
     mail.showToast(t(`Copied verification code: ${code}`, `已复制验证码：${code}`), 'success')
   } catch {
     mail.showToast(t(`Verification code: ${code}`, `验证码：${code}`), 'info')
+  }
+}
+
+async function handleDownloadAllZip() {
+  if (!props.detail || downloadingZip.value || downloadableAttachments.value.length < 2) return
+  downloadingZip.value = true
+  try {
+    const blob = await auth.api.downloadAttachmentsZipBlob(props.detail.summary.id)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    const slug = (props.detail.summary.subject || 'mail')
+      .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 40) || 'mail'
+    a.download = `${slug}-attachments.zip`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Failed to download attachments ZIP', '打包下载附件失败'), 'error')
+  } finally {
+    downloadingZip.value = false
   }
 }
 
@@ -1528,8 +1578,19 @@ async function handlePreview(att: AttachmentView) {
 
           <!-- Attachments -->
           <div v-if="downloadableAttachments.length > 0" class="mt-6 border-t border-[#d4ded5] pt-4">
-            <div class="mb-2 text-xs font-bold text-[#142e2a]">
-              {{ t(`Attachments (${downloadableAttachments.length})`, `附件（${downloadableAttachments.length}）`) }}
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold text-[#142e2a]">
+                {{ t(`Attachments (${downloadableAttachments.length})`, `附件（${downloadableAttachments.length}）`) }}
+              </span>
+              <button
+                v-if="downloadableAttachments.length >= 2"
+                type="button"
+                class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#145a46] hover:bg-[#e8f3ea] disabled:opacity-50"
+                :disabled="downloadingZip"
+                @click="handleDownloadAllZip"
+              >
+                {{ downloadingZip ? t('Packaging ZIP…', '打包中…') : t('⬇ Download all (ZIP)', '⬇ 全部打包下载 (ZIP)') }}
+              </button>
             </div>
             <div class="flex flex-wrap gap-2">
               <div
