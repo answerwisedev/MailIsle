@@ -90,6 +90,46 @@ Future<List<DraftAttachment>> pickDraftAttachments(
   return files;
 }
 
+/// Appends in-memory attachments (e.g. screenshots or files pasted from the
+/// desktop clipboard) using the exact same count, total size, and filename
+/// validation rules as [pickDraftAttachments].
+List<DraftAttachment> appendMemoryAttachments(
+  List<DraftAttachment> current,
+  List<({String name, Uint8List bytes})> incoming,
+) {
+  if (incoming.isEmpty) return current;
+  if (current.length + incoming.length > maxSendAttachments) {
+    throw ApiFailure(
+      trLocale('每封邮件最多添加 8 个附件', 'Up to 8 attachments per email'),
+    );
+  }
+  var remaining =
+      maxSendAttachmentBytes -
+      current.fold(0, (size, file) => size + file.bytes.length);
+  for (final item in incoming) {
+    if (item.bytes.length > remaining) {
+      throw ApiFailure(
+        trLocale('邮件附件合计不能超过 10 MB', 'Total attachments cannot exceed 10 MB'),
+      );
+    }
+    remaining -= item.bytes.length;
+  }
+  final files = [...current];
+  for (final item in incoming) {
+    final name = safeAttachmentName(item.name.replaceAll('"', '_'));
+    if (name.length > 200 || name.contains(RegExp(r'[\x80-\x9f]'))) {
+      throw ApiFailure(
+        trLocale(
+          '附件文件名无效，请重命名后重试',
+          'Invalid attachment filename. Please rename and try again.',
+        ),
+      );
+    }
+    files.add(DraftAttachment(const Uuid().v4(), name, item.bytes));
+  }
+  return files;
+}
+
 class DraftAttachmentChips extends StatelessWidget {
   const DraftAttachmentChips({super.key, required this.files, this.onRemove});
   final List<DraftAttachment> files;

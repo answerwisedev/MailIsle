@@ -676,6 +676,7 @@ export interface ApiTokenView {
   name: string
   tokenPrefix: string
   scopes: ApiTokenScope[]
+  allowedAccountIds?: string[]
   createdAt: number
   lastUsedAt?: number | null
   expiresAt?: number | null
@@ -689,6 +690,7 @@ export interface ApiTokenCreatedView {
 export interface CreateApiTokenInput {
   name: string
   scopes: ApiTokenScope[]
+  allowedAccountIds?: string[]
   expiresInDays?: number | null
 }
 
@@ -710,6 +712,7 @@ export interface McpOAuthGrantView {
   clientName: string
   tokenPrefix: string
   scopes: ApiTokenScope[]
+  allowedAccountIds?: string[]
   createdAt: number
   lastUsedAt?: number | null
   expiresAt: number

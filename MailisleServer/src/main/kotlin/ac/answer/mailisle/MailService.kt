@@ -20,7 +20,11 @@ class MailService(private val accounts: AccountRepository, private val gateways:
     private val conversations: ObjectProvider<ConversationService>? = null,
     private val prewarmer: ObjectProvider<MailBodyPrewarmer>? = null) {
     internal fun locator(id: String): MessageLocator = ids.decode(id)
-    fun inbox(ownerId: String, accountId: String?, folder: String, limit: Int): InboxView {
+    fun accountIdForMessage(ownerId: String, id: String): String {
+        if (id.startsWith("pending:")) return cache.pendingDetail(ownerId, id).summary.accountId
+        return ids.decode(id).accountId
+    }
+    fun inbox(ownerId: String, accountId: String?, folder: String, limit: Int, allowedAccountIds: Set<String>? = null): InboxView {
         if (accountId == null && folder != "INBOX") throw ApiException(400,"统一收件箱仅聚合 INBOX，其他文件夹请选择具体账户")
         fun read(id: String, name: String): InboxView = try {
             mailboxLocks.withAccount(id) {
@@ -41,7 +45,8 @@ class MailService(private val accounts: AccountRepository, private val gateways:
             InboxView(emptyList(),listOf(MailboxFailure(id,name,e.message)))
         }
         val results = if (accountId == null) {
-            mailboxReads.read(accounts.list(ownerId)) { read(it.id,it.name) }
+            val targetAccounts = accounts.list(ownerId).filter { allowedAccountIds == null || it.id in allowedAccountIds }
+            mailboxReads.read(targetAccounts) { read(it.id,it.name) }
         } else {
             listOf(read(accountId,accounts.name(ownerId,accountId)))
         }
@@ -49,11 +54,11 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         return InboxView(messages,results.flatMap { it.failures })
     }
     /** Cache-first INBOX read: returns persisted summaries immediately and triggers background incremental sync. */
-    fun cachedInbox(ownerId: String, accountId: String?, folder: String, limit: Int): InboxView {
+    fun cachedInbox(ownerId: String, accountId: String?, folder: String, limit: Int, allowedAccountIds: Set<String>? = null): InboxView {
         if (accountId == null && folder != "INBOX") throw ApiException(400,"统一收件箱仅聚合 INBOX，其他文件夹请选择具体账户")
-        if (!folder.equals("INBOX", ignoreCase = true)) return inbox(ownerId,accountId,folder,limit)
+        if (!folder.equals("INBOX", ignoreCase = true)) return inbox(ownerId,accountId,folder,limit,allowedAccountIds)
         val activeIds = if (accountId == null) {
-            accounts.list(ownerId).map { it.id }.toSet()
+            accounts.list(ownerId).map { it.id }.filter { allowedAccountIds == null || it in allowedAccountIds }.toSet()
         } else {
             setOf(accounts.get(ownerId,accountId).view.id)
         }
@@ -63,7 +68,7 @@ class MailService(private val accounts: AccountRepository, private val gateways:
             runCatching { conversations?.ifAvailable?.startSync(ownerId) }
             return InboxView(cached,emptyList())
         }
-        return inbox(ownerId,accountId,folder,limit)
+        return inbox(ownerId,accountId,folder,limit,allowedAccountIds)
     }
     fun detail(ownerId: String, id: String): MessageDetail {
         if (id.startsWith("pending:")) return cache.pendingDetail(ownerId,id)
@@ -143,9 +148,20 @@ class MailService(private val accounts: AccountRepository, private val gateways:
         hasAttachment: Boolean = false,
         unreadOnly: Boolean = false,
         limit: Int = 50,
+        allowedAccountIds: Set<String>? = null,
     ): List<MessageSummary> {
-        if (!accountId.isNullOrBlank()) accounts.get(ownerId, accountId)
-        return cache.search(ownerId, query, accountId, hasAttachment, unreadOnly, limit)
+        if (!accountId.isNullOrBlank()) {
+            accounts.get(ownerId, accountId)
+            return cache.search(ownerId, query, accountId, hasAttachment, unreadOnly, limit)
+        }
+        if (allowedAccountIds == null) {
+            return cache.search(ownerId, query, null, hasAttachment, unreadOnly, limit)
+        }
+        if (allowedAccountIds.isEmpty()) return emptyList()
+        return allowedAccountIds
+            .flatMap { id -> cache.search(ownerId, query, id, hasAttachment, unreadOnly, limit) }
+            .sortedByDescending { it.receivedAt }
+            .take(limit)
     }
     fun permanentlyDelete(ownerId: String, id: String) {
         val locator = ids.decode(id)

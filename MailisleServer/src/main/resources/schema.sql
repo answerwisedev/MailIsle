@@ -387,6 +387,7 @@ CREATE TABLE IF NOT EXISTS api_token (
     token_prefix VARCHAR(20) NOT NULL,
     token_hash VARCHAR(64) NOT NULL UNIQUE,
     scopes VARCHAR(200) NOT NULL,
+    allowed_account_ids VARCHAR(2000),
     created_at BIGINT NOT NULL,
     last_used_at BIGINT,
     expires_at BIGINT
@@ -418,6 +419,7 @@ CREATE TABLE IF NOT EXISTS mcp_oauth_code (
     owner_id VARCHAR(36) NOT NULL,
     redirect_uri VARCHAR(500) NOT NULL,
     scopes VARCHAR(200) NOT NULL,
+    allowed_account_ids VARCHAR(2000),
     code_challenge VARCHAR(128) NOT NULL,
     code_challenge_method VARCHAR(16) NOT NULL,
     expires_at BIGINT NOT NULL,
@@ -433,6 +435,7 @@ CREATE TABLE IF NOT EXISTS mcp_oauth_token (
     access_token_hash VARCHAR(64) NOT NULL UNIQUE,
     refresh_token_hash VARCHAR(64) UNIQUE,
     scopes VARCHAR(200) NOT NULL,
+    allowed_account_ids VARCHAR(2000),
     created_at BIGINT NOT NULL,
     last_used_at BIGINT,
     expires_at BIGINT NOT NULL,

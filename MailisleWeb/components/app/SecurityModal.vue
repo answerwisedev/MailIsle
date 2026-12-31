@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
+import { useMailStore } from '~/stores/mail'
 import type { AccountSecurity, ApiTokenScope, ApiTokenView, McpAuditLogView, McpOAuthGrantView } from '~/types/mailisle'
 
 const emit = defineEmits<{ close: [] }>()
 const auth = useAuthStore()
+const mail = useMailStore()
 const { t } = useI18n()
 
 const activeTab = ref<'security' | 'mcp'>('security')
@@ -28,6 +30,7 @@ const oauthGrants = ref<McpOAuthGrantView[]>([])
 const auditLogs = ref<McpAuditLogView[]>([])
 const tokenName = ref('')
 const tokenScopes = ref<ApiTokenScope[]>(['read', 'draft'])
+const tokenAccountIds = ref<string[]>([])
 const createdPlainToken = ref('')
 const copiedKey = ref('')
 const jsonFormat = ref<'standard' | 'vscode'>('standard')
@@ -102,6 +105,20 @@ function toggleScope(scope: ApiTokenScope) {
   }
 }
 
+function toggleTokenAccount(id: string) {
+  if (tokenAccountIds.value.includes(id)) {
+    tokenAccountIds.value = tokenAccountIds.value.filter(x => x !== id)
+  } else {
+    tokenAccountIds.value = [...tokenAccountIds.value, id]
+  }
+}
+
+function formatAllowedAccounts(ids?: string[]) {
+  if (!ids || ids.length === 0) return t('All mailboxes', '全部邮箱')
+  const names = ids.map(id => mail.accounts.find(a => a.id === id)?.name || id.slice(0, 8))
+  return t(`Only: ${names.join(', ')}`, `仅限：${names.join('、')}`)
+}
+
 async function createToken() {
   const name = tokenName.value.trim() || 'AI Assistant'
   if (tokenScopes.value.length === 0) {
@@ -109,9 +126,14 @@ async function createToken() {
     return
   }
   await run(async () => {
-    const created = await auth.api.createApiToken({ name, scopes: tokenScopes.value })
+    const created = await auth.api.createApiToken({
+      name,
+      scopes: tokenScopes.value,
+      allowedAccountIds: tokenAccountIds.value
+    })
     createdPlainToken.value = created.plainToken
     tokenName.value = ''
+    tokenAccountIds.value = []
     notice.value = t('API token created. Copy it now — it will not be shown again.', 'API 令牌已生成，请立即复制保存，关闭后不再显示。')
   })
 }
@@ -390,6 +412,24 @@ onBeforeUnmount(cancelVerification)
                 </span>
               </label>
             </div>
+            <div v-if="mail.accounts.length > 1" class="space-y-1.5">
+              <div class="text-xs font-semibold">
+                {{ t('Mailbox scope (optional — leave unchecked for all mailboxes)', '允许访问的邮箱（可选，不勾选则默认全部邮箱）') }}
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="acc in mail.accounts"
+                  :key="acc.id"
+                  type="button"
+                  :disabled="busy"
+                  class="rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+                  :class="tokenAccountIds.includes(acc.id) ? 'border-[#145a46] bg-[#e9f1e9] text-[#145a46]' : 'border-[#d4ded5] bg-white text-[#52635c] hover:bg-[#f6f8f2]'"
+                  @click="toggleTokenAccount(acc.id)"
+                >
+                  {{ acc.name }} ({{ acc.email }})
+                </button>
+              </div>
+            </div>
             <button
               type="submit"
               class="rounded-lg bg-[#145a46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#104b3b] disabled:opacity-60"
@@ -468,6 +508,9 @@ onBeforeUnmount(cancelVerification)
                     >
                       {{ sc }}
                     </span>
+                    <span class="rounded bg-[#f0f4f1] px-1.5 py-0.5 text-[10px] font-medium text-[#52635c]">
+                      {{ formatAllowedAccounts(item.allowedAccountIds) }}
+                    </span>
                   </div>
                   <p class="text-[11px] text-[#52635c]">{{ t('Last used:', '最近使用：') }} {{ formatTokenDate(item.lastUsedAt) }}</p>
                 </div>
@@ -506,6 +549,9 @@ onBeforeUnmount(cancelVerification)
                       :class="sc === 'send' ? 'bg-[#fdf5f2] text-[#8a3a26]' : 'bg-[#e9f1e9] text-[#145a46]'"
                     >
                       {{ sc }}
+                    </span>
+                    <span class="rounded bg-[#f0f4f1] px-1.5 py-0.5 text-[10px] font-medium text-[#52635c]">
+                      {{ formatAllowedAccounts(grant.allowedAccountIds) }}
                     </span>
                   </div>
                   <p class="text-[11px] text-[#52635c]">{{ t('Last used:', '最近使用：') }} {{ formatTokenDate(grant.lastUsedAt) }}</p>

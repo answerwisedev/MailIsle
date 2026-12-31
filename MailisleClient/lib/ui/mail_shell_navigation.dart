@@ -68,31 +68,78 @@ extension _MailShellNavigation on _MailShellState {
         const SizedBox(height: 26),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: ListTile(
-            selected: state.selectedAccountId == null,
-            selectedTileColor: selectedTileBg(context),
-            selectedColor: accentColor(context),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            leading: const Icon(Icons.all_inbox_outlined, size: 21),
-            title: Text(
-              trCode(state.localeCode, '统一收件箱', 'Unified Inbox'),
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-            ),
-            trailing: _unreadBadge(
-              context,
-              null,
-              selected: state.selectedAccountId == null,
-            ),
-            onTap: () {
-              _resetSearch();
-              state.selectMailbox(null);
-              if (_shouldQueryUnread(state)) {
-                unawaited(_loadUnreadInbox(state));
-              }
-              if (drawer) Navigator.pop(context);
-            },
+          child: Column(
+            children: [
+              ListTile(
+                selected:
+                    state.selectedAccountId == null &&
+                    !_starredOnly &&
+                    _search.text.trim().toLowerCase() != 'in:sent',
+                selectedTileColor: selectedTileBg(context),
+                selectedColor: accentColor(context),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                leading: const Icon(Icons.all_inbox_outlined, size: 21),
+                title: Text(
+                  trCode(state.localeCode, '统一收件箱', 'Unified Inbox'),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                trailing: _unreadBadge(
+                  context,
+                  null,
+                  selected:
+                      state.selectedAccountId == null &&
+                      !_starredOnly &&
+                      _search.text.trim().toLowerCase() != 'in:sent',
+                ),
+                onTap: () {
+                  _clearFilters(state);
+                  state.selectMailbox(null);
+                  if (_shouldQueryUnread(state)) {
+                    unawaited(_loadUnreadInbox(state));
+                  }
+                  if (drawer) Navigator.pop(context);
+                },
+              ),
+              if (state.accounts.isNotEmpty) ...[
+                ListTile(
+                  dense: true,
+                  selected: state.selectedAccountId == null && _starredOnly,
+                  selectedTileColor: selectedTileBg(context),
+                  selectedColor: accentColor(context),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: const Icon(Icons.star_outline_rounded, size: 19),
+                  title: Text(
+                    trCode(state.localeCode, '星标邮件', 'Starred'),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  onTap: () => _openUnifiedStarred(state, drawer: drawer),
+                ),
+                ListTile(
+                  dense: true,
+                  selected:
+                      state.selectedAccountId == null &&
+                      _search.text.trim().toLowerCase() == 'in:sent',
+                  selectedTileColor: selectedTileBg(context),
+                  selectedColor: accentColor(context),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: const Icon(Icons.send_outlined, size: 18),
+                  title: Text(
+                    trCode(state.localeCode, '已发送', 'Sent'),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  onTap: () => _openUnifiedSent(state, drawer: drawer),
+                ),
+              ],
+            ],
           ),
         ),
         Padding(
@@ -220,10 +267,13 @@ extension _MailShellNavigation on _MailShellState {
                   color: muted,
                 ),
                 title: Text(
-                  trCode(state.localeCode, '继续写邮件', 'Drafts & Compose'),
+                  trCode(state.localeCode, '草稿箱', 'Drafts'),
                   style: const TextStyle(fontSize: 13, color: muted),
                 ),
-                onTap: () => showCompose(context),
+                onTap: () {
+                  if (drawer) Navigator.pop(context);
+                  unawaited(_openDraftsPicker());
+                },
               ),
               ListTile(
                 leading: const Icon(
@@ -235,10 +285,15 @@ extension _MailShellNavigation on _MailShellState {
                   trCode(state.localeCode, '附件中心', 'Attachments'),
                   style: const TextStyle(fontSize: 13, color: muted),
                 ),
-                onTap: () => showAttachmentsHubDialog(
-                  context,
-                  onOpenMessage: (id) => _openById(state, id),
-                ),
+                onTap: () {
+                  if (drawer) Navigator.pop(context);
+                  unawaited(
+                    showAttachmentsHubDialog(
+                      context,
+                      onOpenMessage: (id) => _openById(state, id),
+                    ),
+                  );
+                },
               ),
               ListTile(
                 leading: const Icon(
@@ -250,10 +305,45 @@ extension _MailShellNavigation on _MailShellState {
                   trCode(state.localeCode, '订阅管理', 'Subscriptions'),
                   style: const TextStyle(fontSize: 13, color: muted),
                 ),
-                onTap: () => showSubscriptionsHubDialog(
-                  context,
-                  onOpenMessage: (id) => _openById(state, id),
+                onTap: () {
+                  if (drawer) Navigator.pop(context);
+                  unawaited(
+                    showSubscriptionsHubDialog(
+                      context,
+                      onOpenMessage: (id) => _openById(state, id),
+                    ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.auto_awesome_outlined,
+                  size: 19,
+                  color: muted,
                 ),
+                title: Text(
+                  trCode(state.localeCode, '标签 / 规则 / 模板', 'Labels & Rules'),
+                  style: const TextStyle(fontSize: 13, color: muted),
+                ),
+                onTap: () {
+                  if (drawer) Navigator.pop(context);
+                  unawaited(showProductivityTools(context));
+                },
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.hub_outlined,
+                  size: 19,
+                  color: muted,
+                ),
+                title: Text(
+                  trCode(state.localeCode, 'AI / MCP 接入', 'AI / MCP Access'),
+                  style: const TextStyle(fontSize: 13, color: muted),
+                ),
+                onTap: () {
+                  if (drawer) Navigator.pop(context);
+                  unawaited(showMcpTokensDialog(context));
+                },
               ),
               if (state.offlineOutbox.isNotEmpty)
                 ListTile(

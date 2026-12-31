@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useAuthStore } from '~/stores/auth'
-import type { ApiTokenScope, McpOAuthClientInfoView } from '~/types/mailisle'
+import type { AccountView, ApiTokenScope, McpOAuthClientInfoView } from '~/types/mailisle'
 
 definePageMeta({ layout: false })
 
@@ -16,6 +16,9 @@ const username = ref('')
 const password = ref('')
 const clientInfo = ref<McpOAuthClientInfoView | null>(null)
 const selectedScopes = ref<ApiTokenScope[]>(['read', 'draft'])
+const accounts = ref<AccountView[]>([])
+const restrictAccounts = ref(false)
+const selectedAccountIds = ref<string[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const socialPending = ref<string | null>(null)
@@ -75,6 +78,9 @@ async function loadClientInfo() {
     // Keep 'send' opt-in unless explicitly checked by the user.
     const safeDefaults = info.requestedScopes.filter(s => s !== 'send')
     selectedScopes.value = safeDefaults.length > 0 ? safeDefaults : ['read']
+    accounts.value = await auth.api.listAccounts().catch(() => [])
+    selectedAccountIds.value = accounts.value.map(a => a.id)
+    restrictAccounts.value = false
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : t('Invalid authorization request.', '授权请求无效。')
   } finally {
@@ -153,15 +159,29 @@ function toggleScope(scope: ApiTokenScope) {
   }
 }
 
+function toggleAccount(id: string) {
+  if (selectedAccountIds.value.includes(id)) {
+    selectedAccountIds.value = selectedAccountIds.value.filter(x => x !== id)
+  } else {
+    selectedAccountIds.value = [...selectedAccountIds.value, id]
+  }
+}
+
 async function approve() {
   if (!clientInfo.value || selectedScopes.value.length === 0) return
+  if (restrictAccounts.value && selectedAccountIds.value.length === 0) {
+    errorMsg.value = t('Select at least one mailbox, or allow all mailboxes.', '请至少勾选一个允许访问的邮箱，或选择全部邮箱。')
+    return
+  }
   busy.value = true
   errorMsg.value = ''
   try {
+    const allowedAccountIds = restrictAccounts.value ? selectedAccountIds.value : []
     const res = await auth.api.approveMcpOAuth({
       clientId: clientInfo.value.clientId,
       redirectUri: clientInfo.value.redirectUri,
       scopes: selectedScopes.value,
+      allowedAccountIds,
       codeChallenge: codeChallenge.value,
       codeChallengeMethod: codeChallengeMethod.value,
       state: stateParam.value || undefined
@@ -318,6 +338,38 @@ onBeforeUnmount(cancelSocialAuth)
               <span class="block text-[11px] text-[#52635c]">{{ t(opt.descEn, opt.descZh) }}</span>
             </span>
           </label>
+        </div>
+
+        <div v-if="accounts.length > 1" class="space-y-2 border-t border-[#d4ded5] pt-3">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="font-semibold">{{ t('Mailboxes accessible to this AI app:', '允许访问的邮箱范围：') }}</span>
+            <label class="flex cursor-pointer items-center gap-1.5 text-[11px] text-[#52635c]">
+              <input v-model="restrictAccounts" type="checkbox" :disabled="busy">
+              <span>{{ t('Restrict to specific mailboxes', '仅限指定邮箱') }}</span>
+            </label>
+          </div>
+          <p v-if="!restrictAccounts" class="text-[11px] text-[#52635c]">
+            {{ t('All connected mailboxes (including future ones). Check above to isolate specific mailboxes such as Work only.', '默认允许访问全部已连接邮箱；勾选上方可隔离为仅允许访问工作邮箱等指定账号。') }}
+          </p>
+          <div v-else class="space-y-1.5">
+            <label
+              v-for="acc in accounts"
+              :key="acc.id"
+              class="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition"
+              :class="selectedAccountIds.includes(acc.id) ? 'border-[#145a46] bg-[#f6f8f2]' : 'border-[#d4ded5] bg-white'"
+            >
+              <input
+                type="checkbox"
+                :checked="selectedAccountIds.includes(acc.id)"
+                :disabled="busy"
+                @change="toggleAccount(acc.id)"
+              >
+              <span class="min-w-0 truncate">
+                <strong class="text-[#142e2a]">{{ acc.name }}</strong>
+                <span class="ml-1.5 text-[11px] text-[#52635c]">{{ acc.email }}</span>
+              </span>
+            </label>
+          </div>
         </div>
 
         <div class="flex gap-2 pt-2">

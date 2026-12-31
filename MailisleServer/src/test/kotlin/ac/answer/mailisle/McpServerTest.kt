@@ -34,6 +34,7 @@ class McpServerTest {
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
     @Autowired lateinit var properties: MailProperties
+    @Autowired lateinit var secretVault: SecretVault
 
     private fun registerSession(username: String): String {
         val body = mvc.perform(
@@ -432,6 +433,310 @@ class McpServerTest {
             assertThat(interceptor.preHandle(req, resp, Any())).isFalse()
             assertThat(resp.status).isEqualTo(403)
             assertThat(resp.contentAsString).contains("Read-only demo mode")
+        }
+    }
+
+    @Test
+    fun `AttachmentTextExtractor extracts DOCX paragraphs and tables, XLSX sheets, and blocks XXE`() {
+        fun zipBytes(entries: Map<String, String>): ByteArray {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                for ((name, content) in entries) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(content.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+            }
+            return baos.toByteArray()
+        }
+
+        val docxBytes = zipBytes(
+            mapOf(
+                "word/document.xml" to """<?xml version="1.0" encoding="UTF-8"?>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                      <w:body>
+                        <w:p><w:r><w:t>Quarterly Review</w:t></w:r></w:p>
+                        <w:tbl><w:tr>
+                          <w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc>
+                          <w:tc><w:p><w:r><w:t>Amount</w:t></w:r></w:p></w:tc>
+                        </w:tr><w:tr>
+                          <w:tc><w:p><w:r><w:t>Hosting</w:t></w:r></w:p></w:tc>
+                          <w:tc><w:p><w:r><w:t>$420</w:t></w:r></w:p></w:tc>
+                        </w:tr></w:tbl>
+                      </w:body>
+                    </w:document>""",
+            ),
+        )
+        val docx = AttachmentTextExtractor.extract(AttachmentDownload("report.docx", docxBytes))
+        assertThat(docx.text).contains("Quarterly Review").contains("Item | Amount").contains("Hosting | $420")
+
+        val xlsxBytes = zipBytes(
+            mapOf(
+                "xl/workbook.xml" to """<?xml version="1.0" encoding="UTF-8"?>
+                    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                      <sheets><sheet name="Budget" sheetId="1"/></sheets>
+                    </workbook>""",
+                "xl/sharedStrings.xml" to """<?xml version="1.0" encoding="UTF-8"?>
+                    <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                      <si><t>Vendor</t></si>
+                      <si><t>Acme Cloud</t></si>
+                    </sst>""",
+                "xl/worksheets/sheet1.xml" to """<?xml version="1.0" encoding="UTF-8"?>
+                    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                      <sheetData>
+                        <row r="1"><c t="s"><v>0</v></c><c t="inlineStr"><is><t>Cost</t></is></c></row>
+                        <row r="2"><c t="s"><v>1</v></c><c><v>199.50</v></c></row>
+                      </sheetData>
+                    </worksheet>""",
+            ),
+        )
+        val xlsx = AttachmentTextExtractor.extract(AttachmentDownload("budget.xlsx", xlsxBytes))
+        assertThat(xlsx.text).contains("## Budget").contains("Vendor\tCost").contains("Acme Cloud\t199.50")
+
+        // XXE payload must be rejected cleanly (returns empty text / note, never resolves entity)
+        val xxeDocx = zipBytes(
+            mapOf(
+                "word/document.xml" to """<?xml version="1.0"?>
+                    <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                      <w:body><w:p><w:r><w:t>&xxe;</w:t></w:r></w:p></w:body>
+                    </w:document>""",
+            ),
+        )
+        val xxeRes = AttachmentTextExtractor.extract(AttachmentDownload("evil.docx", xxeDocx))
+        assertThat(xxeRes.text).doesNotContain("root:").isEmpty()
+    }
+
+    @Test
+    fun `MCP per-account isolation restricts PAT and OAuth tokens strictly to allowed mailboxes`() {
+        val sessionToken = registerSession("iso_user")
+        val ownerId = jdbc.queryForObject("SELECT id FROM app_owner WHERE username=?", String::class.java, "iso_user")!!
+        val now = System.currentTimeMillis()
+        val workId = "acc-work-${java.util.UUID.randomUUID().toString().take(8)}"
+        val personalId = "acc-pers-${java.util.UUID.randomUUID().toString().take(8)}"
+        for ((id, name, email) in listOf(
+            Triple(workId, "Work", "work@example.com"),
+            Triple(personalId, "Personal", "personal@example.com"),
+        )) {
+            jdbc.update(
+                """INSERT INTO mail_account(id,owner_id,name,email,provider_id,protocol,imap_host,imap_port,imap_security,smtp_host,smtp_port,smtp_security,username,auth_type,secret_cipher,identities_json,save_sent_copy,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,FALSE,?,?)""",
+                id, ownerId, name, email, "custom", "IMAP_SMTP",
+                "imap.example.com", 993, "TLS", "smtp.example.com", 465, "TLS",
+                email, "PASSWORD", secretVault.encrypt("dummy-pass"), "[]", now, now,
+            )
+        }
+
+        // Create a PAT restricted strictly to the Work mailbox
+        val createdJson = mvc.perform(
+            post("/api/v1/api-tokens")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"name":"Work Claude","scopes":["read","draft"],"allowedAccountIds":["$workId"]}"""),
+        ).andExpect(status().isCreated).andReturn().response.contentAsString
+        val createdNode = mapper.readTree(createdJson).path("data")
+        val pat = createdNode.path("plainToken").asText()
+        assertThat(createdNode.path("token").path("allowedAccountIds").map { it.asText() }).containsExactly(workId)
+
+        // Rejects unknown/unowned account IDs
+        mvc.perform(
+            post("/api/v1/api-tokens")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"name":"Bad","scopes":["read"],"allowedAccountIds":["not-owned-id"]}"""),
+        ).andExpect(status().isBadRequest)
+
+        // list_accounts returns ONLY Work, hiding Personal completely
+        val listAccountsRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $pat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val accountsPayload = mapper.readTree(listAccountsRes).path("result").path("content")[0].path("text").asText()
+        assertThat(accountsPayload).contains("work@example.com").doesNotContain("personal@example.com")
+
+        // Attempting to list_inbox or create_draft on Personal is DENIED
+        val deniedInboxRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $pat")
+                .header("Accept-Language", "en")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inbox","arguments":{"accountId":"$personalId"}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val deniedInboxNode = mapper.readTree(deniedInboxRes).path("result")
+        assertThat(deniedInboxNode.path("isError").asBoolean()).isTrue()
+        assertThat(deniedInboxNode.path("content")[0].path("text").asText()).contains("not authorized")
+
+        val deniedDraftRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $pat")
+                .header("Accept-Language", "en")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_draft","arguments":{"accountId":"$personalId","to":"bob@example.com","subject":"Hi","bodyText":"Test"}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(mapper.readTree(deniedDraftRes).path("result").path("isError").asBoolean()).isTrue()
+
+        // OAuth 2.1 grant with allowedAccountIds enforces the same mailbox isolation across code -> token -> refresh
+        val regRes = mvc.perform(
+            post("/api/v1/oauth/mcp/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"client_name":"Isolated Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}"""),
+        ).andExpect(status().isCreated).andReturn().response.contentAsString
+        val clientId = mapper.readTree(regRes).path("client_id").asText()
+        val verifier = "verifier-isolation-test-abcdefghijklmnopqrstuvwxyz-0123456789"
+        val challenge = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()),
+        )
+        val approveRes = mvc.perform(
+            post("/api/v1/oauth/mcp/approve")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    mapper.writeValueAsString(
+                        mapOf(
+                            "clientId" to clientId,
+                            "redirectUri" to "https://claude.ai/api/mcp/auth_callback",
+                            "scopes" to listOf("read"),
+                            "allowedAccountIds" to listOf(workId),
+                            "codeChallenge" to challenge,
+                            "codeChallengeMethod" to "S256",
+                            "state" to "st-iso",
+                        ),
+                    ),
+                ),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val redirectUrl = mapper.readTree(approveRes).path("data").path("redirectUrl").asText()
+        val code = Regex("[?&]code=([^&]+)").find(redirectUrl)!!.groupValues[1]
+        val tokRes = mvc.perform(
+            post("/api/v1/oauth/mcp/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("grant_type", "authorization_code")
+                .param("client_id", clientId)
+                .param("redirect_uri", "https://claude.ai/api/mcp/auth_callback")
+                .param("code", code)
+                .param("code_verifier", verifier),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val oauthAccessToken = mapper.readTree(tokRes).path("access_token").asText()
+        val oauthAccountsRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $oauthAccessToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val oauthAccountsText = mapper.readTree(oauthAccountsRes).path("result").path("content")[0].path("text").asText()
+        assertThat(oauthAccountsText).contains("work@example.com").doesNotContain("personal@example.com")
+    }
+
+    @Test
+    fun `SecretVault supports legacy v1 decryption, v2 key versioning with AAD, online rotation, and v3 KMS envelope encryption`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("mailisle-vault-test")
+        val ds = org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:h2:mem:vault_test_${java.util.UUID.randomUUID().toString().replace("-", "")};DB_CLOSE_DELAY=-1",
+            "sa",
+            "",
+        )
+        val isolatedJdbc = org.springframework.jdbc.core.JdbcTemplate(ds)
+        isolatedJdbc.execute("CREATE TABLE mail_account(id VARCHAR(64) PRIMARY KEY, secret_cipher TEXT NOT NULL)")
+        isolatedJdbc.execute("CREATE TABLE oauth_grant(account_id VARCHAR(64) PRIMARY KEY, access_cipher TEXT NOT NULL, refresh_cipher TEXT)")
+        isolatedJdbc.execute("CREATE TABLE oauth_flow(id VARCHAR(64) PRIMARY KEY, verifier_cipher TEXT NOT NULL)")
+        isolatedJdbc.execute("CREATE TABLE social_auth_flow(id VARCHAR(64) PRIMARY KEY, verifier_cipher TEXT NOT NULL, auth_json_cipher TEXT)")
+        isolatedJdbc.execute("CREATE TABLE mobile_push_device(id VARCHAR(64) PRIMARY KEY, token_cipher TEXT NOT NULL)")
+        isolatedJdbc.execute("CREATE TABLE push_webhook(id VARCHAR(64) PRIMARY KEY, url_cipher TEXT NOT NULL, token_cipher TEXT)")
+        try {
+            // 1. Simulate legacy v1 local credentials.key + raw AES-GCM ciphertext in DB
+            val legacyBytes = ByteArray(32) { (it + 11).toByte() }
+            java.nio.file.Files.write(tempDir.resolve("credentials.key"), legacyBytes)
+            val nonce = ByteArray(12) { (it + 1).toByte() }
+            val legacyCipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            legacyCipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(legacyBytes, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+            val legacyV1Encoded = java.util.Base64.getEncoder().encodeToString(nonce + legacyCipher.doFinal("legacy-imap-pass".toByteArray()))
+
+            val localVault = SecretVault(properties.copy(dataDirectory = tempDir.toString()), isolatedJdbc)
+            assertThat(localVault.decrypt(legacyV1Encoded)).isEqualTo("legacy-imap-pass")
+            assertThat(localVault.needsRotation(legacyV1Encoded)).isTrue()
+
+            val v2Encoded = localVault.encrypt("new-secret-value")
+            assertThat(v2Encoded).startsWith("v2:local:")
+            assertThat(localVault.decrypt(v2Encoded)).isEqualTo("new-secret-value")
+            // Tampering with the key ID prefix breaks AAD verification
+            val tampered = v2Encoded.replaceFirst("v2:local:", "v2:evil:")
+            org.assertj.core.api.Assertions.assertThatThrownBy { localVault.decrypt(tampered) }
+                .isInstanceOf(Exception::class.java)
+
+            // 2. Insert legacy v1 rows into isolated mail_account + oauth_grant, then rotate to env keyring k2
+            isolatedJdbc.update("INSERT INTO mail_account(id,secret_cipher) VALUES(?,?)", "rot-acc-1", legacyV1Encoded)
+            isolatedJdbc.update(
+                "INSERT INTO oauth_grant(account_id,access_cipher,refresh_cipher) VALUES(?,?,?)",
+                "rot-acc-1",
+                localVault.encrypt("access-tok"),
+                localVault.encrypt("refresh-tok"),
+            )
+
+            val k2Bytes = ByteArray(32) { (it + 77).toByte() }
+            val k2B64 = java.util.Base64.getEncoder().encodeToString(k2Bytes)
+            val envVault = SecretVault(
+                properties.copy(
+                    dataDirectory = tempDir.toString(),
+                    keyProvider = "env",
+                    activeKeyId = "k2",
+                    masterKeys = "k2:$k2B64",
+                ),
+                isolatedJdbc,
+            )
+            val statusBefore = envVault.statusSummary()
+            assertThat(statusBefore["pendingRotationValues"]).isEqualTo(3)
+
+            val rotation = envVault.rotateAllSecrets()
+            assertThat(rotation.rotatedValues).isEqualTo(3)
+            val rotatedCipher = isolatedJdbc.queryForObject("SELECT secret_cipher FROM mail_account WHERE id=?", String::class.java, "rot-acc-1")!!
+            assertThat(rotatedCipher).startsWith("v2:k2:")
+            assertThat(envVault.decrypt(rotatedCipher)).isEqualTo("legacy-imap-pass")
+            assertThat(envVault.decrypt(isolatedJdbc.queryForObject("SELECT refresh_cipher FROM oauth_grant WHERE account_id=?", String::class.java, "rot-acc-1")!!))
+                .isEqualTo("refresh-tok")
+
+            // Idempotent re-run rotates 0 rows
+            val secondPass = envVault.rotateAllSecrets()
+            assertThat(secondPass.rotatedValues).isEqualTo(0)
+
+            // 3. Envelope KMS (v3) round-trip and rotation from v2:k2 -> v3:mock-kms
+            val mockKms = object : EnvelopeKmsProvider {
+                override val providerId = "mock-kms"
+                override fun wrapDataKey(rawDek: ByteArray): String =
+                    "wrapped:" + java.util.Base64.getEncoder().encodeToString(rawDek.reversedArray())
+                override fun unwrapDataKey(wrappedDek: String): ByteArray =
+                    java.util.Base64.getDecoder().decode(wrappedDek.removePrefix("wrapped:")).reversedArray()
+            }
+            val kmsVault = SecretVault(
+                properties.copy(
+                    dataDirectory = tempDir.toString(),
+                    keyProvider = "vault",
+                    masterKeys = "k2:$k2B64",
+                ),
+                isolatedJdbc,
+                kmsProviderOverride = mockKms,
+            )
+            val kmsRotation = kmsVault.rotateAllSecrets()
+            assertThat(kmsRotation.rotatedValues).isEqualTo(3)
+            val kmsCipher = isolatedJdbc.queryForObject("SELECT secret_cipher FROM mail_account WHERE id=?", String::class.java, "rot-acc-1")!!
+            assertThat(kmsCipher).startsWith("v3:mock-kms:")
+            assertThat(kmsVault.decrypt(kmsCipher)).isEqualTo("legacy-imap-pass")
+
+            // 4. Operator-only HTTP endpoints enforce loopback/token auth and never leak raw keys
+            mvc.perform(
+                get("/api/v1/system/keys/status").with { it.remoteAddr = "203.0.113.5"; it },
+            ).andExpect(status().isForbidden)
+
+            val statusRes = mvc.perform(
+                get("/api/v1/system/keys/status").with { it.remoteAddr = "127.0.0.1"; it },
+            ).andExpect(status().isOk).andReturn().response.contentAsString
+            assertThat(statusRes).contains("local-file").doesNotContain(k2B64)
+
+            mvc.perform(
+                post("/api/v1/system/keys/rotate").with { it.remoteAddr = "127.0.0.1"; it },
+            ).andExpect(status().isOk)
+        } finally {
+            tempDir.toFile().deleteRecursively()
         }
     }
 }

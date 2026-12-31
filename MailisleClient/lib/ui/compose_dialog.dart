@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
@@ -12,6 +13,7 @@ import '../draft_attachment.dart';
 import '../draft_sync.dart';
 import '../models.dart';
 import '../offline_outbox.dart';
+import '../platform/desktop_clipboard.dart';
 import 'draft_attachments.dart';
 import 'theme.dart';
 
@@ -970,6 +972,60 @@ class _ComposeDialogState extends State<ComposeDialog> {
     }
   }
 
+  Future<void> _pasteClipboardAttachments({bool quietIfEmpty = false}) async {
+    if (_pickingAttachments || _busy || _restoring || _status != null) return;
+    setState(() => _pickingAttachments = true);
+    try {
+      final items = await readDesktopClipboardAttachments();
+      if (!mounted) return;
+      if (items.isEmpty) {
+        if (!quietIfEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                trLocale(
+                  '剪贴板中没有可粘贴的图片或文件',
+                  'No image or file found on clipboard',
+                ),
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      final updated = appendMemoryAttachments(_attachments, items);
+      setState(() => _attachments = updated);
+      _scheduleSave();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            trLocale(
+              '已从剪贴板添加 ${items.length} 个附件',
+              'Added ${items.length} attachment(s) from clipboard',
+            ),
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _pickingAttachments = false);
+    }
+  }
+
+  KeyEventResult _handleComposeKeyEvent(KeyEvent event, bool locked) {
+    if (locked || event is! KeyDownEvent) return KeyEventResult.ignored;
+    final hw = HardwareKeyboard.instance;
+    if ((hw.isControlPressed || hw.isMetaPressed) &&
+        !hw.isAltPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyV &&
+        hasNativeClipboardImageOrFiles()) {
+      unawaited(_pasteClipboardAttachments(quietIfEmpty: true));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   Future<void> _check() async {
     setState(() {
       _busy = true;
@@ -1012,7 +1068,9 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final height = MediaQuery.sizeOf(context).height;
     return PopScope(
       canPop: false,
-      child: Dialog(
+      child: Focus(
+        onKeyEvent: (_, event) => _handleComposeKeyEvent(event, locked),
+        child: Dialog(
         insetPadding: const EdgeInsets.all(16),
         child: SizedBox(
           width: 800,
@@ -1210,6 +1268,22 @@ class _ComposeDialogState extends State<ComposeDialog> {
                               icon: const Icon(Icons.attach_file),
                               label: Text(trLocale('添加附件', 'Attach')),
                             ),
+                            if (supportsDesktopClipboardAttachmentPaste)
+                              TextButton.icon(
+                                onPressed:
+                                    locked ||
+                                        _attachments.length >=
+                                            maxSendAttachments
+                                    ? null
+                                    : () => _pasteClipboardAttachments(),
+                                icon: const Icon(
+                                  Icons.content_paste_go_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  trLocale('粘贴截图', 'Paste image'),
+                                ),
+                              ),
                             const Spacer(),
                             FilterChip(
                               label: Text(
@@ -1460,6 +1534,7 @@ class _ComposeDialogState extends State<ComposeDialog> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

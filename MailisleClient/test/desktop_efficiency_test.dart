@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mailisle/app_state.dart';
+import 'package:mailisle/platform/desktop_clipboard.dart';
 import 'package:mailisle/platform/desktop_keyboard.dart';
 import 'package:mailisle/ui/compose_dialog.dart';
 import 'package:mailisle/ui/desktop_efficiency.dart';
@@ -400,6 +401,53 @@ void main() {
       expect(isDisallowedSingleKeyCharacter('的'), isTrue);
       expect(isDisallowedSingleKeyCharacter('c'), isFalse);
       expect(isDisallowedSingleKeyCharacter(null), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Desktop sidebar exposes quick views & tools, and ComposeDialog pastes clipboard screenshot attachments',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        debugReadClipboardAttachmentsOverride = null;
+        debugHasNativeClipboardMediaOverride = null;
+      });
+
+      final state = testState(withAccount: true);
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      debugReadClipboardAttachmentsOverride = () async => [
+        (name: 'screenshot-test.png', bytes: Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10])),
+      ];
+      debugHasNativeClipboardMediaOverride = true;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Sidebar exposes quick views and previously hidden tools
+      expect(find.text('星标邮件'), findsOneWidget);
+      expect(find.text('已发送'), findsOneWidget);
+      expect(find.text('草稿箱'), findsOneWidget);
+      expect(find.text('标签 / 规则 / 模板'), findsOneWidget);
+      expect(find.text('AI / MCP 接入'), findsOneWidget);
+
+      // Open Compose and paste clipboard screenshot via button
+      await tester.tap(find.text('写邮件'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsOneWidget);
+      await tester.tap(find.text('粘贴截图'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('screenshot-test.png'), findsOneWidget);
     },
   );
 }

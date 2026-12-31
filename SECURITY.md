@@ -33,6 +33,10 @@
 部署生产实例时，请遵循以下最低要求：
 
 - 始终在 HTTPS 反向代理后运行，并配置精确的 `mailisle.cors-origins`；避免反向代理日志记录 OAuth 回调查询串及 `Referer`。
-- 将 `credentials.key`、数据库文件（如 `mailisle.mv.db`）和 `application-local.properties` 一并纳入加密备份，并保持最小文件权限（`0600`，容器 UID `10001`）。
+- **凭据加密与密钥轮换**：
+  - 默认模式（`mailisle.key-provider=local-file`）在数据目录生成 `0600` 权限的 256 位随机密钥 `credentials.key`，并以版本化 **AES-256-GCM + AAD**（`v2:<kid>:...`）加密所有邮箱密码、OAuth 令牌和推送凭据；务必将 `credentials.key`、数据库文件与 `application-local.properties` 一并纳入加密备份。
+  - **多密钥环与无停机轮换**（`mailisle.key-provider=env`）：支持通过环境变量 / Docker Secret 注入多把版本化密钥（`MAILISLE_MASTER_KEYS=k2:<base64_32B>,k1:<base64_32B>` 与 `MAILISLE_ACTIVE_KEY_ID=k2`），同时自动兼容解密历史 `credentials.key` 密文；可开启 `MAILISLE_AUTO_ROTATE_KEYS_ON_STARTUP=true` 或通过运维接口 `POST /api/v1/system/keys/rotate`（需 `MAILISLE_METRICS_TOKEN` 或本机回环）完成在线重加密后再下线旧密钥。
+  - **外部 KMS 信封加密（HashiCorp Vault / OpenBao Transit）**：设置 `MAILISLE_KEY_PROVIDER=vault`（配合 `MAILISLE_VAULT_ADDR`、`MAILISLE_VAULT_TOKEN`、`MAILISLE_VAULT_TRANSIT_MOUNT`、`MAILISLE_VAULT_TRANSIT_KEY`），每次写入生成独立 256 位 DEK 并经由 Vault Transit KEK 封装（`v3:vault:...`），实现数据库与根密钥彻底物理分离。
+- **AI / MCP 权限最小化**：为外部 AI Agent 创建 PAT 或完成 OAuth 2.1 授权时，默认不勾选 `send` 权限，并可按邮箱维度限制 `allowedAccountIds`（例如仅授权工作邮箱，完全隔离个人/财务邮箱）。
 - 仅在 `mailisle.allowed-mail-hosts` / `mailisle.allowed-jmap-hosts` 中加入受信任的邮件主机，保持 `mailisle.allow-private-mail-hosts=false` 与 `mailisle.allow-insecure-mail=false`。
 - 公开仓库不托管任何实例密钥或生产配置；使用 OAuth 或移动后台推送时，请使用独立申请的应用凭据。

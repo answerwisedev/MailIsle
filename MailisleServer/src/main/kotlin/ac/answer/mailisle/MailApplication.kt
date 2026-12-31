@@ -36,4 +36,13 @@ data class MailProperties(
     val maxAccountsPerOwner: Int = 20,
     val maxCachedMessagesPerOwner: Int = 25_000,
     val metricsToken: String = "",
+    val keyProvider: String = "local-file",
+    val activeKeyId: String = "local",
+    val masterKeys: String = "",
+    val vaultAddr: String = "",
+    val vaultToken: String = "",
+    val vaultNamespace: String = "",
+    val vaultTransitMount: String = "transit",
+    val vaultTransitKey: String = "mailisle",
+    val autoRotateKeysOnStartup: Boolean = false,
 )

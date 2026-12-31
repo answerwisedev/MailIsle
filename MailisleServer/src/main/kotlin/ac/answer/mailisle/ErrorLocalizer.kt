@@ -192,6 +192,10 @@ object ErrorLocalizer {
         "无法完成 JMAP 请求，请检查地址、TLS 和网络" to "Unable to complete JMAP request. Please check URL, TLS, and network.",
 
         // Messages, Folders, Moves, Delete, Undo
+        "当前令牌未获授权访问该邮箱账号" to "Permission denied: this API token is not authorized to access that mailbox account.",
+        "单次授权的邮箱数量过多" to "Too many mailboxes selected for a single token.",
+        "包含无效或不属于当前账号的邮箱 ID" to "One or more selected mailbox account IDs are invalid or do not belong to your account.",
+        "附件解压后超出安全大小限制" to "Attachment decompressed size exceeds the safety limit.",
         "邮件标识无效" to "Invalid message ID.",
         "邮件标识无效，请刷新列表" to "Invalid message ID. Please refresh the list.",
         "邮件位置无效" to "Invalid message location.",

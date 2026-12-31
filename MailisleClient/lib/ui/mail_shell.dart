@@ -15,8 +15,11 @@ import '../platform/desktop_update_checker.dart';
 import 'account_dialog.dart';
 import 'compose_dialog.dart';
 import 'desktop_efficiency.dart';
+import 'draft_list.dart';
 import 'hub_dialogs.dart';
+import 'mcp_tokens_dialog.dart';
 import 'message_reader.dart';
+import 'productivity_dialog.dart';
 import 'settings_dialog.dart';
 import 'theme.dart';
 
@@ -1618,6 +1621,39 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
     _lastPrimaryPointerDownAt = now;
     _lastPrimaryPointerDownPos = event.position;
+  }
+
+  Future<void> _openDraftsPicker() async {
+    final draft = await showDraftList(context);
+    if (!mounted || draft == null) return;
+    await showCompose(context, draft: draft);
+  }
+
+  void _openUnifiedStarred(AppState state, {bool drawer = false}) {
+    _resetSearch();
+    state.selectMailbox(null);
+    setState(() {
+      _starredOnly = true;
+      _unreadOnly = false;
+      _snoozedOnly = false;
+      _triageFilter = null;
+    });
+    if (drawer) Navigator.pop(context);
+  }
+
+  void _openUnifiedSent(AppState state, {bool drawer = false}) {
+    _resetSearch();
+    state.selectMailbox(null);
+    setState(() {
+      _starredOnly = false;
+      _unreadOnly = false;
+      _snoozedOnly = false;
+      _triageFilter = null;
+      _search.text = 'in:sent';
+    });
+    state.setFilter('in:sent');
+    unawaited(_runFullTextSearch(state, refresh: true));
+    if (drawer) Navigator.pop(context);
   }
 
   void _openShortcutsDialog(AppState state) {

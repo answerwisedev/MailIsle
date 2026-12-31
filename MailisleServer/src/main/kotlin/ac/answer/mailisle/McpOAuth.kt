@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import org.springframework.web.bind.annotation.*
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URLEncoder
@@ -22,6 +23,10 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Inflater
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.w3c.dom.Node
 
 private const val MCP_OAUTH_ACCESS_PREFIX = "mi_mcp_"
 private const val MCP_OAUTH_REFRESH_PREFIX = "mi_mcpr_"
@@ -50,6 +55,7 @@ data class McpOAuthGrantView(
     val clientName: String,
     val tokenPrefix: String,
     val scopes: List<String>,
+    val allowedAccountIds: List<String> = emptyList(),
     val createdAt: Long,
     val lastUsedAt: Long?,
     val expiresAt: Long,
@@ -66,6 +72,7 @@ data class McpOAuthApproveInput(
     val clientId: String,
     val redirectUri: String,
     val scopes: List<String>,
+    val allowedAccountIds: List<String> = emptyList(),
     val codeChallenge: String,
     val codeChallengeMethod: String = "S256",
     val state: String? = null,
@@ -144,6 +151,8 @@ class McpOAuthService(
 
     @PostConstruct
     fun init() {
+        ensureColumn(jdbc, "mcp_oauth_code", "allowed_account_ids", "VARCHAR(2000)")
+        ensureColumn(jdbc, "mcp_oauth_token", "allowed_account_ids", "VARCHAR(2000)")
         ensureIndexes(
             jdbc,
             "mcp_oauth_token",
@@ -222,17 +231,20 @@ class McpOAuthService(
         if (scopes.isEmpty()) {
             throw ApiException(400, "权限范围无效，仅支持 read、triage、draft、send")
         }
+        val normalizedAccounts = normalizeAndVerifyAccountIds(ownerId, input.allowedAccountIds, jdbc)
+        val accountsCsv = normalizedAccounts.takeIf { it.isNotEmpty() }?.joinToString(",")
 
         val code = "mi_code_${randomToken()}"
         val now = System.currentTimeMillis()
         jdbc.update(
-            """INSERT INTO mcp_oauth_code(code_hash,client_id,owner_id,redirect_uri,scopes,code_challenge,code_challenge_method,expires_at,used)
-               VALUES(?,?,?,?,?,?,?,?,FALSE)""",
+            """INSERT INTO mcp_oauth_code(code_hash,client_id,owner_id,redirect_uri,scopes,allowed_account_ids,code_challenge,code_challenge_method,expires_at,used)
+               VALUES(?,?,?,?,?,?,?,?,?,FALSE)""",
             sha256(code),
             client.clientId,
             ownerId,
             redirectUri,
             scopes.joinToString(","),
+            accountsCsv,
             challenge,
             "S256",
             now + MCP_OAUTH_CODE_TTL_MS,
@@ -257,7 +269,7 @@ class McpOAuthService(
         }
         val hash = sha256(code)
         val row = jdbc.query(
-            """SELECT client_id,owner_id,redirect_uri,scopes,code_challenge,code_challenge_method,expires_at,used
+            """SELECT client_id,owner_id,redirect_uri,scopes,allowed_account_ids,code_challenge,code_challenge_method,expires_at,used
                FROM mcp_oauth_code WHERE code_hash=?""",
             { rs, _ ->
                 CodeRow(
@@ -265,6 +277,7 @@ class McpOAuthService(
                     ownerId = rs.getString("owner_id"),
                     redirectUri = rs.getString("redirect_uri"),
                     scopes = rs.getString("scopes"),
+                    allowedAccountIds = rs.getString("allowed_account_ids"),
                     codeChallenge = rs.getString("code_challenge"),
                     codeChallengeMethod = rs.getString("code_challenge_method"),
                     expiresAt = rs.getLong("expires_at"),
@@ -287,7 +300,7 @@ class McpOAuthService(
         if (marked != 1) throw ApiException(400, "invalid_grant")
 
         val clientName = findClient(row.clientId)?.clientName ?: "MCP Client"
-        return issueTokenPair(row.ownerId, row.clientId, clientName, row.scopes, now)
+        return issueTokenPair(row.ownerId, row.clientId, clientName, row.scopes, row.allowedAccountIds, now)
     }
 
     fun exchangeRefreshToken(clientId: String, refreshToken: String): Map<String, Any> {
@@ -350,7 +363,7 @@ class McpOAuthService(
         val hash = sha256(rawToken)
         val now = System.currentTimeMillis()
         val row = jdbc.query(
-            """SELECT id,owner_id,client_name,token_prefix,scopes,expires_at,revoked
+            """SELECT id,owner_id,client_name,token_prefix,scopes,allowed_account_ids,expires_at,revoked
                FROM mcp_oauth_token WHERE access_token_hash=?""",
             { rs, _ ->
                 AccessRow(
@@ -359,6 +372,7 @@ class McpOAuthService(
                     clientName = rs.getString("client_name"),
                     tokenPrefix = rs.getString("token_prefix"),
                     scopes = rs.getString("scopes"),
+                    allowedAccountIds = rs.getString("allowed_account_ids"),
                     expiresAt = rs.getLong("expires_at"),
                     revoked = rs.getBoolean("revoked"),
                 )
@@ -388,11 +402,12 @@ class McpOAuthService(
             tokenName = "${row.clientName} (OAuth)",
             tokenPrefix = row.tokenPrefix,
             scopes = scopes,
+            allowedAccountIds = parseAccountIds(row.allowedAccountIds).toSet(),
         )
     }
 
     fun listGrants(ownerId: String): List<McpOAuthGrantView> = jdbc.query(
-        """SELECT id,client_id,client_name,token_prefix,scopes,created_at,last_used_at,expires_at
+        """SELECT id,client_id,client_name,token_prefix,scopes,allowed_account_ids,created_at,last_used_at,expires_at
            FROM mcp_oauth_token WHERE owner_id=? AND revoked=FALSE ORDER BY created_at DESC""",
         { rs, _ ->
             McpOAuthGrantView(
@@ -401,6 +416,7 @@ class McpOAuthService(
                 clientName = rs.getString("client_name"),
                 tokenPrefix = rs.getString("token_prefix"),
                 scopes = rs.getString("scopes").split(',').map { it.trim() }.filter { it in ApiTokenScopes.ALL },
+                allowedAccountIds = parseAccountIds(rs.getString("allowed_account_ids")),
                 createdAt = rs.getLong("created_at"),
                 lastUsedAt = rs.getObject("last_used_at")?.let { (it as Number).toLong() },
                 expiresAt = rs.getLong("expires_at"),
@@ -430,14 +446,15 @@ class McpOAuthService(
         clientId: String,
         clientName: String,
         scopesCsv: String,
+        allowedAccountIdsCsv: String?,
         now: Long,
     ): Map<String, Any> {
         val id = UUID.randomUUID().toString()
         val access = MCP_OAUTH_ACCESS_PREFIX + randomToken()
         val refresh = MCP_OAUTH_REFRESH_PREFIX + randomToken()
         jdbc.update(
-            """INSERT INTO mcp_oauth_token(id,owner_id,client_id,client_name,token_prefix,access_token_hash,refresh_token_hash,scopes,created_at,last_used_at,expires_at,refresh_expires_at,revoked)
-               VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,FALSE)""",
+            """INSERT INTO mcp_oauth_token(id,owner_id,client_id,client_name,token_prefix,access_token_hash,refresh_token_hash,scopes,allowed_account_ids,created_at,last_used_at,expires_at,refresh_expires_at,revoked)
+               VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?,?,FALSE)""",
             id,
             ownerId,
             clientId,
@@ -446,6 +463,7 @@ class McpOAuthService(
             sha256(access),
             sha256(refresh),
             scopesCsv,
+            allowedAccountIdsCsv,
             now,
             now + MCP_OAUTH_ACCESS_TTL_MS,
             now + MCP_OAUTH_REFRESH_TTL_MS,
@@ -498,6 +516,7 @@ class McpOAuthService(
         val ownerId: String,
         val redirectUri: String,
         val scopes: String,
+        val allowedAccountIds: String?,
         val codeChallenge: String,
         val codeChallengeMethod: String,
         val expiresAt: Long,
@@ -518,6 +537,7 @@ class McpOAuthService(
         val clientName: String,
         val tokenPrefix: String,
         val scopes: String,
+        val allowedAccountIds: String?,
         val expiresAt: Long,
         val revoked: Boolean,
     )
@@ -751,6 +771,24 @@ internal object AttachmentTextExtractor {
                     rawText = extracted
                 }
             }
+            contentType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || ext == "docx" -> {
+                val extracted = extractDocxText(download.bytes)
+                if (extracted.isBlank()) {
+                    rawText = ""
+                    note = "DOCX contains no extractable text."
+                } else {
+                    rawText = extracted
+                }
+            }
+            contentType == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || ext == "xlsx" -> {
+                val extracted = extractXlsxText(download.bytes)
+                if (extracted.isBlank()) {
+                    rawText = ""
+                    note = "XLSX contains no extractable cell text."
+                } else {
+                    rawText = extracted
+                }
+            }
             else -> {
                 throw ApiException(415, "暂不支持提取此附件类型的文本: $contentType")
             }
@@ -959,5 +997,214 @@ internal object AttachmentTextExtractor {
         var i = start
         while (i < s.length && s[i].isWhitespace()) i++
         return i
+    }
+
+    private const val MAX_OOXML_ENTRIES = 64
+    private const val MAX_OOXML_ENTRY_BYTES = 2 * 1024 * 1024
+    private const val MAX_OOXML_TOTAL_BYTES = 8 * 1024 * 1024
+
+    private fun readZipXmlEntries(bytes: ByteArray, filter: (String) -> Boolean): Map<String, ByteArray> {
+        val result = linkedMapOf<String, ByteArray>()
+        var entryCount = 0
+        var totalBytes = 0
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_OOXML_ENTRIES) break
+                val name = entry.name.replace('\\', '/').trimStart('/')
+                if (!entry.isDirectory && !name.contains("..") && filter(name)) {
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    var entryBytes = 0
+                    while (true) {
+                        val n = zis.read(buf)
+                        if (n <= 0) break
+                        entryBytes += n
+                        totalBytes += n
+                        if (entryBytes > MAX_OOXML_ENTRY_BYTES || totalBytes > MAX_OOXML_TOTAL_BYTES) {
+                            throw ApiException(413, "附件解压后超出安全大小限制")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    result[name] = out.toByteArray()
+                }
+                zis.closeEntry()
+            }
+        }
+        return result
+    }
+
+    private fun parseSecureXml(bytes: ByteArray): Element {
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        }
+        return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes)).documentElement
+    }
+
+    internal fun extractDocxText(bytes: ByteArray): String {
+        val entries = runCatching {
+            readZipXmlEntries(bytes) { name ->
+                name == "word/document.xml" ||
+                    (name.startsWith("word/header") && name.endsWith(".xml")) ||
+                    (name.startsWith("word/footer") && name.endsWith(".xml"))
+            }
+        }.getOrElse { err ->
+            if (err is ApiException) throw err
+            return ""
+        }
+        val ordered = buildList {
+            entries.keys.filter { it.startsWith("word/header") }.sorted().forEach { add(it) }
+            if ("word/document.xml" in entries) add("word/document.xml")
+            entries.keys.filter { it.startsWith("word/footer") }.sorted().forEach { add(it) }
+        }
+        val lines = mutableListOf<String>()
+        for (name in ordered) {
+            val root = runCatching { parseSecureXml(entries.getValue(name)) }.getOrNull() ?: continue
+            collectDocxBlocks(root, lines)
+        }
+        return lines.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
+    private fun collectDocxBlocks(node: Node, out: MutableList<String>) {
+        if (out.sumOf { it.length } > MAX_ATTACHMENT_TEXT_CHARS * 2) return
+        val children = node.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i)
+            if (child.nodeType != Node.ELEMENT_NODE) continue
+            when (child.localName) {
+                "tr" -> {
+                    val cells = mutableListOf<String>()
+                    val trChildren = child.childNodes
+                    for (j in 0 until trChildren.length) {
+                        val cell = trChildren.item(j)
+                        if (cell.nodeType == Node.ELEMENT_NODE && cell.localName == "tc") {
+                            val cellBuf = StringBuilder()
+                            collectDocxInline(cell, cellBuf)
+                            cells.add(cellBuf.toString().replace(Regex("\\s+"), " ").trim())
+                        }
+                    }
+                    val rowLine = cells.joinToString(" | ").trim()
+                    if (rowLine.isNotEmpty()) out.add(rowLine)
+                }
+                "p" -> {
+                    val pBuf = StringBuilder()
+                    collectDocxInline(child, pBuf)
+                    val text = pBuf.toString().trim()
+                    if (text.isNotEmpty()) out.add(text)
+                }
+                else -> collectDocxBlocks(child, out)
+            }
+        }
+    }
+
+    private fun collectDocxInline(node: Node, out: StringBuilder) {
+        val children = node.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i)
+            when (child.nodeType) {
+                Node.ELEMENT_NODE -> when (child.localName) {
+                    "t" -> out.append(child.textContent)
+                    "tab" -> out.append('\t')
+                    "br", "cr" -> out.append('\n')
+                    else -> collectDocxInline(child, out)
+                }
+            }
+        }
+    }
+
+    internal fun extractXlsxText(bytes: ByteArray): String {
+        val entries = runCatching {
+            readZipXmlEntries(bytes) { name ->
+                name == "xl/sharedStrings.xml" ||
+                    name == "xl/workbook.xml" ||
+                    (name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml"))
+            }
+        }.getOrElse { err ->
+            if (err is ApiException) throw err
+            return ""
+        }
+
+        val sharedStrings = mutableListOf<String>()
+        entries["xl/sharedStrings.xml"]?.let { ssBytes ->
+            runCatching { parseSecureXml(ssBytes) }.getOrNull()?.let { root ->
+                val nodes = root.childNodes
+                for (i in 0 until nodes.length) {
+                    val item = nodes.item(i)
+                    if (item.nodeType == Node.ELEMENT_NODE && item.localName == "si") {
+                        sharedStrings.add(item.textContent.orEmpty())
+                    }
+                }
+            }
+        }
+
+        val sheetNames = mutableListOf<String>()
+        entries["xl/workbook.xml"]?.let { wbBytes ->
+            runCatching { parseSecureXml(wbBytes) }.getOrNull()?.let { root ->
+                val sheets = root.getElementsByTagNameNS("*", "sheet")
+                for (i in 0 until sheets.length) {
+                    val el = sheets.item(i) as? Element ?: continue
+                    val sheetName = el.getAttribute("name").trim()
+                    if (sheetName.isNotEmpty()) sheetNames.add(sheetName)
+                }
+            }
+        }
+
+        val sheetPaths = entries.keys
+            .filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+            .sortedBy { path ->
+                Regex("sheet(\\d+)\\.xml$").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
+            }
+
+        val sections = mutableListOf<String>()
+        for ((idx, path) in sheetPaths.withIndex()) {
+            val root = runCatching { parseSecureXml(entries.getValue(path)) }.getOrNull() ?: continue
+            val rows = mutableListOf<String>()
+            val rowNodes = root.getElementsByTagNameNS("*", "row")
+            for (r in 0 until rowNodes.length) {
+                if (sections.sumOf { it.length } + rows.sumOf { it.length } > MAX_ATTACHMENT_TEXT_CHARS * 2) break
+                val rowEl = rowNodes.item(r) as? Element ?: continue
+                val cellNodes = rowEl.childNodes
+                val cells = mutableListOf<String>()
+                for (c in 0 until cellNodes.length) {
+                    val cellEl = cellNodes.item(c) as? Element ?: continue
+                    if (cellEl.localName != "c") continue
+                    val type = cellEl.getAttribute("t")
+                    val value = when (type) {
+                        "s" -> {
+                            val idxVal = firstChildText(cellEl, "v")?.trim()?.toIntOrNull()
+                            if (idxVal != null && idxVal in sharedStrings.indices) sharedStrings[idxVal] else ""
+                        }
+                        "inlineStr" -> firstChildText(cellEl, "is").orEmpty()
+                        "b" -> if (firstChildText(cellEl, "v")?.trim() == "1") "TRUE" else "FALSE"
+                        else -> firstChildText(cellEl, "v").orEmpty()
+                    }.replace(Regex("[\\r\\n\\t]+"), " ").trim()
+                    if (value.isNotEmpty()) cells.add(value)
+                }
+                if (cells.isNotEmpty()) rows.add(cells.joinToString("\t"))
+            }
+            if (rows.isNotEmpty()) {
+                val title = sheetNames.getOrNull(idx) ?: "Sheet${idx + 1}"
+                sections.add("## $title\n${rows.joinToString("\n")}")
+            }
+        }
+        return sections.joinToString("\n\n").trim()
+    }
+
+    private fun firstChildText(parent: Element, localName: String): String? {
+        val children = parent.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i)
+            if (child.nodeType == Node.ELEMENT_NODE && child.localName == localName) {
+                return child.textContent
+            }
+        }
+        return null
     }
 }

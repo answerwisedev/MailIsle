@@ -71,7 +71,8 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
     private val properties: MailProperties = MailProperties(),
     private val jdbc: JdbcTemplate? = null,
     private val changes: ChangeFeed? = null,
-    private val mcp: McpController? = null) {
+    private val mcp: McpController? = null,
+    private val vault: SecretVault? = null) {
     @GetMapping("/health") fun health() = ApiResponse(data = mapOf("status" to "ok","application" to "MailIsle","version" to "1.0.7"))
     @GetMapping("/system/status") fun status() = ApiResponse(data = mapOf(
         "initialized" to auth.initialized(),
@@ -80,14 +81,9 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
         "passwordRecovery" to true,
         "socialProviders" to (socialAuth?.configuredProviders() ?: emptyList<String>()),
     ))
-    /**
-     * Non-PII operational metrics for operator monitoring (Coolify / Uptime Kuma / Prometheus scraper).
-     * Requires Authorization: Bearer <mailisle.metrics-token> when configured, or loopback client IP otherwise.
-     */
-    @GetMapping("/system/metrics")
-    fun metrics(request: HttpServletRequest): ResponseEntity<ApiResponse<Map<String, Any>>> {
+    private fun isOperatorAuthorized(request: HttpServletRequest): Boolean {
         val expected = properties.metricsToken.trim()
-        val authorized = if (expected.isNotEmpty()) {
+        return if (expected.isNotEmpty()) {
             val provided = bearer(request)?.trim().orEmpty()
             provided.isNotEmpty() && MessageDigest.isEqual(
                 expected.toByteArray(StandardCharsets.UTF_8),
@@ -97,7 +93,15 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
             val addr = request.remoteAddr.orEmpty()
             addr == "127.0.0.1" || addr == "::1" || addr == "0:0:0:0:0:0:0:1"
         }
-        if (!authorized) {
+    }
+
+    /**
+     * Non-PII operational metrics for operator monitoring (Coolify / Uptime Kuma / Prometheus scraper).
+     * Requires Authorization: Bearer <mailisle.metrics-token> when configured, or loopback client IP otherwise.
+     */
+    @GetMapping("/system/metrics")
+    fun metrics(request: HttpServletRequest): ResponseEntity<ApiResponse<Map<String, Any>>> {
+        if (!isOperatorAuthorized(request)) {
             return ResponseEntity.status(403).body(ApiResponse(403, msg = "Metrics endpoint requires loopback access or configured metrics token"))
         }
         val runtime = Runtime.getRuntime()
@@ -121,6 +125,26 @@ class SystemController(private val auth: AuthService, private val oauth: OAuthPr
                 ),
             ),
         )
+    }
+
+    /** Non-secret key management status for operators (active provider, active kid, ciphertext format counts). */
+    @GetMapping("/system/keys/status")
+    fun keyStatus(request: HttpServletRequest): ResponseEntity<ApiResponse<Map<String, Any>>> {
+        if (!isOperatorAuthorized(request)) {
+            return ResponseEntity.status(403).body(ApiResponse(403, msg = "Key status endpoint requires loopback access or configured metrics token"))
+        }
+        val activeVault = vault ?: return ResponseEntity.status(501).body(ApiResponse(501, msg = "SecretVault unavailable"))
+        return ResponseEntity.ok(ApiResponse(data = activeVault.statusSummary()))
+    }
+
+    /** Online idempotent key rotation across all persisted encrypted secret columns. Never exposes keys or plaintext. */
+    @PostMapping("/system/keys/rotate")
+    fun rotateKeys(request: HttpServletRequest): ResponseEntity<ApiResponse<KeyRotationSummary>> {
+        if (!isOperatorAuthorized(request)) {
+            return ResponseEntity.status(403).body(ApiResponse(403, msg = "Key rotation endpoint requires loopback access or configured metrics token"))
+        }
+        val activeVault = vault ?: return ResponseEntity.status(501).body(ApiResponse(501, msg = "SecretVault unavailable"))
+        return ResponseEntity.ok(ApiResponse(data = activeVault.rotateAllSecrets()))
     }
     @GetMapping("/system/capabilities") fun capabilities() = ApiResponse(data = mapOf(
         "mailProtocols" to gateways.protocols(),

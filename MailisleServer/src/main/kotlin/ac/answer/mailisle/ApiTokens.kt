@@ -1,5 +1,6 @@
 package ac.answer.mailisle
 
+import jakarta.annotation.PostConstruct
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
@@ -26,6 +27,7 @@ data class ApiTokenView(
     val name: String,
     val tokenPrefix: String,
     val scopes: List<String>,
+    val allowedAccountIds: List<String> = emptyList(),
     val createdAt: Long,
     val lastUsedAt: Long?,
     val expiresAt: Long?,
@@ -39,6 +41,7 @@ data class ApiTokenCreatedView(
 data class CreateApiTokenInput(
     @field:NotBlank @field:Size(min = 1, max = 100) val name: String,
     val scopes: List<String> = ApiTokenScopes.DEFAULT,
+    val allowedAccountIds: List<String> = emptyList(),
     val expiresInDays: Int? = null,
 )
 
@@ -48,6 +51,7 @@ data class ApiTokenPrincipal(
     val tokenName: String,
     val tokenPrefix: String,
     val scopes: Set<String>,
+    val allowedAccountIds: Set<String> = emptySet(),
 )
 
 private const val MAX_API_TOKENS_PER_OWNER = 20
@@ -61,8 +65,13 @@ class ApiTokenService(
 ) {
     private val lastTouched = ConcurrentHashMap<String, Long>()
 
+    @PostConstruct
+    fun init() {
+        ensureColumn(jdbc, "api_token", "allowed_account_ids", "VARCHAR(2000)")
+    }
+
     fun list(ownerId: String): List<ApiTokenView> = jdbc.query(
-        """SELECT id,name,token_prefix,scopes,created_at,last_used_at,expires_at
+        """SELECT id,name,token_prefix,scopes,allowed_account_ids,created_at,last_used_at,expires_at
            FROM api_token WHERE owner_id=? ORDER BY created_at DESC""",
         { rs, _ ->
             ApiTokenView(
@@ -70,6 +79,7 @@ class ApiTokenService(
                 name = rs.getString("name"),
                 tokenPrefix = rs.getString("token_prefix"),
                 scopes = parseScopes(rs.getString("scopes")),
+                allowedAccountIds = parseAccountIds(rs.getString("allowed_account_ids")),
                 createdAt = rs.getLong("created_at"),
                 lastUsedAt = rs.getObject("last_used_at")?.let { (it as Number).toLong() },
                 expiresAt = rs.getObject("expires_at")?.let { (it as Number).toLong() },
@@ -90,6 +100,7 @@ class ApiTokenService(
         if (normalizedScopes.isEmpty() || normalizedScopes.any { it !in ApiTokenScopes.ALL }) {
             throw ApiException(400, "权限范围无效，仅支持 read、triage、draft、send")
         }
+        val normalizedAccounts = normalizeAndVerifyAccountIds(ownerId, input.allowedAccountIds, jdbc)
         val days = input.expiresInDays
         if (days != null && days !in 1..3650) {
             throw ApiException(400, "过期天数需在 1 到 3650 之间")
@@ -110,14 +121,15 @@ class ApiTokenService(
         val now = System.currentTimeMillis()
         val expiresAt = days?.let { now + it.toLong() * 86_400_000L }
         val scopeStr = normalizedScopes.joinToString(",")
+        val accountsStr = normalizedAccounts.takeIf { it.isNotEmpty() }?.joinToString(",")
 
         jdbc.update(
-            """INSERT INTO api_token(id,owner_id,name,token_prefix,token_hash,scopes,created_at,last_used_at,expires_at)
-               VALUES(?,?,?,?,?,?,?,NULL,?)""",
-            id, ownerId, name, prefix, hash, scopeStr, now, expiresAt,
+            """INSERT INTO api_token(id,owner_id,name,token_prefix,token_hash,scopes,allowed_account_ids,created_at,last_used_at,expires_at)
+               VALUES(?,?,?,?,?,?,?,?,NULL,?)""",
+            id, ownerId, name, prefix, hash, scopeStr, accountsStr, now, expiresAt,
         )
         return ApiTokenCreatedView(
-            token = ApiTokenView(id, name, prefix, normalizedScopes, now, null, expiresAt),
+            token = ApiTokenView(id, name, prefix, normalizedScopes, normalizedAccounts, now, null, expiresAt),
             plainToken = plain,
         )
     }
@@ -141,7 +153,7 @@ class ApiTokenService(
         val hash = sha256(rawToken)
         val now = System.currentTimeMillis()
         val tokenRow = jdbc.query(
-            """SELECT id,owner_id,name,token_prefix,scopes,expires_at FROM api_token WHERE token_hash=?""",
+            """SELECT id,owner_id,name,token_prefix,scopes,allowed_account_ids,expires_at FROM api_token WHERE token_hash=?""",
             { rs, _ ->
                 val expiresAt = rs.getObject("expires_at")?.let { (it as Number).toLong() }
                 TokenRow(
@@ -150,6 +162,7 @@ class ApiTokenService(
                     rs.getString("name"),
                     rs.getString("token_prefix"),
                     rs.getString("scopes"),
+                    rs.getString("allowed_account_ids"),
                     expiresAt,
                 )
             },
@@ -177,6 +190,7 @@ class ApiTokenService(
             tokenName = tokenRow.name,
             tokenPrefix = tokenRow.tokenPrefix,
             scopes = parseScopes(tokenRow.scopes).toSet(),
+            allowedAccountIds = parseAccountIds(tokenRow.allowedAccountIds).toSet(),
         )
     }
 
@@ -189,8 +203,31 @@ class ApiTokenService(
         val name: String,
         val tokenPrefix: String,
         val scopes: String,
+        val allowedAccountIds: String?,
         val expiresAt: Long?,
     )
+}
+
+internal fun parseAccountIds(raw: String?): List<String> =
+    raw.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+internal fun normalizeAndVerifyAccountIds(
+    ownerId: String,
+    rawIds: List<String>,
+    jdbc: JdbcTemplate,
+): List<String> {
+    val cleaned = rawIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (cleaned.isEmpty()) return emptyList()
+    if (cleaned.size > 50) throw ApiException(400, "单次授权的邮箱数量过多")
+    val owned = jdbc.queryForList(
+        "SELECT id FROM mail_account WHERE owner_id=?",
+        String::class.java,
+        ownerId,
+    ).toSet()
+    if (cleaned.any { it !in owned }) {
+        throw ApiException(400, "包含无效或不属于当前账号的邮箱 ID")
+    }
+    return cleaned
 }
 
 @RestController

@@ -275,12 +275,13 @@ class ConversationService(private val accounts: AccountRepository, private val g
         return entry.copy(conversationId=contactId ?: keyFor(person),participants=listOf(person),
             blindCopy=entry.outgoing && entry.summary.bcc.any { ConversationKeys.normalize(it.email) == person.email })
     }
-    fun list(ownerId: String, only: Set<String>? = null): List<ConversationView> {
+    fun list(ownerId: String, only: Set<String>? = null, allowedAccountIds: Set<String>? = null): List<ConversationView> {
         val own by lazy(LazyThreadSafetyMode.NONE) { ownAddresses(ownerId) }
         val contacts = linkedMapOf<String,ContactPreview>()
         // Read narrow index rows for all cached mail, so contacts older than the recent window still appear.
         cache.forEachContactGroup(ownerId,only) { entry ->
             if (entry.inTrash) return@forEachContactGroup
+            if (allowedAccountIds != null && entry.accountId !in allowedAccountIds) return@forEachContactGroup
             for (person in ConversationKeys.contacts(if (entry.outgoing) own else emptySet(),entry.outgoing,entry.candidates)) {
                 if (only != null && ConversationKeys.contact(person.email) !in only) continue
                 contacts.getOrPut(person.email) { ContactPreview() }.add(entry,MailAddress(person.name,person.email))
@@ -317,7 +318,13 @@ class ConversationService(private val accounts: AccountRepository, private val g
             .trim()
             .lowercase(java.util.Locale.ROOT)
 
-    fun contactHistory(ownerId: String, email: String, subject: String? = null, limit: Int = 50): ContactHistoryResponse {
+    fun contactHistory(
+        ownerId: String,
+        email: String,
+        subject: String? = null,
+        limit: Int = 50,
+        allowedAccountIds: Set<String>? = null,
+    ): ContactHistoryResponse {
         val normalized = ConversationKeys.normalize(email)
         if (normalized.isEmpty() || !normalized.contains("@")) {
             throw ApiException(400, "请输入有效的联系人邮箱地址")
@@ -326,9 +333,10 @@ class ConversationService(private val accounts: AccountRepository, private val g
         val contactId = ConversationKeys.contact(normalized)
         val own = ownAddresses(ownerId)
         val subjectKey = normalizeSubjectKey(subject)
-        val entries = cache.collectContact(ownerId, contactId, capped) { entry ->
+        val fetchLimit = if (allowedAccountIds != null) (capped * 4).coerceAtMost(200) else capped
+        val entries = cache.collectContact(ownerId, contactId, fetchLimit) { entry ->
             project(entry, own, contactId)
-        }
+        }.filter { allowedAccountIds == null || it.summary.accountId in allowedAccountIds }.take(capped)
         val items = entries.map { entry ->
             val matchedSubject = subjectKey.isNotEmpty() && normalizeSubjectKey(entry.summary.subject) == subjectKey
             ContactHistoryItem(

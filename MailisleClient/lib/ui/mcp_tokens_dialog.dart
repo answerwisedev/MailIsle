@@ -22,6 +22,7 @@ class McpTokensDialog extends StatefulWidget {
 class _McpTokensDialogState extends State<McpTokensDialog> {
   final _name = TextEditingController();
   final Set<String> _scopes = {'read', 'draft'};
+  final Set<String> _allowedAccountIds = <String>{};
   List<Map<String, dynamic>> _tokens = const [];
   List<Map<String, dynamic>> _oauthGrants = const [];
   List<Map<String, dynamic>> _auditLogs = const [];
@@ -129,12 +130,18 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
       final res = await context.read<AppState>().api.request(
         'POST',
         '/api-tokens',
-        body: {'name': name, 'scopes': _scopes.toList()},
+        body: {
+          'name': name,
+          'scopes': _scopes.toList(),
+          if (_allowedAccountIds.isNotEmpty)
+            'allowedAccountIds': _allowedAccountIds.toList(),
+        },
       );
       if (!mounted) return;
       if (res is Map) {
         _createdPlainToken = res['plainToken'] as String?;
         _name.clear();
+        _allowedAccountIds.clear();
         _notice = _t(
           'API 令牌已生成，请立即复制保存，关闭后不再显示。',
           'API token created. Copy it now — it will not be shown again.',
@@ -211,9 +218,23 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
     return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
   }
 
+  String _formatAccountsScope(dynamic raw) {
+    final ids = (raw as List? ?? const []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+    if (ids.isEmpty) return _t('全部邮箱', 'All mailboxes');
+    final accounts = context.read<AppState>().accounts;
+    final names = ids.map((id) {
+      for (final a in accounts) {
+        if (a.id == id) return a.name;
+      }
+      return id.length > 8 ? id.substring(0, 8) : id;
+    }).join('、');
+    return _t('仅限：$names', 'Only: $names');
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final connectedAccounts = context.watch<AppState>().accounts;
     final scopeMeta = [
       ('read', _t('只读', 'Read'), _t('查看收件箱、搜索、读正文', 'List, search, read bodies'), false),
       ('triage', _t('整理', 'Triage'), _t('已读、星标、归档、移废纸篓、标签', 'Read, star, archive, trash, labels'), false),
@@ -385,6 +406,37 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
                         ],
                       ),
                       const SizedBox(height: 10),
+                      if (connectedAccounts.length > 1) ...[
+                        Text(
+                          _t(
+                            '邮箱范围隔离（可选，不选则允许全部邮箱）',
+                            'Mailbox isolation (optional — leave empty for all mailboxes)',
+                          ),
+                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final acc in connectedAccounts)
+                              FilterChip(
+                                selected: _allowedAccountIds.contains(acc.id),
+                                label: Text('${acc.name} (${acc.email})'),
+                                onSelected: _busy
+                                    ? null
+                                    : (sel) => setState(() {
+                                          if (sel) {
+                                            _allowedAccountIds.add(acc.id);
+                                          } else {
+                                            _allowedAccountIds.remove(acc.id);
+                                          }
+                                        }),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       FilledButton(
                         onPressed: _busy || _scopes.isEmpty ? null : _create,
                         child: Text(_t('生成 API 令牌', 'Generate API Token')),
@@ -497,7 +549,7 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                               ),
                               subtitle: Text(
-                                '${(tok['scopes'] as List? ?? const []).join(', ')}  ·  ${_t('最近使用：', 'Last used: ')}${_formatTime(tok['lastUsedAt'])}',
+                                '${(tok['scopes'] as List? ?? const []).join(', ')}  ·  ${_formatAccountsScope(tok['allowedAccountIds'])}\n${_t('最近使用：', 'Last used: ')}${_formatTime(tok['lastUsedAt'])}',
                                 style: const TextStyle(fontSize: 11.5),
                               ),
                               trailing: TextButton(
@@ -529,7 +581,7 @@ class _McpTokensDialogState extends State<McpTokensDialog> {
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                               ),
                               subtitle: Text(
-                                '${(grant['scopes'] as List? ?? const []).join(', ')}  ·  ${_t('最近使用：', 'Last used: ')}${_formatTime(grant['lastUsedAt'])}',
+                                '${(grant['scopes'] as List? ?? const []).join(', ')}  ·  ${_formatAccountsScope(grant['allowedAccountIds'])}\n${_t('最近使用：', 'Last used: ')}${_formatTime(grant['lastUsedAt'])}',
                                 style: const TextStyle(fontSize: 11.5),
                               ),
                               trailing: TextButton(

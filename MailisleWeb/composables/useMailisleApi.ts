@@ -768,6 +768,7 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       clientId: string
       redirectUri: string
       scopes: ApiTokenScope[]
+      allowedAccountIds?: string[]
       codeChallenge: string
       codeChallengeMethod?: string
       state?: string

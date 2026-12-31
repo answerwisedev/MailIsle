@@ -195,7 +195,7 @@ class McpController(
             name = "read_attachment_text",
             scope = ApiTokenScopes.READ,
             title = "Read Attachment Text",
-            description = "Extract plain text from an email attachment (plain text, CSV, Markdown, JSON, XML, ICS, HTML, or text-layer PDF up to 5 MB) using the part identifier returned by read_email.",
+            description = "Extract plain text from an email attachment (plain text, CSV, Markdown, JSON, XML, ICS, HTML, DOCX, XLSX, or text-layer PDF up to 5 MB) using the part identifier returned by read_email.",
             annotations = ToolAnnotations(
                 title = "Read Attachment Text",
                 readOnlyHint = true,
@@ -520,7 +520,12 @@ class McpController(
         return when (method) {
             "initialize" -> {
                 val instructions = if (principal != null) {
-                    "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}. Prefer create_draft or create_reply_draft over send_email unless the user explicitly asked to send. Use list_folders to discover custom folders before sync_folder, and read_attachment_text to inspect text/PDF attachments."
+                    val mailboxNote = if (principal.allowedAccountIds.isNotEmpty()) {
+                        " Authorized mailboxes: restricted to ${principal.allowedAccountIds.size} specific account(s) (call list_accounts to see them)."
+                    } else {
+                        ""
+                    }
+                    "MailIsle unified multi-mailbox MCP server. Granted scopes: ${principal.scopes.sorted().joinToString(", ")}.$mailboxNote Prefer create_draft or create_reply_draft over send_email unless the user explicitly asked to send. Use list_folders to discover custom folders before sync_folder, and read_attachment_text to inspect text/PDF/DOCX/XLSX attachments."
                 } else {
                     "MailIsle unified multi-mailbox MCP server. Authenticate tool calls via OAuth 2.1 (/.well-known/oauth-protected-resource) or Authorization: Bearer <mi_pat_...> (create a scoped Personal Access Token in MailIsle under Account & AI Access -> AI / MCP Access). Prefer create_draft or create_reply_draft over send_email unless the user explicitly asked to send."
                 }
@@ -571,15 +576,22 @@ class McpController(
                 totalToolCalls.incrementAndGet()
                 var outcome = "SUCCESS"
                 val result = try {
-                    val data = executeTool(principal.owner.id, toolName, args)
+                    val data = executeTool(principal, toolName, args)
                     val blocks = mutableListOf(mapOf("type" to "text", "text" to mapper.writeValueAsString(data)))
+                    val visibleAccounts = accounts.list(principal.owner.id).filter {
+                        principal.allowedAccountIds.isEmpty() || it.id in principal.allowedAccountIds
+                    }
                     if (toolName in setOf("list_accounts", "list_inbox", "list_conversations", "search_emails") &&
-                        accounts.list(principal.owner.id).isEmpty()
+                        visibleAccounts.isEmpty()
                     ) {
                         val appUrl = "${resolvePublicWebOrigin(properties, request)}/app"
                         blocks += mapOf(
                             "type" to "text",
-                            "text" to "No email mailboxes are connected to this MailIsle account yet. Guide the user to open $appUrl (Mailbox Management) to connect an IMAP/SMTP, JMAP, Gmail, or Outlook mailbox, then retry.",
+                            "text" to if (principal.allowedAccountIds.isEmpty()) {
+                                "No email mailboxes are connected to this MailIsle account yet. Guide the user to open $appUrl (Mailbox Management) to connect an IMAP/SMTP, JMAP, Gmail, or Outlook mailbox, then retry."
+                            } else {
+                                "None of the mailboxes authorized for this AI token are currently connected. Guide the user to review token permissions or connect a mailbox at $appUrl."
+                            },
                         )
                     }
                     mapOf(
@@ -587,7 +599,7 @@ class McpController(
                         "isError" to false,
                     )
                 } catch (error: ApiException) {
-                    outcome = "ERROR"
+                    outcome = if (error.status == 403) "DENIED" else "ERROR"
                     toolError(ErrorLocalizer.localize(error.message, request.getHeader("Accept-Language")))
                 } catch (_: Exception) {
                     outcome = "ERROR"
@@ -606,24 +618,43 @@ class McpController(
         }
     }
 
-    private fun executeTool(ownerId: String, name: String, args: JsonNode): Any = when (name) {
-        "list_accounts" -> accounts.list(ownerId).map { a ->
-            mapOf(
-                "id" to a.id,
-                "name" to a.name,
-                "email" to a.email,
-                "providerId" to a.providerId,
-                "protocol" to a.protocol.name,
-            )
+    private fun requireAllowedAccount(principal: ApiTokenPrincipal, accountId: String) {
+        if (principal.allowedAccountIds.isNotEmpty() && accountId !in principal.allowedAccountIds) {
+            throw ApiException(403, "当前令牌未获授权访问该邮箱账号")
         }
+    }
+
+    private fun requireAllowedMessage(principal: ApiTokenPrincipal, messageId: String) {
+        if (principal.allowedAccountIds.isEmpty()) return
+        val accountId = mail.accountIdForMessage(principal.owner.id, messageId)
+        requireAllowedAccount(principal, accountId)
+    }
+
+    private fun executeTool(principal: ApiTokenPrincipal, name: String, args: JsonNode): Any {
+        val ownerId = principal.owner.id
+        val allowedSet = principal.allowedAccountIds.takeIf { it.isNotEmpty() }
+        return when (name) {
+        "list_accounts" -> accounts.list(ownerId)
+            .filter { allowedSet == null || it.id in allowedSet }
+            .map { a ->
+                mapOf(
+                    "id" to a.id,
+                    "name" to a.name,
+                    "email" to a.email,
+                    "providerId" to a.providerId,
+                    "protocol" to a.protocol.name,
+                )
+            }
         "list_inbox" -> {
             val accountId = args.path("accountId").asText("").trim().ifEmpty { null }
+            if (accountId != null) requireAllowedAccount(principal, accountId)
             val limit = args.path("limit").asInt(20).coerceIn(1, 50)
-            val view = mail.cachedInbox(ownerId, accountId, "INBOX", limit)
+            val view = mail.cachedInbox(ownerId, accountId, "INBOX", limit, allowedAccountIds = allowedSet)
             mapOf("messages" to view.messages.map(::compactSummary), "failures" to view.failures)
         }
         "list_folders" -> {
             val accountId = requireArg(args, "accountId")
+            requireAllowedAccount(principal, accountId)
             val account = accounts.get(ownerId, accountId)
             val folders = gateways.forAccount(account).folders(account)
             mapOf(
@@ -635,9 +666,10 @@ class McpController(
         }
         "sync_folder" -> {
             val accountId = requireArg(args, "accountId")
+            requireAllowedAccount(principal, accountId)
             val folder = args.path("folder").asText("").trim().ifEmpty { "INBOX" }
             val limit = args.path("limit").asInt(50).coerceIn(1, 100)
-            val view = mail.inbox(ownerId, accountId, folder, limit)
+            val view = mail.inbox(ownerId, accountId, folder, limit, allowedAccountIds = allowedSet)
             mapOf(
                 "accountId" to accountId,
                 "folder" to folder,
@@ -650,13 +682,25 @@ class McpController(
             val query = args.path("query").asText("").trim()
             if (query.isEmpty()) throw ApiException(400, "搜索关键词不能为空")
             val accountId = args.path("accountId").asText("").trim().ifEmpty { null }
+            if (accountId != null) requireAllowedAccount(principal, accountId)
             val unreadOnly = args.path("unreadOnly").asBoolean(false)
             val hasAttachment = args.path("hasAttachment").asBoolean(false)
             val limit = args.path("limit").asInt(20).coerceIn(1, 50)
-            mapOf("messages" to mail.search(ownerId, query, accountId, hasAttachment, unreadOnly, limit).map(::compactSummary))
+            mapOf(
+                "messages" to mail.search(
+                    ownerId,
+                    query,
+                    accountId,
+                    hasAttachment,
+                    unreadOnly,
+                    limit,
+                    allowedAccountIds = allowedSet,
+                ).map(::compactSummary),
+            )
         }
         "read_email" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val detail = mail.cachedDetail(ownerId, id)
             val textBody = detail.bodyText?.takeIf { it.isNotBlank() }
                 ?: detail.bodyHtml?.takeIf { it.isNotBlank() }?.let { Jsoup.parse(it).text() }
@@ -683,6 +727,7 @@ class McpController(
         }
         "read_attachment_text" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val part = requireArg(args, "part")
             val download = mail.attachment(ownerId, id, part)
             val extracted = AttachmentTextExtractor.extract(download)
@@ -699,7 +744,7 @@ class McpController(
         }
         "list_conversations" -> {
             val limit = args.path("limit").asInt(20).coerceIn(1, 50)
-            conversations.list(ownerId).take(limit).map { c ->
+            conversations.list(ownerId, allowedAccountIds = allowedSet).take(limit).map { c ->
                 mapOf(
                     "id" to c.id,
                     "title" to c.title,
@@ -715,39 +760,45 @@ class McpController(
         "get_contact_history" -> {
             val email = requireArg(args, "email")
             val limit = args.path("limit").asInt(15).coerceIn(1, 30)
-            conversations.contactHistory(ownerId, email, null, limit)
+            conversations.contactHistory(ownerId, email, null, limit, allowedAccountIds = allowedSet)
         }
         "mark_read" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val seen = args.path("seen").asBoolean(true)
             mail.seen(ownerId, id, seen)
             mapOf("ok" to true, "id" to id, "seen" to seen)
         }
         "star_email" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val starred = args.path("starred").asBoolean(true)
             mail.starred(ownerId, id, starred)
             mapOf("ok" to true, "id" to id, "starred" to starred)
         }
         "archive_email" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val receipt = mail.archive(ownerId, id)
             mapOf("ok" to true, "id" to id, "undoToken" to receipt.undoToken)
         }
         "trash_email" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val receipt = mail.trash(ownerId, id)
             mapOf("ok" to true, "id" to id, "undoToken" to receipt.undoToken)
         }
         "list_labels" -> labels.list(ownerId)
         "set_email_labels" -> {
             val id = requireArg(args, "id")
+            requireAllowedMessage(principal, id)
             val labelIds = args.path("labelIds").takeIf { it.isArray }?.map { it.asText() }.orEmpty()
             labels.setMessageLabels(ownerId, id, labelIds)
             mapOf("ok" to true, "id" to id, "labelIds" to labelIds)
         }
         "create_draft" -> {
             val accountId = requireArg(args, "accountId")
+            requireAllowedAccount(principal, accountId)
             val account = accounts.get(ownerId, accountId)
             val toText = requireArg(args, "to")
             val ccText = args.path("cc").asText("").trim()
@@ -778,6 +829,7 @@ class McpController(
         }
         "create_reply_draft" -> {
             val messageId = requireArg(args, "messageId")
+            requireAllowedMessage(principal, messageId)
             val bodyInput = args.path("bodyText").asText("")
             val replyAll = args.path("replyAll").asBoolean(false)
             val includeQuote = args.path("includeQuote").asBoolean(true)
@@ -855,6 +907,7 @@ class McpController(
         }
         "send_email" -> {
             val accountId = requireArg(args, "accountId")
+            requireAllowedAccount(principal, accountId)
             val account = accounts.get(ownerId, accountId)
             val to = args.path("to").takeIf { it.isArray }?.map { it.asText().trim() }?.filter { it.isNotEmpty() }.orEmpty()
             if (to.isEmpty()) throw ApiException(400, "请填写收件人邮箱")
@@ -878,6 +931,7 @@ class McpController(
             )
         }
         else -> throw ApiException(400, "不支持的工具")
+        }
     }
 
     private fun compactSummary(s: MessageSummary): Map<String, Any?> = mapOf(
