@@ -141,3 +141,247 @@ internal class MailSearchIndex(private val jdbc: JdbcTemplate, private val mappe
         private const val MAX_DOC_GRAMS = 4096
     }
 }
+
+internal data class ParsedMailQuery(
+    val folderRole: String? = null,
+    val fromTerms: List<String> = emptyList(),
+    val excludedFromTerms: List<String> = emptyList(),
+    val toTerms: List<String> = emptyList(),
+    val excludedToTerms: List<String> = emptyList(),
+    val subjectTerms: List<String> = emptyList(),
+    val excludedSubjectTerms: List<String> = emptyList(),
+    val filenameTerms: List<String> = emptyList(),
+    val excludedFilenameTerms: List<String> = emptyList(),
+    val labelTerms: List<String> = emptyList(),
+    val excludedLabelTerms: List<String> = emptyList(),
+    val requireUnread: Boolean = false,
+    val excludeUnread: Boolean = false,
+    val requireStarred: Boolean = false,
+    val excludeStarred: Boolean = false,
+    val requireAttachment: Boolean = false,
+    val excludeAttachment: Boolean = false,
+    val afterMs: Long? = null,
+    val beforeMs: Long? = null,
+    val terms: List<String> = emptyList(),
+    val excludedTerms: List<String> = emptyList(),
+)
+
+/**
+ * Gmail-style structured search query parser supporting quoted phrases, negation (`-`),
+ * address/subject/filename/label/folder/status filters, and date bounds (`after:`, `before:`,
+ * `newer_than:`, `older_than:`). Invalid or ambiguous tokens degrade cleanly to plain text terms.
+ */
+internal object MailQueryParser {
+    private val relativeDurationPattern = Regex("^(\\d{1,5})([dwmy])$")
+    private val fullDatePattern = Regex("^(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})$")
+    private val yearMonthPattern = Regex("^(\\d{4})[-/](\\d{1,2})$")
+    private val folderRoles = setOf("inbox", "sent", "archive", "trash", "junk", "anywhere")
+
+    fun parse(
+        rawQuery: String,
+        hasAttachment: Boolean = false,
+        unreadOnly: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): ParsedMailQuery {
+        var folderRole: String? = null
+        val fromTerms = mutableListOf<String>()
+        val excludedFromTerms = mutableListOf<String>()
+        val toTerms = mutableListOf<String>()
+        val excludedToTerms = mutableListOf<String>()
+        val subjectTerms = mutableListOf<String>()
+        val excludedSubjectTerms = mutableListOf<String>()
+        val filenameTerms = mutableListOf<String>()
+        val excludedFilenameTerms = mutableListOf<String>()
+        val labelTerms = mutableListOf<String>()
+        val excludedLabelTerms = mutableListOf<String>()
+        var requireUnread = unreadOnly
+        var excludeUnread = false
+        var requireStarred = false
+        var excludeStarred = false
+        var requireAttachment = hasAttachment
+        var excludeAttachment = false
+        var afterMs: Long? = null
+        var beforeMs: Long? = null
+        val terms = mutableListOf<String>()
+        val excludedTerms = mutableListOf<String>()
+
+        for (rawToken in tokenize(rawQuery)) {
+            val negated = rawToken.startsWith("-") && rawToken.length > 1
+            val body = if (negated) rawToken.substring(1) else rawToken
+            val colonIdx = body.indexOf(':')
+            if (colonIdx > 0 && !body.startsWith("\"")) {
+                val key = body.substring(0, colonIdx).lowercase(Locale.ROOT)
+                val value = unquote(body.substring(colonIdx + 1)).trim().lowercase(Locale.ROOT)
+                if (value.isNotEmpty()) {
+                    var handled = true
+                    when (key) {
+                        "from" -> (if (negated) excludedFromTerms else fromTerms) += value
+                        "to" -> (if (negated) excludedToTerms else toTerms) += value
+                        "subject" -> (if (negated) excludedSubjectTerms else subjectTerms) += value
+                        "filename", "file" -> {
+                            if (negated) {
+                                excludedFilenameTerms += value
+                            } else {
+                                filenameTerms += value
+                                requireAttachment = true
+                            }
+                        }
+                        "label" -> (if (negated) excludedLabelTerms else labelTerms) += value
+                        "has" -> when (value) {
+                            "attachment", "attachments" -> if (negated) excludeAttachment = true else requireAttachment = true
+                            else -> handled = false
+                        }
+                        "is" -> when (value) {
+                            "unread" -> if (negated) excludeUnread = true else requireUnread = true
+                            "read" -> if (negated) requireUnread = true else excludeUnread = true
+                            "starred" -> if (negated) excludeStarred = true else requireStarred = true
+                            else -> handled = false
+                        }
+                        "in" -> if (!negated && value in folderRoles) {
+                            folderRole = value
+                        } else {
+                            handled = false
+                        }
+                        "after" -> {
+                            val bound = parseDateStartMs(value)
+                            if (bound != null && !negated) {
+                                afterMs = maxOfNullable(afterMs, bound)
+                            } else if (bound != null && negated) {
+                                beforeMs = minOfNullable(beforeMs, bound)
+                            } else {
+                                handled = false
+                            }
+                        }
+                        "before" -> {
+                            val bound = parseDateStartMs(value)
+                            if (bound != null && !negated) {
+                                beforeMs = minOfNullable(beforeMs, bound)
+                            } else if (bound != null && negated) {
+                                afterMs = maxOfNullable(afterMs, bound)
+                            } else {
+                                handled = false
+                            }
+                        }
+                        "newer_than" -> {
+                            val delta = parseRelativeDurationMs(value)
+                            if (delta != null && !negated) {
+                                afterMs = maxOfNullable(afterMs, nowMs - delta)
+                            } else {
+                                handled = false
+                            }
+                        }
+                        "older_than" -> {
+                            val delta = parseRelativeDurationMs(value)
+                            if (delta != null && !negated) {
+                                beforeMs = minOfNullable(beforeMs, nowMs - delta)
+                            } else {
+                                handled = false
+                            }
+                        }
+                        else -> handled = false
+                    }
+                    if (handled) continue
+                }
+            }
+            val cleaned = unquote(body).trim().lowercase(Locale.ROOT)
+            if (cleaned.isNotEmpty()) {
+                (if (negated) excludedTerms else terms) += cleaned
+            }
+        }
+
+        return ParsedMailQuery(
+            folderRole = folderRole,
+            fromTerms = fromTerms,
+            excludedFromTerms = excludedFromTerms,
+            toTerms = toTerms,
+            excludedToTerms = excludedToTerms,
+            subjectTerms = subjectTerms,
+            excludedSubjectTerms = excludedSubjectTerms,
+            filenameTerms = filenameTerms,
+            excludedFilenameTerms = excludedFilenameTerms,
+            labelTerms = labelTerms,
+            excludedLabelTerms = excludedLabelTerms,
+            requireUnread = requireUnread,
+            excludeUnread = excludeUnread,
+            requireStarred = requireStarred,
+            excludeStarred = excludeStarred,
+            requireAttachment = requireAttachment,
+            excludeAttachment = excludeAttachment,
+            afterMs = afterMs,
+            beforeMs = beforeMs,
+            terms = terms,
+            excludedTerms = excludedTerms,
+        )
+    }
+
+    internal fun tokenize(input: String): List<String> {
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuotes = false
+        for (ch in input.trim()) {
+            when {
+                ch == '"' -> {
+                    inQuotes = !inQuotes
+                    current.append(ch)
+                }
+                ch.isWhitespace() && !inQuotes -> {
+                    if (current.isNotEmpty()) {
+                        tokens += current.toString()
+                        current.setLength(0)
+                    }
+                }
+                else -> current.append(ch)
+            }
+        }
+        if (current.isNotEmpty()) tokens += current.toString()
+        return tokens
+    }
+
+    private fun unquote(value: String): String =
+        if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            value.substring(1, value.length - 1)
+        } else {
+            value.replace("\"", "")
+        }
+
+    private fun parseDateStartMs(value: String): Long? {
+        fullDatePattern.matchEntire(value)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = m.groupValues[2].toIntOrNull() ?: return null
+            val d = m.groupValues[3].toIntOrNull() ?: return null
+            return runCatching {
+                java.time.LocalDate.of(y, mo, d)
+                    .atStartOfDay(java.time.ZoneOffset.UTC)
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull()
+        }
+        yearMonthPattern.matchEntire(value)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = m.groupValues[2].toIntOrNull() ?: return null
+            return runCatching {
+                java.time.LocalDate.of(y, mo, 1)
+                    .atStartOfDay(java.time.ZoneOffset.UTC)
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull()
+        }
+        return null
+    }
+
+    private fun parseRelativeDurationMs(value: String): Long? {
+        val m = relativeDurationPattern.matchEntire(value) ?: return null
+        val amount = m.groupValues[1].toLongOrNull()?.coerceIn(1L, 36500L) ?: return null
+        val days = when (m.groupValues[2]) {
+            "d" -> amount
+            "w" -> amount * 7L
+            "m" -> amount * 30L
+            "y" -> amount * 365L
+            else -> return null
+        }
+        return days * 86_400_000L
+    }
+
+    private fun maxOfNullable(a: Long?, b: Long): Long = if (a == null) b else maxOf(a, b)
+    private fun minOfNullable(a: Long?, b: Long): Long = if (a == null) b else minOf(a, b)
+}

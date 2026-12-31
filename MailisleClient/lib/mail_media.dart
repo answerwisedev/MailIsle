@@ -39,7 +39,7 @@ final _imageCatalogs = Expando<List<MailImageAsset>>();
 final _cidSource = RegExp(r'^cid:', caseSensitive: false);
 final _inlineAttachments = Expando<Map<String, MailAttachment>>();
 
-enum AttachmentKind { image, pdf, text, other }
+enum AttachmentKind { image, pdf, text, document, other }
 
 String _attachmentExtension(String name) =>
     name.substring(name.lastIndexOf('.') + 1).toLowerCase();
@@ -64,11 +64,18 @@ AttachmentKind attachmentKind(MailAttachment file) {
   if (mime == 'application/pdf' || extension == 'pdf') {
     return AttachmentKind.pdf;
   }
+  if (mime == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      mime == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+      extension == 'docx' ||
+      extension == 'xlsx') {
+    return AttachmentKind.document;
+  }
   if (mime.startsWith('text/') ||
       const {
         'txt',
         'md',
         'csv',
+        'tsv',
         'json',
         'xml',
         'log',

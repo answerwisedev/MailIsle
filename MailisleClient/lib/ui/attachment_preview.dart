@@ -2,8 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../app_state.dart';
 import '../mail_media.dart';
 import '../models.dart';
 import '../platform/attachment_files.dart' as platform;
@@ -131,7 +134,8 @@ Future<Uint8List>? _previewDownload(
     return session.image(image, allowExternal: allowExternal, until: until);
   }
   if (attachment == null ||
-      attachmentKind(attachment) == AttachmentKind.other) {
+      attachmentKind(attachment) == AttachmentKind.other ||
+      attachmentKind(attachment) == AttachmentKind.document) {
     return null;
   }
   return session.file(attachment, until: until);
@@ -160,6 +164,8 @@ class AttachmentPreview extends StatefulWidget {
 class _AttachmentPreviewState extends State<AttachmentPreview> {
   late final _downloadLifetime = widget.downloadLifetime ?? Completer<void>();
   Future<Uint8List>? _bytes;
+  Future<Json>? _documentPreview;
+  String? _documentCopyText;
   Uint8List? _initialData, _displayedBytes;
   bool _busy = false;
   bool _previewTooLarge = false;
@@ -190,9 +196,34 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
             image,
             allowExternal: widget.allowExternal,
           )
-        : _kind == AttachmentKind.other
+        : (_kind == AttachmentKind.other || _kind == AttachmentKind.document)
         ? null
         : widget.session.cachedFilePreview(_file!);
+  }
+
+  void _loadDocumentPreview() {
+    final file = _file;
+    if (file == null) return;
+    AppState? state;
+    try {
+      state = Provider.of<AppState>(context, listen: false);
+    } catch (_) {
+      state = null;
+    }
+    if (state == null) return;
+    final msgId = file.downloadMessageId ?? widget.session.mail.summary.id;
+    _documentPreview = state.api.attachmentPreview(msgId, file.part).then((data) {
+      _documentCopyText = data['text'] as String?;
+      return data;
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_kind == AttachmentKind.document && _documentPreview == null) {
+      _loadDocumentPreview();
+    }
   }
 
   void _load({Future<Uint8List>? prestarted}) {
@@ -328,6 +359,23 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
             tooltip: trLocale('还原大小', 'Reset zoom'),
             icon: const Icon(Icons.fit_screen),
           ),
+        if (_kind == AttachmentKind.document)
+          IconButton(
+            onPressed: () async {
+              final text = _documentCopyText;
+              if (text == null || text.isEmpty) return;
+              await Clipboard.setData(ClipboardData(text: text));
+              if (!context.mounted) return;
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                SnackBar(
+                  behavior: SnackBarBehavior.floating,
+                  content: Text(trLocale('已复制文档文本', 'Copied document text')),
+                ),
+              );
+            },
+            tooltip: trLocale('复制全文', 'Copy extracted text'),
+            icon: const Icon(Icons.copy_outlined),
+          ),
         if (_file != null && canOpenAttachment(_file!) && !kIsWeb)
           IconButton(
             onPressed: _busy ? null : () => _action(true),
@@ -384,6 +432,9 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
           );
         }
         final kind = _kind;
+        if (kind == AttachmentKind.document) {
+          return _buildDocumentPreview(context);
+        }
         if (bytes == null && kind != AttachmentKind.other) {
           return const Center(child: CircularProgressIndicator());
         }
@@ -494,6 +545,8 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
                 ),
               ),
             );
+          case AttachmentKind.document:
+            return _buildDocumentPreview(context);
           case AttachmentKind.other:
             return _failure(
               trLocale(
@@ -505,4 +558,169 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
       },
     ),
   );
+
+  Widget _buildDocumentPreview(BuildContext context) {
+    final future = _documentPreview;
+    if (future == null) {
+      return _failure(
+        trLocale(
+          '离线状态下无法在线解析 Office 文档，可保存后用其他应用打开',
+          'Office preview requires server connection. Save or open with another app.',
+        ),
+      );
+    }
+    return FutureBuilder<Json>(
+      future: future,
+      builder: (context, snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snap.hasError || snap.data == null) {
+          return _failure(
+            trLocale(
+              '文档预览加载失败：${snap.error ?? ''}',
+              'Failed to preview document: ${snap.error ?? ''}',
+            ),
+            onRetry: () => setState(() {
+              _documentPreview = null;
+              _loadDocumentPreview();
+            }),
+          );
+        }
+        final data = snap.data!;
+        final format = (data['format'] as String? ?? 'text').toLowerCase();
+        final text = data['text'] as String? ?? '';
+        final truncated = data['truncated'] == true;
+        final note = data['note'] as String?;
+        if (text.isEmpty) {
+          return _failure(
+            note?.isNotEmpty == true
+                ? note!
+                : trLocale('文档中未提取到可显示的文本内容', 'No extractable text found in document'),
+          );
+        }
+        if (format == 'xlsx') {
+          return _buildSpreadsheetView(context, text, truncated: truncated);
+        }
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: SelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (truncated)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      trLocale(
+                        '文档内容较长，仅预览前 32,000 字；保存附件可查看完整原文件。',
+                        'Preview truncated at 32,000 characters. Save attachment to view full file.',
+                      ),
+                      style: const TextStyle(color: muted, fontSize: 12),
+                    ),
+                  ),
+                Text(
+                  text,
+                  style: const TextStyle(fontSize: 14, height: 1.65),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSpreadsheetView(
+    BuildContext context,
+    String text, {
+    required bool truncated,
+  }) {
+    final sections = <({String title, List<List<String>> rows})>[];
+    String currentTitle = trLocale('工作表', 'Sheet');
+    var currentRows = <List<String>>[];
+    for (final line in text.split('\n')) {
+      if (line.startsWith('## ')) {
+        if (currentRows.isNotEmpty) {
+          sections.add((title: currentTitle, rows: currentRows));
+          currentRows = <List<String>>[];
+        }
+        currentTitle = line.substring(3).trim();
+      } else if (line.trim().isNotEmpty) {
+        currentRows.add(line.split('\t'));
+      }
+    }
+    if (currentRows.isNotEmpty) {
+      sections.add((title: currentTitle, rows: currentRows));
+    }
+    if (sections.isEmpty) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: SelectionArea(child: Text(text)),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (truncated)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              trLocale(
+                '表格内容较长，已截断预览；保存附件可查看完整原文件。',
+                'Spreadsheet preview truncated. Save attachment to view full file.',
+              ),
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+        for (final section in sections) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 8),
+            child: Text(
+              section.title,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: accentColor(context),
+              ),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Table(
+              defaultColumnWidth: const IntrinsicColumnWidth(),
+              border: TableBorder.all(color: borderLine(context)),
+              children: [
+                for (var r = 0; r < section.rows.length; r++)
+                  TableRow(
+                    decoration: r == 0
+                        ? BoxDecoration(color: subtleBg(context))
+                        : null,
+                    children: [
+                      for (final cell in section.rows[r])
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: SelectableText(
+                            cell,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: r == 0
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+      ],
+    );
+  }
 }

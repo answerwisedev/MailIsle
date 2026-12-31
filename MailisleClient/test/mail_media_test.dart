@@ -2397,15 +2397,15 @@ void main() {
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(fileSelector, (call) async {
         expect(call.method, 'getSavePath');
-        expect(call.arguments['suggestedName'], '会议.docx');
+        expect(call.arguments['suggestedName'], '演示.pptx');
         saveDialogs++;
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(fileSelector, null));
       const file = MailAttachment(
         '5',
-        '会议.docx',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '演示.pptx',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         123,
       );
       final mail = detail(files: [file]);
@@ -2417,7 +2417,7 @@ void main() {
         },
       );
       await media(tester, mail, session);
-      await tester.tap(find.text('会议.docx'));
+      await tester.tap(find.text('演示.pptx'));
       await tester.pumpAndSettle();
       expect(find.text('此类型暂不支持内嵌预览'), findsOneWidget);
       expect(find.text('用其他应用打开'), findsOneWidget);

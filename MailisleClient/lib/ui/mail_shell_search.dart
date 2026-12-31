@@ -29,6 +29,23 @@ extension _MailShellSearch on _MailShellState {
     state.setFilter('');
   }
 
+  void _insertSearchOperator(
+    AppState state,
+    String token, {
+    required bool runImmediately,
+  }) {
+    final current = _search.text.trim();
+    final next = current.isEmpty ? token : '$current $token';
+    _search.text = next;
+    _search.selection = TextSelection.collapsed(offset: next.length);
+    state.setFilter(next);
+    if (runImmediately) {
+      unawaited(_runFullTextSearch(state, refresh: true));
+    } else {
+      _searchFocus.requestFocus();
+    }
+  }
+
   Widget _searchBar(AppState state, {bool wrapFilters = false}) {
     final lc = state.localeCode;
     String t(String zh, String en) => trCode(lc, zh, en);
@@ -224,47 +241,94 @@ extension _MailShellSearch on _MailShellState {
             onSubmitted: (_) => _runFullTextSearch(state),
             decoration: InputDecoration(
               hintText: t(
-                '筛选当前邮件，回车全文搜索',
-                'Filter mail, press Enter to search all',
+                '筛选或回车全文搜索（支持 from:、filename:、newer_than:7d、-排除）',
+                'Filter or Enter to search (from:, filename:, newer_than:7d, -exclude)',
               ),
               prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _search.text.isEmpty
-                  ? null
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: t(
-                            '全文搜索已缓存邮件，可用 in:archive、in:trash、in:anywhere',
-                            'Search cached mail with in:archive, in:trash, in:anywhere',
-                          ),
-                          onPressed: _fullTextSearching
-                              ? null
-                              : () => _runFullTextSearch(state),
-                          icon: _fullTextSearching
-                              ? const SizedBox.square(
-                                  dimension: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.manage_search, size: 19),
-                        ),
-                        IconButton(
-                          tooltip: t('清空邮件筛选文字', 'Clear search'),
-                          onPressed: () {
-                            _update(() {
-                              _fullTextResults = null;
-                              _fullTextSearching = false;
-                              _searchVersion++;
-                            });
-                            _search.clear();
-                            state.setFilter('');
-                          },
-                          icon: const Icon(Icons.close, size: 18),
-                        ),
-                      ],
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PopupMenuButton<String>(
+                    tooltip: t('高级搜索语法快捷插入', 'Insert search operator'),
+                    icon: const Icon(Icons.filter_list_rounded, size: 18),
+                    onSelected: (value) {
+                      final isPrefix = value.endsWith(':');
+                      _insertSearchOperator(
+                        state,
+                        value,
+                        runImmediately: !isPrefix,
+                      );
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'newer_than:7d',
+                        child: Text(t('近 7 天 (newer_than:7d)', 'Last 7 days (newer_than:7d)')),
+                      ),
+                      PopupMenuItem(
+                        value: 'newer_than:30d',
+                        child: Text(t('近 30 天 (newer_than:30d)', 'Last 30 days (newer_than:30d)')),
+                      ),
+                      PopupMenuItem(
+                        value: 'filename:pdf',
+                        child: Text(t('含 PDF 附件 (filename:pdf)', 'PDF attachment (filename:pdf)')),
+                      ),
+                      PopupMenuItem(
+                        value: 'in:anywhere',
+                        child: Text(t('搜索全部文件夹 (in:anywhere)', 'Search all folders (in:anywhere)')),
+                      ),
+                      const PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: 'from:',
+                        child: Text(t('指定发件人 (from:)', 'From sender (from:)')),
+                      ),
+                      PopupMenuItem(
+                        value: '-from:',
+                        child: Text(t('排除发件人 (-from:)', 'Exclude sender (-from:)')),
+                      ),
+                      PopupMenuItem(
+                        value: 'filename:',
+                        child: Text(t('按附件名 (filename:)', 'Attachment name (filename:)')),
+                      ),
+                      PopupMenuItem(
+                        value: 'after:',
+                        child: Text(t('晚于日期 (after:YYYY-MM-DD)', 'After date (after:YYYY-MM-DD)')),
+                      ),
+                    ],
+                  ),
+                  if (_search.text.isNotEmpty) ...[
+                    IconButton(
+                      tooltip: t(
+                        '全文搜索已缓存邮件，支持 from:、filename:、newer_than:7d、after:、in:anywhere',
+                        'Full-text search with from:, filename:, newer_than:7d, after:, in:anywhere',
+                      ),
+                      onPressed: _fullTextSearching
+                          ? null
+                          : () => _runFullTextSearch(state),
+                      icon: _fullTextSearching
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(Icons.manage_search, size: 19),
                     ),
+                    IconButton(
+                      tooltip: t('清空邮件筛选文字', 'Clear search'),
+                      onPressed: () {
+                        _update(() {
+                          _fullTextResults = null;
+                          _fullTextSearching = false;
+                          _searchVersion++;
+                        });
+                        _search.clear();
+                        state.setFilter('');
+                      },
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ],
+              ),
               isDense: true,
             ),
           ),

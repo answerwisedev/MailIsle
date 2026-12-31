@@ -923,7 +923,7 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         }
     }
 
-    /** Fast local full-text search across cached summaries and cached bodies (supports from:, to:, subject:, has:attachment, is:unread, is:starred). */
+    /** Fast local full-text search across cached summaries and cached bodies (supports quoted phrases, -negation, from:, to:, subject:, filename:, label:, has:attachment, is:unread/read/starred, in:..., after:, before:, newer_than:, older_than:). */
     fun search(
         ownerId: String,
         rawQuery: String,
@@ -933,55 +933,88 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         limit: Int = 50,
     ): List<MessageSummary> {
         if (rawQuery.length > 500) throw ApiException(400,"搜索条件最多 500 字")
-        var folderRole: String? = null
         val capped = limit.coerceIn(1, 100)
-        var fromFilter: String? = null
-        var toFilter: String? = null
-        var subjectFilter: String? = null
-        var requireAttachment = hasAttachment
-        var requireUnread = unreadOnly
-        var requireStarred = false
-        val terms = mutableListOf<String>()
-        for (token in rawQuery.trim().split(Regex("\\s+")).filter { it.isNotBlank() }) {
-            val lower = token.lowercase(java.util.Locale.ROOT)
-            when {
-                lower.startsWith("from:") -> fromFilter = lower.removePrefix("from:").takeIf { it.isNotBlank() }
-                lower.startsWith("to:") -> toFilter = lower.removePrefix("to:").takeIf { it.isNotBlank() }
-                lower.startsWith("subject:") -> subjectFilter = lower.removePrefix("subject:").takeIf { it.isNotBlank() }
-                lower == "has:attachment" || lower == "has:attachments" -> requireAttachment = true
-                lower == "is:unread" -> requireUnread = true
-                lower == "is:starred" -> requireStarred = true
-                lower in setOf("in:inbox","in:sent","in:archive","in:trash","in:junk","in:anywhere") ->
-                    folderRole = lower.removePrefix("in:")
-                else -> terms += lower
+        val parsed = MailQueryParser.parse(rawQuery, hasAttachment = hasAttachment, unreadOnly = unreadOnly)
+        if ((parsed.requireUnread && parsed.excludeUnread) ||
+            (parsed.requireStarred && parsed.excludeStarred) ||
+            (parsed.requireAttachment && parsed.excludeAttachment) ||
+            (parsed.afterMs != null && parsed.beforeMs != null && parsed.afterMs >= parsed.beforeMs)
+        ) {
+            return emptyList()
+        }
+
+        val requiredLabelKeySets = mutableListOf<Set<String>>()
+        val excludedLabelKeys = mutableSetOf<String>()
+        if (parsed.labelTerms.isNotEmpty() || parsed.excludedLabelTerms.isNotEmpty()) {
+            val labels = jdbc.query(
+                "SELECT id,name FROM mail_label WHERE owner_id=?",
+                { rs, _ -> rs.getString(1) to rs.getString(2) },
+                ownerId,
+            )
+            fun keysForLabelTerm(term: String): Set<String> {
+                val ids = labels.filter { (id, name) ->
+                    id.equals(term, true) || name.equals(term, true)
+                }.map { it.first }
+                if (ids.isEmpty()) return emptySet()
+                val placeholders = ids.joinToString(",") { "?" }
+                return jdbc.queryForList(
+                    "SELECT message_key FROM mail_message_label WHERE owner_id=? AND label_id IN ($placeholders)",
+                    String::class.java,
+                    ownerId,
+                    *ids.toTypedArray(),
+                ).toSet()
+            }
+            for (lt in parsed.labelTerms) {
+                val keys = keysForLabelTerm(lt)
+                if (keys.isEmpty()) return emptyList()
+                requiredLabelKeySets += keys
+            }
+            for (elt in parsed.excludedLabelTerms) {
+                excludedLabelKeys += keysForLabelTerm(elt)
             }
         }
-        val grams = (terms + listOfNotNull(fromFilter,toFilter,subjectFilter))
-            .flatMap { searchIndex.grams(ownerId,it,cap=0) }.distinct().take(12)
+
+        val folderRole = parsed.folderRole
+        val grams = (parsed.terms + parsed.fromTerms + parsed.toTerms + parsed.subjectTerms + parsed.filenameTerms)
+            .flatMap { searchIndex.grams(ownerId, it, cap = 0) }.distinct().take(12)
         // A small folder or unread subset can narrow a query even while the search index is rebuilding.
         val scope = folderRole?.takeUnless { it == "anywhere" }
         val folderKeys = scope?.let {
             val keySql = buildString {
                 append("SELECT cache_id FROM mail_membership WHERE owner_id=? AND folder_role=?")
                 if (!accountId.isNullOrBlank()) append(" AND account_id=?")
-                if (requireUnread) append(" AND unread=TRUE")
-                if (requireStarred) append(" AND starred=TRUE")
+                if (parsed.requireUnread) append(" AND unread=TRUE")
+                if (parsed.requireStarred) append(" AND starred=TRUE")
                 append(" LIMIT 501")
             }
-            val keyParams = listOfNotNull(ownerId,it,accountId?.takeIf { a -> a.isNotBlank() })
-            jdbc.queryForList(keySql,String::class.java,*keyParams.toTypedArray())
+            val keyParams = listOfNotNull(ownerId, it, accountId?.takeIf { a -> a.isNotBlank() })
+            jdbc.queryForList(keySql, String::class.java, *keyParams.toTypedArray())
                 .takeIf { keys -> keys.size <= 500 }?.toSet()
         }
-        val candidates = folderKeys ?: if (grams.isEmpty()) null else searchIndex.candidates(ownerId,grams)
+        val candidates = folderKeys ?: if (grams.isEmpty()) null else searchIndex.candidates(ownerId, grams)
         if (candidates != null && candidates.isEmpty()) return emptyList()
+        val needsDetail = parsed.terms.isNotEmpty() ||
+            parsed.excludedTerms.isNotEmpty() ||
+            parsed.requireAttachment ||
+            parsed.excludeAttachment ||
+            parsed.filenameTerms.isNotEmpty() ||
+            parsed.excludedFilenameTerms.isNotEmpty()
         val args = mutableListOf<Any>(ownerId)
         val sql = buildString {
             append("SELECT id,received_at,summary_json, ")
-            append(if (terms.isEmpty() && !requireAttachment) "NULL" else "detail_json")
+            append(if (!needsDetail) "NULL" else "detail_json")
             append(" FROM mail_cache WHERE owner_id=? AND detached=FALSE")
             if (!accountId.isNullOrBlank()) {
                 append(" AND account_id=?")
                 args.add(accountId)
+            }
+            if (parsed.afterMs != null) {
+                append(" AND received_at>=?")
+                args.add(parsed.afterMs)
+            }
+            if (parsed.beforeMs != null) {
+                append(" AND received_at<?")
+                args.add(parsed.beforeMs)
             }
             if (candidates != null) {
                 append(" AND id IN (${candidates.joinToString(",") { "?" }})")
@@ -994,10 +1027,10 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
                     append(" AND NOT EXISTS (SELECT 1 FROM mail_rule_job j WHERE j.cache_id=mail_cache.id)")
                 }
             }
-            if (requireUnread || requireStarred) {
+            if (parsed.requireUnread || parsed.requireStarred) {
                 append(" AND EXISTS (SELECT 1 FROM mail_membership m WHERE m.cache_id=mail_cache.id")
-                if (requireUnread) append(" AND m.unread=TRUE")
-                if (requireStarred) append(" AND m.starred=TRUE")
+                if (parsed.requireUnread) append(" AND m.unread=TRUE")
+                if (parsed.requireStarred) append(" AND m.starred=TRUE")
                 append(")")
             }
         }
@@ -1011,43 +1044,72 @@ class MailCache(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper
         do {
             var count = 0
             val page = if (lastId == null) sql else sql + next
-            val params = if (lastId == null) args else args + listOf(lastAt,lastAt,lastId)
+            val params = if (lastId == null) args else args + listOf(lastAt, lastAt, lastId)
             jdbc.query(page + order, ResultSetExtractor { rs ->
                 while (rs.next() && matches.size < capped) {
                     count++
-                    lastId = rs.getString(1)
+                    val cacheId = rs.getString(1)
+                    lastId = cacheId
                     lastAt = rs.getLong(2)
                     val summaryJson = rs.getString(3)
                     val summary = runCatching { mapper.readValue(summaryJson, MessageSummary::class.java) }.getOrNull() ?: continue
-                    if (summary.hiddenFromContacts && folderRole !in setOf("trash","junk","anywhere")) continue
-                    val result = if (requireAttachment && summary.attachmentNames == null) {
+                    if (summary.hiddenFromContacts && folderRole !in setOf("trash", "junk", "anywhere")) continue
+                    if (parsed.afterMs != null && summary.receivedAt < parsed.afterMs) continue
+                    if (parsed.beforeMs != null && summary.receivedAt >= parsed.beforeMs) continue
+                    if (requiredLabelKeySets.isNotEmpty() || excludedLabelKeys.isNotEmpty()) {
+                        val msgKeys = listOfNotNull(cacheId, summary.id, summary.messageId)
+                        if (requiredLabelKeySets.any { set -> msgKeys.none { it in set } }) continue
+                        if (excludedLabelKeys.isNotEmpty() && msgKeys.any { it in excludedLabelKeys }) continue
+                    }
+                    val needsAttachmentNames = parsed.requireAttachment ||
+                        parsed.excludeAttachment ||
+                        parsed.filenameTerms.isNotEmpty() ||
+                        parsed.excludedFilenameTerms.isNotEmpty()
+                    val detailJson = if (needsDetail) rs.getString(4) else null
+                    val result = if (needsAttachmentNames && summary.attachmentNames == null) {
                         val names = runCatching {
-                            rs.getString(4)?.let { json ->
+                            detailJson?.let { json ->
                                 mapper.readTree(json).path("attachments").filterNot { it.path("inline").asBoolean() }
                                     .map { it.path("name").asText("") }
                             }
                         }.getOrNull()
-                        summary.copy(attachmentNames=names)
+                        summary.copy(attachmentNames = names)
                     } else summary
-                    if (requireUnread && (!summary.unread || summary.outgoing)) continue
-                    if (requireStarred && !summary.starred) continue
-                    if (requireAttachment && result.attachmentNames.isNullOrEmpty()) continue
-                    if (fromFilter != null &&
-                        !summary.from.email.contains(fromFilter, true) &&
-                        !summary.from.name.contains(fromFilter, true)) continue
-                    if (toFilter != null &&
-                        (summary.to + summary.cc).none { it.email.contains(toFilter, true) || it.name.contains(toFilter, true) }) continue
-                    if (subjectFilter != null && !summary.subject.contains(subjectFilter, true)) continue
-                    if (terms.isNotEmpty()) {
-                        val haystack = runCatching { searchIndex.content(summary,rs.getString(4)) }
-                            .getOrElse { searchIndex.content(summary,null) }
-                        if (terms.any { it !in haystack }) continue
+                    val attachNames = result.attachmentNames.orEmpty()
+                    if (parsed.requireUnread && (!summary.unread || summary.outgoing)) continue
+                    if (parsed.excludeUnread && summary.unread && !summary.outgoing) continue
+                    if (parsed.requireStarred && !summary.starred) continue
+                    if (parsed.excludeStarred && summary.starred) continue
+                    if (parsed.requireAttachment && attachNames.isEmpty()) continue
+                    if (parsed.excludeAttachment && attachNames.isNotEmpty()) continue
+                    if (parsed.filenameTerms.any { ft -> attachNames.none { it.contains(ft, true) } }) continue
+                    if (parsed.excludedFilenameTerms.any { ft -> attachNames.any { it.contains(ft, true) } }) continue
+                    if (parsed.fromTerms.any { ft ->
+                            !summary.from.email.contains(ft, true) && !summary.from.name.contains(ft, true)
+                        }) continue
+                    if (parsed.excludedFromTerms.any { ft ->
+                            summary.from.email.contains(ft, true) || summary.from.name.contains(ft, true)
+                        }) continue
+                    val recipients = summary.to + summary.cc
+                    if (parsed.toTerms.any { tt ->
+                            recipients.none { it.email.contains(tt, true) || it.name.contains(tt, true) }
+                        }) continue
+                    if (parsed.excludedToTerms.any { tt ->
+                            recipients.any { it.email.contains(tt, true) || it.name.contains(tt, true) }
+                        }) continue
+                    if (parsed.subjectTerms.any { st -> !summary.subject.contains(st, true) }) continue
+                    if (parsed.excludedSubjectTerms.any { st -> summary.subject.contains(st, true) }) continue
+                    if (parsed.terms.isNotEmpty() || parsed.excludedTerms.isNotEmpty()) {
+                        val haystack = runCatching { searchIndex.content(summary, detailJson) }
+                            .getOrElse { searchIndex.content(summary, null) }
+                        if (parsed.terms.any { it !in haystack }) continue
+                        if (parsed.excludedTerms.any { it in haystack }) continue
                     }
                     matches += result
                 }
             }, *params.toTypedArray())
         } while (count == 100 && matches.size < capped)
-        return hydrateSnippets(ownerId,matches)
+        return hydrateSnippets(ownerId, matches)
     }
 }
 

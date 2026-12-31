@@ -586,6 +586,39 @@ class MailController(private val service: MailService, private val send: SendSer
             .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(download.name,StandardCharsets.UTF_8).build().toString())
             .header("X-Content-Type-Options","nosniff").body(download.bytes)
     }
+    @GetMapping("/messages/{id}/attachments/{part}/preview")
+    fun attachmentPreview(
+        @PathVariable id: String,
+        @PathVariable part: String,
+        request: HttpServletRequest,
+    ): ApiResponse<Map<String, Any?>> {
+        val download = service.attachment(owner(request).id, id, part)
+        val extracted = AttachmentTextExtractor.extract(download)
+        val ext = download.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val format = when {
+            ext == "xlsx" || extracted.contentType == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            ext == "docx" || extracted.contentType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            ext == "csv" || extracted.contentType == "text/csv" -> "csv"
+            ext == "tsv" || extracted.contentType == "text/tab-separated-values" -> "tsv"
+            ext == "md" || ext == "markdown" -> "markdown"
+            ext == "json" || extracted.contentType == "application/json" -> "json"
+            ext == "ics" || ext == "ical" || extracted.contentType == "text/calendar" -> "ics"
+            ext == "pdf" || extracted.contentType == "application/pdf" -> "pdf"
+            else -> "text"
+        }
+        return ApiResponse(
+            data = mapOf(
+                "name" to download.name,
+                "contentType" to extracted.contentType,
+                "format" to format,
+                "text" to extracted.text,
+                "truncated" to extracted.truncated,
+                "charCount" to extracted.text.length,
+                "size" to download.bytes.size,
+                "note" to extracted.note,
+            ),
+        )
+    }
     @PostMapping("/send", consumes=[MediaType.APPLICATION_JSON_VALUE,"application/*+json"])
     fun send(@Valid @RequestBody input: SendInput, request: HttpServletRequest) = sendResponse(send.send(owner(request).id,input))
     @PostMapping("/send", consumes=[MediaType.MULTIPART_FORM_DATA_VALUE])

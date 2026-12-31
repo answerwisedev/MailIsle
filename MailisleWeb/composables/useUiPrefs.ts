@@ -11,12 +11,14 @@ interface StoredPrefs {
   density: DensityPreference
   locale: UiLocale
   desktopNotifications: boolean
+  splitPane: boolean
 }
 
 const themeRef = ref<ThemePreference>('system')
 const densityRef = ref<DensityPreference>('comfortable')
 const localeRef = ref<UiLocale>(getLocale())
 const desktopNotificationsRef = ref(false)
+const splitPaneRef = ref(true)
 const systemPrefersDark = ref(false)
 let initialized = false
 let localeSubscribed = false
@@ -28,7 +30,8 @@ function persist() {
       theme: themeRef.value,
       density: densityRef.value,
       locale: localeRef.value,
-      desktopNotifications: desktopNotificationsRef.value
+      desktopNotifications: desktopNotificationsRef.value,
+      splitPane: splitPaneRef.value
     }
     localStorage.setItem(PREFS_KEY, JSON.stringify(data))
   } catch {
@@ -64,6 +67,9 @@ export function useUiPrefs() {
         if (typeof parsed.desktopNotifications === 'boolean') {
           desktopNotificationsRef.value = parsed.desktopNotifications
         }
+        if (typeof parsed.splitPane === 'boolean') {
+          splitPaneRef.value = parsed.splitPane
+        }
       }
     } catch {
       // ignore malformed preferences
@@ -90,6 +96,11 @@ export function useUiPrefs() {
 
   function toggleDensity() {
     densityRef.value = densityRef.value === 'comfortable' ? 'compact' : 'comfortable'
+    persist()
+  }
+
+  function toggleSplitPane() {
+    splitPaneRef.value = !splitPaneRef.value
     persist()
   }
 
@@ -136,9 +147,11 @@ export function useUiPrefs() {
     density: densityRef,
     locale: localeRef,
     desktopNotifications: desktopNotificationsRef,
+    splitPane: splitPaneRef,
     isDark,
     cycleTheme,
     toggleDensity,
+    toggleSplitPane,
     toggleLocale,
     toggleDesktopNotifications,
     notifyNewMail,

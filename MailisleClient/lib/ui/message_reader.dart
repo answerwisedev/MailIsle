@@ -1154,6 +1154,7 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
         AttachmentKind.image => Icons.image_outlined,
         AttachmentKind.pdf => Icons.picture_as_pdf_outlined,
         AttachmentKind.text => Icons.description_outlined,
+        AttachmentKind.document => Icons.article_outlined,
         AttachmentKind.other => Icons.insert_drive_file_outlined,
       };
 

@@ -444,6 +444,14 @@ class ApiClient {
     rejectFileSize: rejectFileSize,
   );
 
+  Future<Json> attachmentPreview(String id, String part) async {
+    final data = await request(
+      'GET',
+      '/messages/${Uri.encodeComponent(id)}/attachments/${Uri.encodeComponent(part)}/preview',
+    );
+    return (data as Map).cast<String, dynamic>();
+  }
+
   Future<Uint8List> downloadFile(
     String path, {
     Map<String, String>? query,

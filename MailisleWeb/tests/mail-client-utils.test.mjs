@@ -20,6 +20,7 @@ import {
   splitQuotedText
 } from '../utils/format.ts'
 import { sanitizeMailHtml } from '../utils/mailHtml.ts'
+import { matchesLocalMailSearch, parseMailSearchQuery } from '../utils/searchQuery.ts'
 
 test('sanitizeMailHtml strips scripts/events, blocks external trackers by default, and resolves cid images', () => {
   const dirty = `
@@ -446,4 +447,50 @@ test('account security calls match the server contract and keep the session afte
   } finally {
     server.close()
   }
+})
+
+test('parseMailSearchQuery & matchesLocalMailSearch handle quotes, negation, dates, filename, and labels', () => {
+  const now = Date.UTC(2026, 5, 15, 12, 0, 0) // 2026-06-15
+  const recentMsg = {
+    id: 'm1',
+    accountId: 'a1',
+    accountName: 'Work',
+    accountEmail: 'me@work.com',
+    folder: 'INBOX',
+    subject: 'Q2 Quarterly Invoice Ready',
+    from: { name: 'Stripe Billing', email: 'billing@stripe.com' },
+    to: [{ name: 'Me', email: 'me@work.com' }],
+    cc: [],
+    receivedAt: Date.UTC(2026, 5, 12), // 3 days before now
+    unread: true,
+    starred: true,
+    inTrash: false,
+    attachmentNames: ['invoice-2026-q2.pdf'],
+    snippet: 'Your quarterly invoice is attached.'
+  }
+  const oldSpamMsg = {
+    ...recentMsg,
+    id: 'm2',
+    subject: 'Weekly Promo Newsletter',
+    from: { name: 'No Reply', email: 'noreply@promo.test' },
+    receivedAt: Date.UTC(2026, 2, 1), // March 1
+    unread: false,
+    starred: false,
+    attachmentNames: ['brochure.png'],
+    snippet: 'Buy now!'
+  }
+
+  const q1 = parseMailSearchQuery('"quarterly invoice" filename:pdf newer_than:7d label:Finance -from:noreply', now)
+  assert.equal(matchesLocalMailSearch(recentMsg, q1, ['Finance']), true)
+  assert.equal(matchesLocalMailSearch(recentMsg, q1, ['Personal']), false)
+  assert.equal(matchesLocalMailSearch(oldSpamMsg, q1, ['Finance']), false)
+
+  const q2 = parseMailSearchQuery('after:2026-06-01 before:2026-06-20 -promo is:starred', now)
+  assert.equal(matchesLocalMailSearch(recentMsg, q2), true)
+  assert.equal(matchesLocalMailSearch(oldSpamMsg, q2), false)
+
+  // Invalid date degrades cleanly to literal text instead of throwing
+  const q3 = parseMailSearchQuery('after:hours', now)
+  assert.equal(q3.afterMs, null)
+  assert.deepEqual(q3.terms, ['after:hours'])
 })

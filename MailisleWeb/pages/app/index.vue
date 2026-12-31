@@ -30,6 +30,17 @@ async function exitDemoToSignUp() {
 }
 
 const workspaceMode = ref<'chat' | 'mail'>('mail')
+const mailWorkspaceRef = ref<{ openQuickView: (q: string) => void; focusSearch: () => void; resetSearch: () => void } | null>(null)
+const isDesktopViewport = ref(false)
+const useInlineSplitReader = computed(() =>
+  workspaceMode.value === 'mail' && ui.splitPane.value && isDesktopViewport.value
+)
+
+function updateViewportMode() {
+  if (!import.meta.client) return
+  isDesktopViewport.value = window.innerWidth >= 1024
+}
+
 const accountFilter = ref<string>('')
 const triageFilter = ref<'ALL' | 'PEOPLE' | 'NOTIFICATIONS' | 'SNOOZED' | 'MUTED' | 'ARCHIVED'>('ALL')
 const unreadOnly = ref(false)
@@ -38,6 +49,7 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const showHistorySearch = ref(false)
 const historyAttachmentOnly = ref(false)
 const showShortcutsHelp = ref(false)
+const showCommandPalette = ref(false)
 
 // Modals
 const showAccountsModal = ref(false)
@@ -137,10 +149,17 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 function handleGlobalKeydown(e: KeyboardEvent) {
   if (!auth.isAuthenticated) return
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    showCommandPalette.value = !showCommandPalette.value
+    return
+  }
   if (e.key === 'Escape') {
-    if (showShortcutsHelp.value) {
+    if (showCommandPalette.value) {
+      showCommandPalette.value = false
+    } else if (showShortcutsHelp.value) {
       showShortcutsHelp.value = false
-    } else if (readerOpen.value) {
+    } else if (readerOpen.value && !useInlineSplitReader.value) {
       readerOpen.value = false
     } else if (showComposeModal.value) {
       showComposeModal.value = false
@@ -153,6 +172,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     }
     return
   }
+  if (showCommandPalette.value) return
   if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return
   if ((window.getSelection()?.toString() || '').trim().length > 0) return
 
@@ -161,21 +181,25 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     showShortcutsHelp.value = !showShortcutsHelp.value
     return
   }
-  if (readerOpen.value && readerDetail.value) {
+  if ((readerOpen.value || useInlineSplitReader.value) && readerDetail.value) {
     if (e.key === 'r') {
       e.preventDefault()
       openReplyCompose(readerDetail.value)
+      return
     } else if (e.key === 'a') {
       e.preventDefault()
       openReplyAllCompose(readerDetail.value)
+      return
     } else if (e.key === 'f') {
       e.preventDefault()
       openForwardCompose(readerDetail.value)
+      return
     } else if (e.key === 'e' && !readerDetail.value.summary.inTrash && !isArchivedMail(readerDetail.value.summary)) {
       e.preventDefault()
       handleReaderArchive(readerDetail.value)
+      return
     }
-    return
+    if (!useInlineSplitReader.value) return
   }
   if (showComposeModal.value || showAccountsModal.value || showSecurityModal.value || showDraftsModal.value) return
 
@@ -196,6 +220,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 }
 
 onMounted(async () => {
+  updateViewportMode()
+  window.addEventListener('resize', updateViewportMode)
   window.addEventListener('keydown', handleGlobalKeydown)
   const alreadyAuthenticated = auth.isAuthenticated
   await auth.hydrate()
@@ -227,6 +253,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewportMode)
   window.removeEventListener('keydown', handleGlobalKeydown)
   mail.stopChangeLoop()
 })
@@ -545,6 +572,15 @@ async function runRemoteHistorySearch(append = false) {
           @click="openNewCompose"
         >
           {{ t('+ Compose', '+ 写邮件') }}
+        </button>
+        <button
+          type="button"
+          class="hidden items-center gap-1.5 rounded-lg border border-[#b9cabd] bg-[#f6f8f2] px-2.5 py-1.5 font-medium text-[#142e2a] hover:bg-[#e9f1e9] sm:inline-flex"
+          :title="t('Open Command Palette (⌘/Ctrl+K)', '打开快捷命令面板 (⌘/Ctrl+K)')"
+          @click="showCommandPalette = true"
+        >
+          <span>{{ t('Command', '命令面板') }}</span>
+          <kbd class="rounded border border-[#c3d3c6] bg-white px-1 py-0.2 font-mono text-[10px] text-[#52635c]">⌘K</kbd>
         </button>
         <button
           type="button"
@@ -895,11 +931,65 @@ async function runRemoteHistorySearch(append = false) {
         </section>
       </div>
 
-      <!-- Mail & folders view -->
-      <AppMailListWorkspace
-        v-else
-        @open-message="openMailSummary"
-      />
+      <!-- Mail & folders view (desktop split-pane or full-width list + modal) -->
+      <div v-else class="flex h-full min-h-0 overflow-hidden">
+        <div
+          class="flex h-full min-h-0 flex-col"
+          :class="useInlineSplitReader ? 'w-[420px] xl:w-[470px] shrink-0 border-r border-[#d4ded5]' : 'min-w-0 flex-1'"
+        >
+          <AppMailListWorkspace
+            ref="mailWorkspaceRef"
+            :selected-message-id="readerDetail?.summary.id || null"
+            :split-pane-active="useInlineSplitReader"
+            @open-message="openMailSummary"
+            @toggle-split-pane="ui.toggleSplitPane()"
+          />
+        </div>
+        <section
+          v-if="useInlineSplitReader"
+          class="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
+        >
+          <AppMessageReaderModal
+            v-if="readerOpen || readerDetail || readerLoading || readerError"
+            :inline="true"
+            :detail="readerDetail"
+            :loading="readerLoading"
+            :error="readerError"
+            :allow-trash="true"
+            :allow-permanent-delete="canDelete && !deleting"
+            @close="readerOpen = false; readerDetail = null; readerError = null"
+            @reply="openReplyCompose"
+            @reply-all="openReplyAllCompose"
+            @forward="openForwardCompose"
+            @rsvp="handleCalendarRsvp"
+            @toggle-star="handleReaderToggleStar"
+            @toggle-seen="handleReaderToggleSeen"
+            @archive="handleReaderArchive"
+            @spam="handleReaderSpam"
+            @move="handleReaderMove"
+            @trash="handleReaderTrash"
+            @permanent-delete="handleReaderPermanentDelete"
+            @select-detail="(d) => { readerDetail = d }"
+          />
+          <div v-else class="flex h-full flex-col items-center justify-center px-6 text-center text-[#52635c]">
+            <img src="/assets/mailisle.png" alt="" width="48" height="48" class="rounded-[24%] opacity-80">
+            <p class="mt-3 text-sm font-semibold text-[#142e2a]">
+              {{ t('Select a message to read here', '选择左侧邮件即可在此直接阅读') }}
+            </p>
+            <p class="mt-1 max-w-sm text-xs leading-relaxed">
+              {{ t('Use ↑/↓ to skim emails, ⌘/Ctrl+K for quick commands, or switch to modal view anytime.', '支持 ↑/↓ 快速浏览、⌘/Ctrl+K 打开命令面板，也可随时切换为弹窗阅读。') }}
+            </p>
+            <button
+              v-if="mail.mailMessages.length > 0"
+              type="button"
+              class="mt-4 rounded-lg border border-[#b9cabd] bg-[#f6f8f2] px-3.5 py-1.5 text-xs font-semibold text-[#145a46] hover:bg-[#e8f3ea]"
+              @click="openMailSummary(mail.mailMessages[0])"
+            >
+              {{ t('Open latest message', '打开最新一封邮件') }}
+            </button>
+          </div>
+        </section>
+      </div>
     </div>
 
     <!-- 5-second Undo Send countdown banner -->
@@ -945,7 +1035,7 @@ async function runRemoteHistorySearch(append = false) {
 
     <!-- Modals -->
     <AppMessageReaderModal
-      v-if="readerOpen"
+      v-if="readerOpen && !useInlineSplitReader"
       :detail="readerDetail"
       :loading="readerLoading"
       :error="readerError"
@@ -964,6 +1054,24 @@ async function runRemoteHistorySearch(append = false) {
       @trash="handleReaderTrash"
       @permanent-delete="handleReaderPermanentDelete"
       @select-detail="(d) => { readerDetail = d }"
+    />
+
+    <AppCommandPaletteModal
+      v-if="showCommandPalette"
+      :split-pane-active="useInlineSplitReader"
+      @close="showCommandPalette = false"
+      @compose="openNewCompose"
+      @sync="mail.triggerBackgroundSync(true)"
+      @open-quick-view="(q) => { workspaceMode = 'mail'; nextTick(() => mailWorkspaceRef?.openQuickView(q)) }"
+      @open-drafts="showDraftsModal = true"
+      @open-scheduled="showScheduledModal = true"
+      @open-hub="(tab) => { hubModalTab = tab }"
+      @open-productivity="showProductivityModal = true"
+      @open-accounts="showAccountsModal = true"
+      @open-security="showSecurityModal = true"
+      @select-account="(id) => { workspaceMode = 'mail'; mail.loadMailList(id, 'INBOX') }"
+      @toggle-split-pane="ui.toggleSplitPane()"
+      @run-search="(q) => { workspaceMode = 'mail'; nextTick(() => mailWorkspaceRef?.openQuickView(q)) }"
     />
 
     <AppComposeModal
@@ -990,6 +1098,7 @@ async function runRemoteHistorySearch(append = false) {
           </button>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-y-2 text-[#142e2a]">
+          <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">⌘/Ctrl+K</kbd> {{ t('Command palette', '命令面板') }}</div>
           <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">c</kbd> {{ t('Compose new email', '撰写新邮件') }}</div>
           <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">/</kbd> {{ t('Focus search', '聚焦搜索框') }}</div>
           <div><kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">j</kbd> / <kbd class="rounded border border-[#c3d3c6] bg-[#f6f8f2] px-1.5 py-0.5 font-mono">k</kbd> {{ t('Switch conversation', '切换对话') }}</div>

@@ -35,6 +35,7 @@ class McpServerTest {
     @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
     @Autowired lateinit var properties: MailProperties
     @Autowired lateinit var secretVault: SecretVault
+    @Autowired lateinit var mailCache: MailCache
 
     private fun registerSession(username: String): String {
         val body = mvc.perform(
@@ -738,5 +739,85 @@ class McpServerTest {
         } finally {
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `MailQueryParser and MailCache search support quotes, negation, date ranges, filename, and labels`() {
+        val fixedNow = java.time.LocalDate.of(2026, 6, 15).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val parsed = MailQueryParser.parse(
+            """subject:"Q2 Invoice" "cloud hosting" filename:pdf newer_than:7d label:Finance -from:noreply -promo""",
+            nowMs = fixedNow,
+        )
+        assertThat(parsed.subjectTerms).containsExactly("q2 invoice")
+        assertThat(parsed.terms).containsExactly("cloud hosting")
+        assertThat(parsed.filenameTerms).containsExactly("pdf")
+        assertThat(parsed.requireAttachment).isTrue()
+        assertThat(parsed.labelTerms).containsExactly("finance")
+        assertThat(parsed.excludedFromTerms).containsExactly("noreply")
+        assertThat(parsed.excludedTerms).containsExactly("promo")
+        assertThat(parsed.afterMs).isEqualTo(fixedNow - 7L * 86_400_000L)
+
+        // Invalid date degrades cleanly to literal term
+        val invalidDate = MailQueryParser.parse("after:hours", nowMs = fixedNow)
+        assertThat(invalidDate.afterMs).isNull()
+        assertThat(invalidDate.terms).containsExactly("after:hours")
+
+        // End-to-end DB query check in MailCache
+        val ownerId = "search-owner-${java.util.UUID.randomUUID().toString().take(8)}"
+        val accId = "search-acc-${java.util.UUID.randomUUID().toString().take(8)}"
+        val recentAt = java.time.LocalDate.of(2026, 6, 12).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val oldAt = java.time.LocalDate.of(2026, 1, 10).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val recentSummary = MessageSummary(
+            id = "msg-recent-1",
+            accountId = accId,
+            accountName = "Work",
+            accountEmail = "me@work.com",
+            folder = "INBOX",
+            subject = "Q2 Invoice for Acme",
+            from = MailAddress("billing@stripe.com", "Stripe Billing"),
+            to = listOf(MailAddress("me@work.com", "Me")),
+            receivedAt = recentAt,
+            unread = true,
+            starred = true,
+            snippet = "Your cloud hosting invoice is attached.",
+            attachmentNames = listOf("invoice-2026-q2.pdf"),
+            messageId = "<inv-1@stripe.com>",
+        )
+        val oldSummary = recentSummary.copy(
+            id = "msg-old-2",
+            subject = "Old Digest Newsletter",
+            from = MailAddress("noreply@digest.test", "No Reply"),
+            receivedAt = oldAt,
+            unread = false,
+            starred = false,
+            snippet = "Weekly promo digest.",
+            attachmentNames = listOf("banner.png"),
+            messageId = "<old-2@digest.test>",
+        )
+        for (s in listOf(recentSummary, oldSummary)) {
+            jdbc.update(
+                """INSERT INTO mail_cache(id,owner_id,account_id,conversation_id,received_at,outgoing,blind_copy,detached,search_ready,summary_json,participants_json)
+                   VALUES(?,?,?,?,?,FALSE,FALSE,FALSE,FALSE,?,?)""",
+                s.id, ownerId, accId, "conv-${s.id}", s.receivedAt,
+                mapper.writeValueAsString(s), "[]",
+            )
+            jdbc.update(
+                """INSERT INTO mail_membership(cache_id,owner_id,account_id,folder_key,folder_path,folder_role,locator_hash,locator_id,received_at,unread,starred)
+                   VALUES(?,?,?,?,?,'inbox',?,?,?,?,?)""",
+                s.id, ownerId, accId, sha256("INBOX"), "INBOX", sha256(s.id), s.id, s.receivedAt, s.unread, s.starred,
+            )
+        }
+        val labelId = "lbl-fin-${java.util.UUID.randomUUID().toString().take(8)}"
+        jdbc.update("INSERT INTO mail_label(id,owner_id,name,color,created_at) VALUES(?,?,?,'#145a46',?)", labelId, ownerId, "Finance", recentAt)
+        jdbc.update("INSERT INTO mail_message_label(owner_id,message_key,label_id,created_at) VALUES(?,?,?,?)", ownerId, recentSummary.id, labelId, recentAt)
+
+        val matched = mailCache.search(
+            ownerId = ownerId,
+            rawQuery = """"cloud hosting" filename:pdf after:2026-06-01 before:2026-06-30 label:Finance -from:noreply""",
+        )
+        assertThat(matched.map { it.id }).containsExactly("msg-recent-1")
+
+        val excludedByLabel = mailCache.search(ownerId = ownerId, rawQuery = """-label:Finance""")
+        assertThat(excludedByLabel.map { it.id }).containsExactly("msg-old-2")
     }
 }

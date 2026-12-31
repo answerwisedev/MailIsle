@@ -4,9 +4,16 @@ import { useAuthStore } from '~/stores/auth'
 import { useMailStore } from '~/stores/mail'
 import type { BatchMailAction, MessageSummary } from '~/types/mailisle'
 import { formatAddress, formatMailTime, isArchivedMail } from '~/utils/format'
+import { matchesLocalMailSearch, parseMailSearchQuery } from '~/utils/searchQuery'
+
+const props = defineProps<{
+  selectedMessageId?: string | null
+  splitPaneActive?: boolean
+}>()
 
 const emit = defineEmits<{
   openMessage: [summary: MessageSummary]
+  toggleSplitPane: []
 }>()
 
 const auth = useAuthStore()
@@ -24,7 +31,30 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const focusedId = ref<string | null>(null)
 const compactDensity = ref(false)
 const showShortcutsModal = ref(false)
+const showSearchHelper = ref(false)
 const contextMenu = ref<{ x: number; y: number; msg: MessageSummary } | null>(null)
+
+function applySearchOperator(token: string, runImmediately = true) {
+  showSearchHelper.value = false
+  const current = quickSearch.value.trim()
+  quickSearch.value = current ? `${current} ${token}` : token
+  if (runImmediately) {
+    runLocalFullTextSearch()
+  } else {
+    nextTick(() => searchInputRef.value?.focus())
+  }
+}
+
+function openQuickView(query: string) {
+  quickSearch.value = query
+  runLocalFullTextSearch()
+}
+
+defineExpose({
+  openQuickView,
+  focusSearch: () => searchInputRef.value?.focus(),
+  resetSearch
+})
 let searchVersion = 0
 const fullTextMode = ref(false)
 const fullTextSearching = ref(false)
@@ -254,7 +284,8 @@ function isSnoozed(id: string): boolean {
 }
 
 const filteredMessages = computed(() => {
-  const q = fullTextMode.value ? '' : quickSearch.value.trim().toLowerCase()
+  const rawQ = fullTextMode.value ? '' : quickSearch.value.trim()
+  const parsed = rawQ ? parseMailSearchQuery(rawQ) : null
   const list = sourceMessages.value.filter((msg) => {
     const snoozed = isSnoozed(msg.id)
     if (filterSnoozed.value) {
@@ -265,18 +296,9 @@ const filteredMessages = computed(() => {
     if (filterUnread.value && !msg.unread) return false
     if (filterStarred.value && !msg.starred) return false
     if (filterAttachments.value && !(msg.attachmentNames && msg.attachmentNames.length > 0)) return false
-    if (!q) return true
-    const haystack = [
-      msg.subject,
-      msg.snippet,
-      msg.from?.name,
-      msg.from?.email,
-      ...(msg.to || []).map(a => `${a.name} ${a.email}`),
-      ...(msg.cc || []).map(a => `${a.name} ${a.email}`)
-    ]
-      .join(' ')
-      .toLowerCase()
-    return haystack.includes(q)
+    if (!parsed) return true
+    const labels = messageLabels(msg.id).map(l => l.name)
+    return matchesLocalMailSearch(msg, parsed, labels)
   })
   if (pinnedSet.value.size === 0 || list.length <= 1) return list
   const pinned: MessageSummary[] = []
@@ -508,6 +530,7 @@ function openRowContextMenu(e: MouseEvent, msg: MessageSummary) {
 
 function closeContextMenu() {
   contextMenu.value = null
+  showSearchHelper.value = false
 }
 
 let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null
@@ -555,6 +578,10 @@ function isEditableTarget(el: EventTarget | null): boolean {
 
 function onWindowKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
+    if (showSearchHelper.value) {
+      showSearchHelper.value = false
+      return
+    }
     if (contextMenu.value) {
       contextMenu.value = null
       return
@@ -567,11 +594,6 @@ function onWindowKeydown(e: KeyboardEvent) {
       selectedIds.value = []
       return
     }
-    return
-  }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault()
-    searchInputRef.value?.focus()
     return
   }
   if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return
@@ -597,13 +619,17 @@ function onWindowKeydown(e: KeyboardEvent) {
   if (e.key === 'ArrowDown' || e.key === 'j') {
     e.preventDefault()
     const idx = list.findIndex(m => m.id === focusedId.value)
-    focusedId.value = list[idx < 0 ? 0 : Math.min(idx + 1, list.length - 1)].id
+    const next = list[idx < 0 ? 0 : Math.min(idx + 1, list.length - 1)]
+    focusedId.value = next.id
+    if (props.splitPaneActive) openMailRow(next)
     return
   }
   if (e.key === 'ArrowUp' || e.key === 'k') {
     e.preventDefault()
     const idx = list.findIndex(m => m.id === focusedId.value)
-    focusedId.value = list[idx <= 0 ? 0 : idx - 1].id
+    const prev = list[idx <= 0 ? 0 : idx - 1]
+    focusedId.value = prev.id
+    if (props.splitPaneActive) openMailRow(prev)
     return
   }
   const active = list.find(m => m.id === focusedId.value)
@@ -765,14 +791,75 @@ onBeforeUnmount(() => {
         {{ t('Threads', '按主题聚合') }}
       </button>
 
-      <input
-        ref="searchInputRef"
-        v-model="quickSearch"
-        type="search"
-        :placeholder="t('Press Enter for full-text search (from:, has:attachment, in:archive, in:trash, in:anywhere)', '回车搜索缓存全文，支持 from:、has:attachment、in:archive、in:trash、in:anywhere')"
-        class="min-w-[12rem] flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
-        @keyup.enter="runLocalFullTextSearch"
+      <button
+        type="button"
+        class="rounded-lg border px-2.5 py-1.5 font-medium"
+        :class="fullTextMode && quickSearch.trim() === 'in:sent' ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#b9cabd] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+        @click="fullTextMode && quickSearch.trim() === 'in:sent' ? resetSearch() : openQuickView('in:sent')"
       >
+        {{ t('Sent', '已发送') }}
+      </button>
+
+      <div class="relative flex min-w-[13rem] flex-1 items-center gap-1">
+        <input
+          ref="searchInputRef"
+          v-model="quickSearch"
+          type="search"
+          :placeholder="t('Search (from:, filename:, newer_than:7d, label:, -exclude)…', '回车全文搜索（支持 from:、filename:、newer_than:7d、label:、-排除）')"
+          class="min-w-0 flex-1 rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs text-[#142e2a] focus:border-[#145a46] focus:outline-none"
+          @keyup.enter="runLocalFullTextSearch"
+        >
+        <button
+          type="button"
+          class="shrink-0 rounded-lg border border-[#b9cabd] bg-white px-2 py-1.5 font-medium text-[#52635c] hover:bg-[#e9f1e9]"
+          :title="t('Insert search operators', '快捷插入搜索语法')"
+          @click.stop="showSearchHelper = !showSearchHelper"
+        >
+          {{ t('Filters ▾', '语法 ▾') }}
+        </button>
+        <div
+          v-if="showSearchHelper"
+          class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-[#c3d3c6] bg-white p-1.5 text-xs shadow-xl"
+          @click.stop
+        >
+          <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#52635c]">
+            {{ t('Quick search operators', '常用搜索语法') }}
+          </div>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('newer_than:7d', true)">
+            <span>{{ t('Last 7 days', '近 7 天') }}</span>
+            <code class="text-[10px] text-[#145a46]">newer_than:7d</code>
+          </button>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('newer_than:30d', true)">
+            <span>{{ t('Last 30 days', '近 30 天') }}</span>
+            <code class="text-[10px] text-[#145a46]">newer_than:30d</code>
+          </button>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('filename:pdf', true)">
+            <span>{{ t('PDF attachments', 'PDF 附件') }}</span>
+            <code class="text-[10px] text-[#145a46]">filename:pdf</code>
+          </button>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('is:starred in:anywhere', true)">
+            <span>{{ t('All starred mail', '全部星标邮件') }}</span>
+            <code class="text-[10px] text-[#145a46]">is:starred</code>
+          </button>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('in:anywhere', true)">
+            <span>{{ t('All folders', '全部文件夹') }}</span>
+            <code class="text-[10px] text-[#145a46]">in:anywhere</code>
+          </button>
+          <div class="my-1 border-t border-[#e6ede7]" />
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('from:', false)">
+            <span>{{ t('From sender', '指定发件人') }}</span>
+            <code class="text-[10px] text-[#52635c]">from:</code>
+          </button>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('-from:', false)">
+            <span>{{ t('Exclude sender', '排除发件人') }}</span>
+            <code class="text-[10px] text-[#52635c]">-from:</code>
+          </button>
+          <button type="button" class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-[#f1f6f1]" @click="applySearchOperator('after:', false)">
+            <span>{{ t('After date', '晚于日期') }}</span>
+            <code class="text-[10px] text-[#52635c]">after:YYYY-MM-DD</code>
+          </button>
+        </div>
+      </div>
 
       <button
         v-if="quickSearch.trim()"
@@ -800,6 +887,16 @@ onBeforeUnmount(() => {
         @click="handleMarkAllRead"
       >
         {{ markingAllRead ? t('Working…', '处理中…') : unreadInCurrentView.length > 0 ? t(`Mark all read (${unreadInCurrentView.length})`, `全部已读 (${unreadInCurrentView.length})`) : t('Mark all read', '全部已读') }}
+      </button>
+
+      <button
+        type="button"
+        class="hidden rounded-lg border px-2.5 py-1.5 font-medium lg:inline-block"
+        :class="splitPaneActive ? 'border-[#145a46] bg-[#e8f3ea] text-[#145a46]' : 'border-[#b9cabd] bg-white text-[#52635c] hover:bg-[#e9f1e9]'"
+        :title="splitPaneActive ? t('Switch to modal reader', '切换为弹窗阅读') : t('Switch to split-pane reader', '切换为分栏阅读')"
+        @click="emit('toggleSplitPane')"
+      >
+        {{ splitPaneActive ? t('Split View', '分栏阅读') : t('Modal View', '弹窗阅读') }}
       </button>
 
       <button
@@ -997,7 +1094,8 @@ onBeforeUnmount(() => {
         :class="[
           compactDensity ? 'py-2' : 'py-3',
           selectedSet.has(msg.id) ? 'bg-[#eff7f1]' : '',
-          focusedId === msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : ''
+          props.selectedMessageId === msg.id ? 'border-l-2 border-l-[#145a46] bg-[#e8f3ea]' : '',
+          focusedId === msg.id && props.selectedMessageId !== msg.id ? 'ring-1 ring-inset ring-[#145a46]/40 bg-[#f1f7f3]' : ''
         ]"
         @mouseenter="scheduleHoverPrefetch(msg.id)"
         @mouseleave="cancelHoverPrefetch()"

@@ -209,6 +209,17 @@ export interface AttachmentView {
   downloadMessageId?: string | null
 }
 
+export interface AttachmentPreviewResult {
+  name: string
+  contentType: string
+  format: 'docx' | 'xlsx' | 'csv' | 'tsv' | 'markdown' | 'json' | 'ics' | 'pdf' | 'text' | string
+  text: string
+  truncated: boolean
+  charCount: number
+  size: number
+  note?: string | null
+}
+
 export interface UnsubscribeInfo {
   url?: string | null
   mailto?: string | null

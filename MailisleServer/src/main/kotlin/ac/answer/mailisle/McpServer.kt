@@ -151,7 +151,7 @@ class McpController(
             name = "search_emails",
             scope = ApiTokenScopes.READ,
             title = "Search Emails",
-            description = "Search cached emails using full-text query and optional operators (from:, to:, subject:, is:unread, is:starred, has:attachment, in:inbox|sent|archive).",
+            description = "Search cached emails using full-text query, quoted phrases, -negation, and operators: from:, to:, subject:, filename:, label:, is:unread, is:read, is:starred, has:attachment, in:inbox|sent|archive|trash|junk|anywhere, after:YYYY-MM-DD, before:YYYY-MM-DD, newer_than:7d|2w|3m|1y, older_than:30d.",
             annotations = ToolAnnotations(
                 title = "Search Emails",
                 readOnlyHint = true,

@@ -20,6 +20,7 @@ const props = defineProps<{
   error?: string | null
   allowTrash?: boolean
   allowPermanentDelete?: boolean
+  inline?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -48,7 +49,114 @@ const preferPlainText = ref(false)
 const forceLightCanvas = ref(false)
 const cidBlobUrls = ref<Record<string, string>>({})
 const downloadingPart = ref<string | null>(null)
-const previewAttachment = ref<{ name: string; url: string; kind: 'image' | 'pdf' } | null>(null)
+const previewAttachment = ref<{
+  name: string
+  url?: string
+  kind: 'image' | 'pdf' | 'document'
+  format?: string
+  text?: string
+  truncated?: boolean
+  note?: string | null
+} | null>(null)
+const activeSheetIndex = ref(0)
+
+const DOCUMENT_PREVIEW_EXTS = new Set([
+  'docx', 'xlsx', 'csv', 'tsv', 'txt', 'md', 'markdown',
+  'json', 'xml', 'ics', 'ical', 'log', 'yaml', 'yml', 'ini', 'sql'
+])
+
+function isDocumentPreviewable(contentType: string, name: string): boolean {
+  const mime = (contentType || '').split(';')[0].trim().toLowerCase()
+  const ext = (name || '').split('.').pop()?.toLowerCase() || ''
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return true
+  if (mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return true
+  if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || mime === 'application/ics') return true
+  return DOCUMENT_PREVIEW_EXTS.has(ext)
+}
+
+function isPreviewableAttachment(att: AttachmentView): boolean {
+  return isImageAttachment(att.contentType, att.name)
+    || isPdfAttachment(att.contentType, att.name)
+    || isDocumentPreviewable(att.contentType, att.name)
+}
+
+function parseDelimitedLine(line: string, delimiter: string): string[] {
+  if (delimiter === '\t') return line.split('\t')
+  const cells: string[] = []
+  let current = ''
+  let inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"'
+        i++
+      } else {
+        inQuotes = !inQuotes
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cells.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  cells.push(current)
+  return cells
+}
+
+const previewSheets = computed<Array<{ title: string; rows: string[][] }>>(() => {
+  const prev = previewAttachment.value
+  if (!prev || prev.kind !== 'document' || !prev.text) return []
+  const fmt = (prev.format || '').toLowerCase()
+  if (fmt === 'xlsx') {
+    const sheets: Array<{ title: string; rows: string[][] }> = []
+    let title = t('Sheet 1', '工作表 1')
+    let rows: string[][] = []
+    for (const line of prev.text.split('\n')) {
+      if (line.startsWith('## ')) {
+        if (rows.length > 0) {
+          sheets.push({ title, rows })
+          rows = []
+        }
+        title = line.slice(3).trim() || title
+      } else if (line.trim()) {
+        rows.push(line.split('\t'))
+      }
+    }
+    if (rows.length > 0) sheets.push({ title, rows })
+    return sheets
+  }
+  if (fmt === 'csv' || fmt === 'tsv') {
+    const delim = fmt === 'tsv' ? '\t' : ','
+    const rows = prev.text
+      .split(/\r?\n/)
+      .filter(l => l.trim().length > 0)
+      .slice(0, 300)
+      .map(l => parseDelimitedLine(l, delim))
+    return rows.length > 0 ? [{ title: prev.name, rows }] : []
+  }
+  return []
+})
+
+function closeAttachmentPreview() {
+  if (previewAttachment.value?.url) {
+    URL.revokeObjectURL(previewAttachment.value.url)
+  }
+  previewAttachment.value = null
+  activeSheetIndex.value = 0
+}
+
+async function copyPreviewText() {
+  const text = previewAttachment.value?.text
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    mail.showToast(t('Copied extracted document text', '已复制文档提取文本'), 'success')
+  } catch {
+    mail.showToast(t('Copy failed; please select text manually', '复制失败，请手动选中复制'), 'info')
+  }
+}
 const confirmDelete = ref(false)
 watch([() => props.detail?.summary.id, () => props.allowPermanentDelete], () => { confirmDelete.value = false })
 const showMoveMenu = ref(false)
@@ -579,8 +687,11 @@ function revokeBlobUrls() {
   }
   cidBlobUrls.value = {}
   if (previewAttachment.value) {
-    URL.revokeObjectURL(previewAttachment.value.url)
+    if (previewAttachment.value.url) {
+      URL.revokeObjectURL(previewAttachment.value.url)
+    }
     previewAttachment.value = null
+    activeSheetIndex.value = 0
   }
 }
 
@@ -690,21 +801,33 @@ async function handlePreview(att: AttachmentView) {
   if (!props.detail) return
   downloadingPart.value = att.part
   try {
-    if (previewAttachment.value) {
-      URL.revokeObjectURL(previewAttachment.value.url)
-      previewAttachment.value = null
-    }
+    closeAttachmentPreview()
     const msgId = att.downloadMessageId || props.detail.summary.id
-    const blob = await auth.api.downloadAttachmentBlob(msgId, att.part)
-    const typedBlob = isPdfAttachment(att.contentType, att.name)
-      ? new Blob([blob], { type: 'application/pdf' })
-      : blob
-    const url = URL.createObjectURL(typedBlob)
-    previewAttachment.value = {
-      name: att.name,
-      url,
-      kind: isPdfAttachment(att.contentType, att.name) ? 'pdf' : 'image'
+    if (isImageAttachment(att.contentType, att.name) || isPdfAttachment(att.contentType, att.name)) {
+      const blob = await auth.api.downloadAttachmentBlob(msgId, att.part)
+      const typedBlob = isPdfAttachment(att.contentType, att.name)
+        ? new Blob([blob], { type: 'application/pdf' })
+        : blob
+      const url = URL.createObjectURL(typedBlob)
+      previewAttachment.value = {
+        name: att.name,
+        url,
+        kind: isPdfAttachment(att.contentType, att.name) ? 'pdf' : 'image'
+      }
+      return
     }
+    const res = await auth.api.previewAttachment(msgId, att.part)
+    previewAttachment.value = {
+      name: res.name || att.name,
+      kind: 'document',
+      format: res.format,
+      text: res.text,
+      truncated: res.truncated,
+      note: res.note
+    }
+    activeSheetIndex.value = 0
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Failed to preview attachment', '附件预览失败'), 'error')
   } finally {
     downloadingPart.value = null
   }
@@ -713,12 +836,20 @@ async function handlePreview(att: AttachmentView) {
 
 <template>
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 sm:p-6"
-    @click.self="emit('close')"
+    :class="
+      inline
+        ? 'flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-white'
+        : 'fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 sm:p-6'
+    "
+    @click.self="!inline && emit('close')"
   >
     <div
-      class="flex max-h-[90vh] w-full overflow-hidden rounded-2xl border border-[#d4ded5] bg-white shadow-2xl transition-all"
-      :class="showHistorySidebar ? 'max-w-6xl' : 'max-w-4xl'"
+      class="flex w-full overflow-hidden bg-white transition-all"
+      :class="
+        inline
+          ? 'h-full min-h-0'
+          : ['max-h-[90vh] rounded-2xl border border-[#d4ded5] shadow-2xl', showHistorySidebar ? 'max-w-6xl' : 'max-w-4xl']
+      "
     >
       <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
       <!-- History Back Banner -->
@@ -1278,13 +1409,13 @@ async function handlePreview(att: AttachmentView) {
                 </div>
                 <span class="text-[#52635c]">{{ formatBytes(att.size) }}</span>
                 <button
-                  v-if="isImageAttachment(att.contentType, att.name) || isPdfAttachment(att.contentType, att.name)"
+                  v-if="isPreviewableAttachment(att)"
                   type="button"
                   class="rounded border border-[#b9cabd] bg-white px-2 py-0.5 font-medium text-[#145a46] hover:bg-[#e9f1e9]"
                   :disabled="downloadingPart === att.part"
                   @click="handlePreview(att)"
                 >
-                  {{ t('Preview', '预览') }}
+                  {{ downloadingPart === att.part ? '…' : t('Preview', '预览') }}
                 </button>
                 <button
                   type="button"
@@ -1300,28 +1431,92 @@ async function handlePreview(att: AttachmentView) {
 
           <!-- Inline attachment preview -->
           <div v-if="previewAttachment" class="mt-4 rounded-xl border border-[#d4ded5] bg-[#f6f8f2] p-3">
-            <div class="mb-2 flex items-center justify-between text-xs font-semibold text-[#142e2a]">
-              <span>{{ t('Preview: ', '预览：') }}{{ previewAttachment.name }}</span>
-              <button
-                type="button"
-                class="text-[#52635c] hover:text-[#142e2a]"
-                @click="previewAttachment && URL.revokeObjectURL(previewAttachment.url); previewAttachment = null"
-              >
-                {{ t('Close Preview', '关闭预览') }}
-              </button>
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#142e2a]">
+              <div class="flex items-center gap-2">
+                <span>{{ t('Preview: ', '预览：') }}{{ previewAttachment.name }}</span>
+                <span
+                  v-if="previewAttachment.format"
+                  class="rounded bg-[#e8f3ea] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#145a46]"
+                >
+                  {{ previewAttachment.format }}
+                </span>
+                <span v-if="previewAttachment.truncated" class="text-[11px] font-normal text-[#52635c]">
+                  {{ t('(Truncated preview; download for full file)', '（仅展示前 32,000 字，下载查看原文件）') }}
+                </span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  v-if="previewAttachment.kind === 'document' && previewAttachment.text"
+                  type="button"
+                  class="rounded border border-[#b9cabd] bg-white px-2 py-0.5 text-[11px] font-medium text-[#145a46] hover:bg-[#e9f1e9]"
+                  @click="copyPreviewText"
+                >
+                  {{ t('Copy text', '复制文本') }}
+                </button>
+                <button
+                  type="button"
+                  class="text-[#52635c] hover:text-[#142e2a]"
+                  @click="closeAttachmentPreview"
+                >
+                  {{ t('Close Preview', '关闭预览') }}
+                </button>
+              </div>
             </div>
             <img
-              v-if="previewAttachment.kind === 'image'"
+              v-if="previewAttachment.kind === 'image' && previewAttachment.url"
               :src="previewAttachment.url"
               :alt="previewAttachment.name"
               class="max-h-[60vh] max-w-full rounded-lg border border-[#d4ded5]"
             >
             <iframe
-              v-else
+              v-else-if="previewAttachment.kind === 'pdf' && previewAttachment.url"
               :src="previewAttachment.url"
               class="h-[60vh] w-full rounded-lg border border-[#d4ded5] bg-white"
               :title="t('PDF Attachment Preview', 'PDF 附件预览')"
             />
+            <div v-else-if="previewAttachment.kind === 'document'" class="space-y-2">
+              <div v-if="previewSheets.length > 0" class="space-y-2">
+                <div v-if="previewSheets.length > 1" class="flex flex-wrap gap-1">
+                  <button
+                    v-for="(sheet, sIdx) in previewSheets"
+                    :key="sIdx"
+                    type="button"
+                    class="rounded-md border px-2 py-1 text-[11px] font-semibold"
+                    :class="activeSheetIndex === sIdx ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#e9f1e9]'"
+                    @click="activeSheetIndex = sIdx"
+                  >
+                    {{ sheet.title }}
+                  </button>
+                </div>
+                <div class="max-h-[55vh] overflow-auto rounded-lg border border-[#d4ded5] bg-white">
+                  <table class="min-w-full border-collapse text-left text-xs text-[#142e2a]">
+                    <tbody>
+                      <tr
+                        v-for="(row, rIdx) in (previewSheets[activeSheetIndex]?.rows || [])"
+                        :key="rIdx"
+                        :class="rIdx === 0 ? 'sticky top-0 bg-[#eef8f1] font-semibold' : rIdx % 2 === 1 ? 'bg-white' : 'bg-[#f9fbf9]'"
+                      >
+                        <td
+                          v-for="(cell, cIdx) in row"
+                          :key="cIdx"
+                          class="whitespace-pre-wrap border border-[#e3ebe4] px-2.5 py-1.5 align-top"
+                        >
+                          {{ cell }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <pre
+                v-else-if="previewAttachment.text"
+                class="max-h-[55vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[#d4ded5] bg-white p-4 text-xs leading-relaxed text-[#142e2a]"
+                :class="['json', 'xml', 'ics', 'text', 'yaml'].includes((previewAttachment.format || '').toLowerCase()) ? 'font-mono' : 'font-sans'"
+              >{{ previewAttachment.text }}</pre>
+              <div v-else class="rounded-lg border border-[#d4ded5] bg-white p-4 text-xs text-[#52635c]">
+                {{ previewAttachment.note || t('No extractable text in this document.', '未在该文档中提取到可显示的文本内容。') }}
+              </div>
+            </div>
           </div>
         </template>
       </div>

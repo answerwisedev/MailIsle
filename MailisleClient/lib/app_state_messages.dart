@@ -327,6 +327,71 @@ extension AppStateMessages on AppState {
     }
   }
 
+  static List<String> _tokenizeQuery(String input) {
+    final tokens = <String>[];
+    final current = StringBuffer();
+    var inQuotes = false;
+    for (final rune in input.trim().runes) {
+      final ch = String.fromCharCode(rune);
+      if (ch == '"') {
+        inQuotes = !inQuotes;
+        current.write(ch);
+      } else if (ch.trim().isEmpty && !inQuotes) {
+        if (current.isNotEmpty) {
+          tokens.add(current.toString());
+          current.clear();
+        }
+      } else {
+        current.write(ch);
+      }
+    }
+    if (current.isNotEmpty) tokens.add(current.toString());
+    return tokens;
+  }
+
+  static String _unquoteQuery(String value) {
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      return value.substring(1, value.length - 1);
+    }
+    return value.replaceAll('"', '');
+  }
+
+  static int? _parseDateStartMs(String value) {
+    final full = RegExp(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$').firstMatch(value);
+    if (full != null) {
+      final y = int.parse(full.group(1)!);
+      final m = int.parse(full.group(2)!);
+      final d = int.parse(full.group(3)!);
+      final dt = DateTime.utc(y, m, d);
+      if (dt.year == y && dt.month == m && dt.day == d) {
+        return dt.millisecondsSinceEpoch;
+      }
+      return null;
+    }
+    final ym = RegExp(r'^(\d{4})[-/](\d{1,2})$').firstMatch(value);
+    if (ym != null) {
+      final y = int.parse(ym.group(1)!);
+      final m = int.parse(ym.group(2)!);
+      if (m >= 1 && m <= 12) return DateTime.utc(y, m, 1).millisecondsSinceEpoch;
+    }
+    return null;
+  }
+
+  static int? _parseRelativeDurationMs(String value) {
+    final m = RegExp(r'^(\d{1,5})([dwmy])$').firstMatch(value);
+    if (m == null) return null;
+    final amount = int.parse(m.group(1)!).clamp(1, 36500);
+    final unit = m.group(2)!;
+    final days = switch (unit) {
+      'd' => amount,
+      'w' => amount * 7,
+      'm' => amount * 30,
+      'y' => amount * 365,
+      _ => 0,
+    };
+    return days * 86400000;
+  }
+
   Future<List<MailSummary>> searchOfflineCachedMessages({
     required String query,
     String? accountId,
@@ -334,43 +399,153 @@ extension AppStateMessages on AppState {
     bool unreadOnly = false,
     int limit = 50,
   }) async {
-    final tokens = query
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((s) => s.isNotEmpty)
-        .toList();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final freeTerms = <String>[];
-    String? fromTerm, subjectTerm, toTerm, folderRole;
+    final excludedTerms = <String>[];
+    final fromTerms = <String>[];
+    final excludedFromTerms = <String>[];
+    final toTerms = <String>[];
+    final excludedToTerms = <String>[];
+    final subjectTerms = <String>[];
+    final excludedSubjectTerms = <String>[];
+    final filenameTerms = <String>[];
+    final excludedFilenameTerms = <String>[];
+    final labelTerms = <String>[];
+    final excludedLabelTerms = <String>[];
+    String? folderRole;
     var reqUnread = unreadOnly;
+    var exclUnread = false;
     var reqStarred = false;
+    var exclStarred = false;
     var reqAttach = hasAttachment;
-    for (final tok in tokens) {
-      final lower = tok.toLowerCase();
-      if (lower.startsWith('from:')) {
-        fromTerm = lower.substring(5);
-      } else if (lower.startsWith('to:')) {
-        toTerm = lower.substring(3);
-      } else if (const {
-        'in:archive',
-        'in:trash',
-        'in:junk',
-        'in:inbox',
-        'in:sent',
-        'in:anywhere',
-      }.contains(lower)) {
-        folderRole = lower.substring(3);
-      } else if (lower.startsWith('subject:')) {
-        subjectTerm = lower.substring(8);
-      } else if (lower == 'is:unread') {
-        reqUnread = true;
-      } else if (lower == 'is:starred') {
-        reqStarred = true;
-      } else if (lower == 'has:attachment') {
-        reqAttach = true;
-      } else {
-        freeTerms.add(lower);
+    var exclAttach = false;
+    int? afterMs;
+    int? beforeMs;
+
+    for (final rawToken in _tokenizeQuery(query)) {
+      final negated = rawToken.startsWith('-') && rawToken.length > 1;
+      final body = negated ? rawToken.substring(1) : rawToken;
+      final colonIdx = body.indexOf(':');
+      if (colonIdx > 0 && !body.startsWith('"')) {
+        final key = body.substring(0, colonIdx).toLowerCase();
+        final value = _unquoteQuery(body.substring(colonIdx + 1)).trim().toLowerCase();
+        if (value.isNotEmpty) {
+          var handled = true;
+          if (key == 'from') {
+            (negated ? excludedFromTerms : fromTerms).add(value);
+          } else if (key == 'to') {
+            (negated ? excludedToTerms : toTerms).add(value);
+          } else if (key == 'subject') {
+            (negated ? excludedSubjectTerms : subjectTerms).add(value);
+          } else if (key == 'filename' || key == 'file') {
+            if (negated) {
+              excludedFilenameTerms.add(value);
+            } else {
+              filenameTerms.add(value);
+              reqAttach = true;
+            }
+          } else if (key == 'label') {
+            (negated ? excludedLabelTerms : labelTerms).add(value);
+          } else if (key == 'has' &&
+              (value == 'attachment' || value == 'attachments')) {
+            if (negated) {
+              exclAttach = true;
+            } else {
+              reqAttach = true;
+            }
+          } else if (key == 'is' && value == 'unread') {
+            if (negated) {
+              exclUnread = true;
+            } else {
+              reqUnread = true;
+            }
+          } else if (key == 'is' && value == 'read') {
+            if (negated) {
+              reqUnread = true;
+            } else {
+              exclUnread = true;
+            }
+          } else if (key == 'is' && value == 'starred') {
+            if (negated) {
+              exclStarred = true;
+            } else {
+              reqStarred = true;
+            }
+          } else if (key == 'in' &&
+              !negated &&
+              const {
+                'archive',
+                'trash',
+                'junk',
+                'inbox',
+                'sent',
+                'anywhere',
+              }.contains(value)) {
+            folderRole = value;
+          } else if (key == 'after') {
+            final bound = _parseDateStartMs(value);
+            if (bound != null) {
+              if (!negated) {
+                afterMs = afterMs == null || bound > afterMs ? bound : afterMs;
+              } else {
+                beforeMs =
+                    beforeMs == null || bound < beforeMs ? bound : beforeMs;
+              }
+            } else {
+              handled = false;
+            }
+          } else if (key == 'before') {
+            final bound = _parseDateStartMs(value);
+            if (bound != null) {
+              if (!negated) {
+                beforeMs =
+                    beforeMs == null || bound < beforeMs ? bound : beforeMs;
+              } else {
+                afterMs = afterMs == null || bound > afterMs ? bound : afterMs;
+              }
+            } else {
+              handled = false;
+            }
+          } else if (key == 'newer_than' && !negated) {
+            final delta = _parseRelativeDurationMs(value);
+            if (delta != null) {
+              final bound = nowMs - delta;
+              afterMs = afterMs == null || bound > afterMs ? bound : afterMs;
+            } else {
+              handled = false;
+            }
+          } else if (key == 'older_than' && !negated) {
+            final delta = _parseRelativeDurationMs(value);
+            if (delta != null) {
+              final bound = nowMs - delta;
+              beforeMs =
+                  beforeMs == null || bound < beforeMs ? bound : beforeMs;
+            } else {
+              handled = false;
+            }
+          } else {
+            handled = false;
+          }
+          if (handled) continue;
+        }
+      }
+      final cleaned = _unquoteQuery(body).trim().toLowerCase();
+      if (cleaned.isNotEmpty) {
+        (negated ? excludedTerms : freeTerms).add(cleaned);
       }
     }
+
+    if ((reqUnread && exclUnread) ||
+        (reqStarred && exclStarred) ||
+        (reqAttach && exclAttach) ||
+        (afterMs != null && beforeMs != null && afterMs >= beforeMs)) {
+      return const [];
+    }
+
+    final labelIdToName = {
+      for (final l in labels) l.id: l.name.toLowerCase(),
+    };
+
     final candidates = messages.where((m) {
       if (accountId != null &&
           accountId.isNotEmpty &&
@@ -397,27 +572,49 @@ extension AppStateMessages on AppState {
           (roles.contains('trash') || roles.contains('junk'))) {
         return false;
       }
-      if (toTerm != null &&
-          ![
-            ...m.to,
-            ...m.cc,
-          ].any((a) => '${a.name} ${a.email}'.toLowerCase().contains(toTerm!))) {
-        return false;
-      }
+      if (afterMs != null && m.receivedAt < afterMs) return false;
+      if (beforeMs != null && m.receivedAt >= beforeMs) return false;
       if (reqUnread && !m.unread) return false;
+      if (exclUnread && m.unread) return false;
       if (reqStarred && !m.starred) return false;
+      if (exclStarred && m.starred) return false;
       if (reqAttach && m.attachmentNames.isEmpty) return false;
-      if (fromTerm != null &&
-          !'${m.from.name} ${m.from.email}'.toLowerCase().contains(fromTerm)) {
+      if (exclAttach && m.attachmentNames.isNotEmpty) return false;
+      final lowerAttach = m.attachmentNames.map((a) => a.toLowerCase()).toList();
+      if (filenameTerms.any((t) => !lowerAttach.any((a) => a.contains(t)))) {
         return false;
       }
-      if (subjectTerm != null &&
-          !m.subject.toLowerCase().contains(subjectTerm)) {
+      if (excludedFilenameTerms.any((t) => lowerAttach.any((a) => a.contains(t)))) {
         return false;
+      }
+      final fromStr = '${m.from.name} ${m.from.email}'.toLowerCase();
+      if (fromTerms.any((t) => !fromStr.contains(t))) return false;
+      if (excludedFromTerms.any(fromStr.contains)) return false;
+      final recipients = [...m.to, ...m.cc]
+          .map((a) => '${a.name} ${a.email}'.toLowerCase())
+          .toList();
+      if (toTerms.any((t) => !recipients.any((r) => r.contains(t)))) {
+        return false;
+      }
+      if (excludedToTerms.any((t) => recipients.any((r) => r.contains(t)))) {
+        return false;
+      }
+      final subj = m.subject.toLowerCase();
+      if (subjectTerms.any((t) => !subj.contains(t))) return false;
+      if (excludedSubjectTerms.any(subj.contains)) return false;
+      if (labelTerms.isNotEmpty || excludedLabelTerms.isNotEmpty) {
+        final msgLabelIds = labelAssignments[m.id] ?? const <String>[];
+        final msgLabelNames = msgLabelIds
+            .map((id) => labelIdToName[id] ?? id.toLowerCase())
+            .toSet();
+        if (labelTerms.any((t) => !msgLabelNames.contains(t))) return false;
+        if (excludedLabelTerms.any(msgLabelNames.contains)) return false;
       }
       return true;
     }).toList();
-    if (freeTerms.isEmpty) return candidates.take(limit).toList();
+    if (freeTerms.isEmpty && excludedTerms.isEmpty) {
+      return candidates.take(limit).toList();
+    }
 
     final diskBodies = await storage
         .cachedEntries(scope, [for (final m in candidates) 'body:${m.id}'])
@@ -436,7 +633,8 @@ extension AppStateMessages on AppState {
         m.attachmentNames.join(' '),
         bodyText,
       ].join('\n').toLowerCase();
-      if (freeTerms.every(hay.contains)) {
+      if (freeTerms.every(hay.contains) &&
+          !excludedTerms.any(hay.contains)) {
         results.add(m);
         if (results.length >= limit) break;
       }

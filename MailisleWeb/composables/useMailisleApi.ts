@@ -569,6 +569,11 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
       }),
     downloadAttachmentBlob: (messageId: string, part: string, signal?: AbortSignal) =>
       fetchBlob(`/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part)}`, signal),
+    previewAttachment: (messageId: string, part: string) =>
+      request<import('~/types/mailisle').AttachmentPreviewResult>(
+        `/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part)}/preview`,
+        { timeoutMs: 35_000 }
+      ),
 
     // Send (non-idempotent safe: caller supplies stable UUID requestId)
     sendMail: (input: SendInput, files: File[] = []) => {

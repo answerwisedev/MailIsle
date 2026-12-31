@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mailisle/app_state.dart';
+import 'package:mailisle/mail_media.dart';
+import 'package:mailisle/models.dart';
 import 'package:mailisle/platform/desktop_clipboard.dart';
 import 'package:mailisle/platform/desktop_keyboard.dart';
 import 'package:mailisle/ui/compose_dialog.dart';
@@ -448,6 +450,79 @@ void main() {
       await tester.tap(find.text('粘贴截图'));
       await tester.pumpAndSettle();
       expect(find.textContaining('screenshot-test.png'), findsOneWidget);
+    },
+  );
+
+  test(
+    'Offline search supports quotes, negation, date bounds, filename, and attachmentKind detects DOCX/XLSX',
+    () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final recentAt = now - const Duration(days: 2).inMilliseconds;
+      final oldAt = now - const Duration(days: 45).inMilliseconds;
+      final state = testState(
+        withAccount: true,
+        onInboxList: (_) async => jsonResponse({
+          'messages': [
+            {
+              ...messageJson,
+              'id': 's1',
+              'subject': 'Q2 Quarterly Invoice',
+              'from': {'name': 'Stripe Billing', 'email': 'billing@stripe.com'},
+              'receivedAt': recentAt,
+              'attachmentNames': ['invoice-2026.pdf'],
+              'snippet': 'Your quarterly invoice is attached.',
+            },
+            {
+              ...messageJson,
+              'id': 's2',
+              'subject': 'Weekly Digest Promo',
+              'from': {'name': 'No Reply', 'email': 'noreply@promo.test'},
+              'receivedAt': oldAt,
+              'attachmentNames': ['banner.png'],
+              'snippet': 'Special offer inside.',
+            },
+          ],
+          'failures': [],
+        }),
+      );
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      final hits = await state.searchOfflineCachedMessages(
+        query: '"quarterly invoice" filename:pdf newer_than:7d -from:noreply',
+      );
+      expect(hits.map((m) => m.id).toList(), ['s1']);
+
+      final oldHits = await state.searchOfflineCachedMessages(
+        query: 'older_than:30d -filename:pdf',
+      );
+      expect(oldHits.map((m) => m.id).toList(), ['s2']);
+
+      expect(
+        attachmentKind(
+          const MailAttachment(
+            '1',
+            'report.docx',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            1024,
+            inline: false,
+          ),
+        ),
+        AttachmentKind.document,
+      );
+      expect(
+        attachmentKind(
+          const MailAttachment(
+            '2',
+            'budget.xlsx',
+            'application/octet-stream',
+            2048,
+            inline: false,
+          ),
+        ),
+        AttachmentKind.document,
+      );
     },
   );
 }
