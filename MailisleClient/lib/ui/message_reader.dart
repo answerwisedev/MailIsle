@@ -774,6 +774,188 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
     );
   }
 
+  Future<void> _createRuleFromSender(MailSummary summary) async {
+    final state = _maybeState(context);
+    if (state == null) return;
+    if (state.labels.isEmpty) {
+      await state.loadLabels().catchError((_) {});
+    }
+    if (!mounted) return;
+    final senderEmail = summary.from.email.trim();
+    if (senderEmail.isEmpty) return;
+    final matchCtrl = TextEditingController(text: senderEmail);
+    final nameCtrl = TextEditingController(
+      text: trLocale(
+        '来自 ${summary.from.name.isNotEmpty ? summary.from.name : senderEmail}',
+        'From ${summary.from.name.isNotEmpty ? summary.from.name : senderEmail}',
+      ),
+    );
+    var markRead = false;
+    var archive = true;
+    var trash = false;
+    var runNow = true;
+    String? labelId;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          title: Text(trLocale('为此发件人创建自动规则', 'Create Rule from Sender')),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: InputDecoration(
+                      labelText: trLocale('规则名称', 'Rule name'),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: matchCtrl,
+                    decoration: InputDecoration(
+                      labelText: trLocale(
+                        '匹配发件人（邮箱或 @域名）',
+                        'Match sender (email or @domain)',
+                      ),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: markRead,
+                    title: Text(trLocale('自动标为已读', 'Mark as read')),
+                    onChanged: (v) => setDialogState(() => markRead = v == true),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: archive,
+                    title: Text(trLocale('自动归档（跳过收件箱）', 'Auto-archive (skip inbox)')),
+                    onChanged: (v) => setDialogState(() {
+                      archive = v == true;
+                      if (archive) trash = false;
+                    }),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: trash,
+                    title: Text(trLocale('自动移入垃圾箱', 'Move to Trash')),
+                    onChanged: (v) => setDialogState(() {
+                      trash = v == true;
+                      if (trash) archive = false;
+                    }),
+                  ),
+                  if (state.labels.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String?>(
+                      initialValue: labelId,
+                      decoration: InputDecoration(
+                        labelText: trLocale('自动添加标签（可选）', 'Apply label (optional)'),
+                        isDense: true,
+                      ),
+                      items: [
+                        DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(trLocale('不添加标签', 'No label')),
+                        ),
+                        for (final l in state.labels)
+                          DropdownMenuItem<String?>(
+                            value: l.id,
+                            child: Text(l.name),
+                          ),
+                      ],
+                      onChanged: (v) => setDialogState(() => labelId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: runNow,
+                    title: Text(
+                      trLocale('同时立即对现有收件箱生效', 'Also apply to existing inbox now'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onChanged: (v) => setDialogState(() => runNow = v == true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx, false),
+              child: Text(trLocale('取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (matchCtrl.text.trim().isEmpty ||
+                    (!markRead && !archive && !trash && labelId == null)) {
+                  return;
+                }
+                Navigator.pop(dialogCtx, true);
+              },
+              child: Text(trLocale('创建规则', 'Create rule')),
+            ),
+          ],
+        ),
+      ),
+    );
+    final ruleName = nameCtrl.text.trim();
+    final matchFrom = matchCtrl.text.trim();
+    nameCtrl.dispose();
+    matchCtrl.dispose();
+    if (confirmed != true || !mounted || matchFrom.isEmpty) return;
+    try {
+      await state.createRule({
+        'name': ruleName.isEmpty ? matchFrom : ruleName,
+        'enabled': true,
+        'matchFrom': matchFrom,
+        'matchSubject': '',
+        'matchBody': '',
+        'matchHasAttachment': false,
+        'actionMarkRead': markRead,
+        'actionArchive': archive,
+        'actionSpam': false,
+        'actionTrash': trash,
+        'actionLabelId': ?labelId,
+      });
+      if (runNow) {
+        final res = await state.runRulesNow();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              trLocale(
+                '规则已创建并执行：匹配 ${res.matched} 封，处理 ${res.applied} 封',
+                'Rule created & applied: matched ${res.matched}, applied ${res.applied}',
+              ),
+            ),
+          ),
+        );
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(trLocale('已创建发件人自动规则', 'Sender rule created')),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _sendQuickReply(MailDetail mail) async {
     final state = _maybeState(context);
     final text = _quickReply.text.trim();
@@ -1641,6 +1823,8 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                               unawaited(_moveToFolder(m));
                             case 'labels':
                               unawaited(_manageLabels(m));
+                            case 'senderRule':
+                              unawaited(_createRuleFromSender(m));
                             case 'exportRaw':
                               unawaited(_exportRaw(m));
                             case 'showRaw':
@@ -1742,6 +1926,23 @@ h1{font-size:22px;margin:0 0 10px;color:#142e2a}@media print{.no-print{display:n
                                 ),
                                 const SizedBox(width: 10),
                                 Text(trLocale('设置标签…', 'Manage labels...')),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'senderRule',
+                            enabled: ready && m.from.email.isNotEmpty,
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.auto_fix_high_outlined,
+                                  size: 19,
+                                  color: muted,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  trLocale('为发件人建规则…', 'Rule from sender...'),
+                                ),
                               ],
                             ),
                           ),

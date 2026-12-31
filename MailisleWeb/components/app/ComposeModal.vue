@@ -9,6 +9,8 @@ import {
   buildQuotedReplyBody,
   buildReplyAllRecipients,
   composeBodyWithSignature,
+  detectExternalRecipients,
+  extractSlashTemplateQuery,
   extractTrailingRecipientQuery,
   formatBytes,
   generateUuid,
@@ -169,6 +171,40 @@ function closeSuggestionsLater() {
 }
 
 const currentAccount = computed(() => mail.accounts.find(a => a.id === accountId.value) || null)
+
+const externalRecipientNotice = computed(() =>
+  detectExternalRecipients(fromEmail.value, [
+    ...parseEmailList(toText.value),
+    ...parseEmailList(ccText.value),
+    ...parseEmailList(bccText.value)
+  ])
+)
+
+const slashTemplateQuery = computed(() =>
+  richMode.value || mail.templates.length === 0 ? null : extractSlashTemplateQuery(bodyText.value)
+)
+
+const slashTemplateMatches = computed(() => {
+  const q = slashTemplateQuery.value
+  if (q === null) return []
+  return mail.templates
+    .filter((tpl) => {
+      if (!q) return true
+      return (
+        tpl.name.toLowerCase().includes(q)
+        || (tpl.shortcut || '').toLowerCase().includes(q)
+        || (tpl.subject || '').toLowerCase().includes(q)
+      )
+    })
+    .slice(0, 6)
+})
+
+function applySlashTemplate(tpl: { subject: string; bodyText: string }) {
+  if (!subject.value.trim() && tpl.subject) {
+    subject.value = tpl.subject
+  }
+  bodyText.value = bodyText.value.replace(/\/[^\s/]{0,30}$/, tpl.bodyText)
+}
 
 const fromOptions = computed(() => {
   const acc = currentAccount.value
@@ -727,6 +763,21 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <div
+          v-if="externalRecipientNotice.count > 0"
+          class="flex items-center gap-2 rounded-lg border border-[#e5d2a4] bg-[#fdf9ee] px-3 py-1.5 text-xs text-[#6e5214]"
+        >
+          <span>⚠</span>
+          <span>
+            {{
+              t(
+                `Sending to ${externalRecipientNotice.count} external recipient(s): ${externalRecipientNotice.domains.slice(0, 3).join(', ')}`,
+                `包含 ${externalRecipientNotice.count} 个外部域名收件人：${externalRecipientNotice.domains.slice(0, 3).join('、')}`
+              )
+            }}
+          </span>
+        </div>
+
         <div>
           <label class="block text-xs font-semibold text-[#142e2a]">{{ t('Subject', '主题') }}</label>
           <input
@@ -796,10 +847,30 @@ onBeforeUnmount(() => {
             v-else
             v-model="bodyText"
             rows="9"
-            :placeholder="t('Write your message… (⌘/Ctrl + Enter to send)', '输入邮件内容…（⌘/Ctrl + Enter 发送）')"
+            :placeholder="t('Write your message… (type / for templates, ⌘/Ctrl + Enter to send)', '输入邮件内容…（输入 / 快捷插入模板，⌘/Ctrl + Enter 发送）')"
             class="mt-1 w-full resize-y rounded-xl border border-[#b9cabd] px-3 py-2 text-sm text-[#142e2a] focus:border-[#145a46] focus:outline-none"
             @keydown="onComposeKeydown"
           />
+          <div
+            v-if="!richMode && slashTemplateMatches.length > 0"
+            class="mt-1.5 rounded-xl border border-[#bcd8c5] bg-[#f6fbf7] p-1.5 text-xs shadow-sm"
+          >
+            <div class="px-2 py-0.5 text-[10px] font-semibold text-[#145a46]">
+              {{ t('Quick template (/): click to insert', '快捷模板 (/)：点击插入') }}
+            </div>
+            <button
+              v-for="tpl in slashTemplateMatches"
+              :key="tpl.id"
+              type="button"
+              class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[#e8f3ea]"
+              @mousedown.prevent="applySlashTemplate(tpl)"
+            >
+              <span class="truncate font-medium text-[#142e2a]">{{ tpl.name }}</span>
+              <span class="shrink-0 font-mono text-[10px] text-[#52635c]">
+                {{ tpl.shortcut ? `/${tpl.shortcut}` : tpl.subject || '' }}
+              </span>
+            </button>
+          </div>
         </div>
 
         <!-- Attachments -->

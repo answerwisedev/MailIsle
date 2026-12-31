@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 private const val MCP_PROTOCOL_VERSION = "2025-03-26"
 private const val MCP_MAX_BODY_CHARS = 60_000
+private const val MCP_THREAD_MSG_MAX_CHARS = 6_000
+private val MCP_THREAD_PREFIX_RE = Regex("""^(?:(?:re|fwd?|fw|回复|转发)\s*[:：]\s*)+""", RegexOption.IGNORE_CASE)
 
 /**
  * Built-in remote MCP (Model Context Protocol) Streamable HTTP server at `/api/v1/mcp`.
@@ -39,6 +41,7 @@ class McpController(
     private val audit: McpAuditService,
     private val mapper: ObjectMapper,
     private val properties: MailProperties = MailProperties(),
+    private val savedSearches: SavedSearchService? = null,
 ) {
     private val rateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 5_000)
     private val anonRateLimiter = OwnerRateLimiter(perMinute = 60, perDay = 2_000)
@@ -211,6 +214,41 @@ class McpController(
                     "part" to mapOf("type" to "string", "description" to "Attachment part identifier from read_email.attachments."),
                 ),
             ),
+        ),
+        ToolDef(
+            name = "read_thread",
+            scope = ApiTokenScopes.READ,
+            title = "Read Email Thread",
+            description = "Read an entire same-subject email thread in chronological order (oldest to newest) starting from any message id in that thread, returning compact plain-text bodies and attachment metadata in a single call.",
+            annotations = ToolAnnotations(
+                title = "Read Email Thread",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = true,
+            ),
+            inputSchema = mapOf(
+                "type" to "object",
+                "required" to listOf("id"),
+                "properties" to mapOf(
+                    "id" to mapOf("type" to "string", "description" to "Any encoded message ID belonging to the thread."),
+                    "maxMessages" to mapOf("type" to "integer", "description" to "Max messages to include in chronological order (1-15, default 8)."),
+                ),
+            ),
+        ),
+        ToolDef(
+            name = "list_saved_searches",
+            scope = ApiTokenScopes.READ,
+            title = "List Smart Views (Saved Searches)",
+            description = "List the user's synced Smart Views (named saved search queries) so you can pass their query directly into search_emails.",
+            annotations = ToolAnnotations(
+                title = "List Smart Views (Saved Searches)",
+                readOnlyHint = true,
+                destructiveHint = false,
+                idempotentHint = true,
+                openWorldHint = false,
+            ),
+            inputSchema = mapOf("type" to "object", "properties" to emptyMap<String, Any>()),
         ),
         ToolDef(
             name = "list_conversations",
@@ -742,6 +780,76 @@ class McpController(
                 "note" to extracted.note,
             )
         }
+        "read_thread" -> {
+            val id = requireArg(args, "id")
+            val maxMessages = args.path("maxMessages").asInt(8).coerceIn(1, 15)
+            requireAllowedMessage(principal, id)
+            val anchor = mail.cachedDetail(ownerId, id)
+            val normalizedSubject = MCP_THREAD_PREFIX_RE.replace(anchor.summary.subject.trim(), "").trim()
+            val candidates = linkedMapOf<String, MessageSummary>(anchor.summary.id to anchor.summary)
+            if (normalizedSubject.isNotEmpty()) {
+                val safeSubject = normalizedSubject.replace("\"", "")
+                val found = mail.search(
+                    ownerId = ownerId,
+                    query = """subject:"$safeSubject" in:anywhere""",
+                    accountId = anchor.summary.accountId,
+                    limit = 50,
+                    allowedAccountIds = allowedSet,
+                )
+                for (msg in found) {
+                    val key = MCP_THREAD_PREFIX_RE.replace(msg.subject.trim(), "").trim()
+                    if (key.equals(normalizedSubject, ignoreCase = true)) {
+                        candidates.putIfAbsent(msg.id, msg)
+                    }
+                }
+            }
+            val chronological = candidates.values.sortedBy { it.receivedAt }
+            val selected = if (chronological.size <= maxMessages) {
+                chronological
+            } else {
+                val tail = chronological.takeLast(maxMessages).toMutableList()
+                if (tail.none { it.id == anchor.summary.id }) {
+                    tail[0] = anchor.summary
+                    tail.sortBy { it.receivedAt }
+                }
+                tail
+            }
+            val entries = selected.map { summary ->
+                val detail = if (summary.id == anchor.summary.id) {
+                    anchor
+                } else {
+                    runCatching { mail.cachedDetail(ownerId, summary.id) }.getOrNull()
+                }
+                val rawBody = detail?.bodyText?.takeIf { it.isNotBlank() }
+                    ?: detail?.bodyHtml?.takeIf { it.isNotBlank() }?.let { Jsoup.parse(it).text() }
+                    ?: summary.snippet.orEmpty()
+                mapOf(
+                    "id" to summary.id,
+                    "subject" to summary.subject,
+                    "from" to summary.from,
+                    "to" to (detail?.to ?: summary.to),
+                    "cc" to (detail?.cc ?: summary.cc),
+                    "receivedAt" to summary.receivedAt,
+                    "unread" to summary.unread,
+                    "starred" to summary.starred,
+                    "folder" to summary.folder,
+                    "bodyText" to rawBody.take(MCP_THREAD_MSG_MAX_CHARS),
+                    "truncated" to (rawBody.length > MCP_THREAD_MSG_MAX_CHARS),
+                    "attachments" to (detail?.attachments?.filterNot { it.inline }?.map { a ->
+                        mapOf("part" to a.part, "name" to a.name, "contentType" to a.contentType, "size" to a.size)
+                    } ?: summary.attachmentNames.orEmpty().map { name -> mapOf("name" to name) }),
+                )
+            }
+            mapOf(
+                "threadSubject" to (normalizedSubject.ifEmpty { anchor.summary.subject }),
+                "accountId" to anchor.summary.accountId,
+                "accountEmail" to anchor.summary.accountEmail,
+                "totalFound" to chronological.size,
+                "messageCount" to entries.size,
+                "messages" to entries,
+            )
+        }
+        "list_saved_searches" -> savedSearches?.list(ownerId).orEmpty()
         "list_conversations" -> {
             val limit = args.path("limit").asInt(20).coerceIn(1, 50)
             conversations.list(ownerId, allowedAccountIds = allowedSet).take(limit).map { c ->

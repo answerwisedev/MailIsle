@@ -627,6 +627,9 @@ void main() {
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
+      // Verify external-domain banner appeared for example.com recipient
+      expect(find.textContaining('外部域名收件人'), findsOneWidget);
+
       // Simulate native file drag-and-drop -> attaches file cleanly
       debugSimulateDesktopFileDrop([
         (name: 'proposal.pdf', bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46])),
@@ -635,12 +638,36 @@ void main() {
       expect(find.textContaining('proposal.pdf'), findsOneWidget);
 
       // Enable Rich Formatting -> Markdown toolbar & live HTML Preview toggle appear
+      await tester.ensureVisible(find.text('富文本排版'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('富文本排版'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('粗体 (**文字**)'), findsOneWidget);
+      await tester.ensureVisible(find.text('预览排版'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('预览排版'));
       await tester.pumpAndSettle();
       expect(find.text('返回编辑'), findsOneWidget);
+    },
+  );
+
+  test(
+    'detectExternalRecipients flags external work domains, ignores freemail, and extractSlashTemplateQuery parses trailing /',
+    () {
+      final ext = detectExternalRecipients(
+        'alice@acme.com',
+        ['bob@acme.com', 'partner@other.io', 'vendor@cloud.dev'],
+      );
+      expect(ext.count, 2);
+      expect(ext.domains, ['other.io', 'cloud.dev']);
+
+      expect(
+        detectExternalRecipients('me@gmail.com', ['friend@qq.com']).count,
+        0,
+      );
+      expect(extractSlashTemplateQuery('/inv'), 'inv');
+      expect(extractSlashTemplateQuery('Hi Bob,\n/thanks'), 'thanks');
+      expect(extractSlashTemplateQuery('https://mailisle.com/docs'), isNull);
     },
   );
 }

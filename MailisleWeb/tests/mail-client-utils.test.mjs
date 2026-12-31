@@ -8,6 +8,8 @@ import {
   buildForwardBody,
   buildReplyAllRecipients,
   composeBodyWithSignature,
+  detectExternalRecipients,
+  extractSlashTemplateQuery,
   extractTrailingRecipientQuery,
   extractVerificationCode,
   formatBytes,
@@ -510,4 +512,25 @@ test('mentionsForgottenAttachment detects ZH/EN intent while ignoring quoted rep
     ),
     false
   )
+})
+
+test('detectExternalRecipients flags external domains for work mailboxes and ignores freemail; extractSlashTemplateQuery parses trailing /', () => {
+  assert.deepEqual(
+    detectExternalRecipients('alice@acme.com', ['bob@acme.com', 'partner@other.io', 'vendor@cloud.dev']),
+    { count: 2, domains: ['other.io', 'cloud.dev'] }
+  )
+  assert.deepEqual(
+    detectExternalRecipients('alice@acme.com', ['bob@acme.com']),
+    { count: 0, domains: [] }
+  )
+  // Consumer/freemail senders never trigger false external warnings
+  assert.deepEqual(
+    detectExternalRecipients('me@gmail.com', ['friend@qq.com', 'work@acme.com']),
+    { count: 0, domains: [] }
+  )
+
+  assert.equal(extractSlashTemplateQuery('/inv'), 'inv')
+  assert.equal(extractSlashTemplateQuery('Hi Bob,\n/thanks'), 'thanks')
+  assert.equal(extractSlashTemplateQuery('https://mailisle.com/docs'), null)
+  assert.equal(extractSlashTemplateQuery('Regular text'), null)
 })

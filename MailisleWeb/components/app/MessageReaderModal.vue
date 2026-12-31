@@ -161,6 +161,61 @@ const confirmDelete = ref(false)
 watch([() => props.detail?.summary.id, () => props.allowPermanentDelete], () => { confirmDelete.value = false })
 const showMoveMenu = ref(false)
 const showLabelMenu = ref(false)
+const showSenderRuleForm = ref(false)
+const senderRuleName = ref('')
+const senderRuleMatchFrom = ref('')
+const senderRuleMarkRead = ref(false)
+const senderRuleArchive = ref(true)
+const senderRuleTrash = ref(false)
+const senderRuleLabelId = ref('')
+const senderRuleRunNow = ref(true)
+const senderRuleSaving = ref(false)
+
+function openSenderRuleForm() {
+  if (!props.detail?.summary.from?.email) return
+  const from = props.detail.summary.from
+  senderRuleMatchFrom.value = from.email.trim()
+  senderRuleName.value = t(`From ${from.name || from.email}`, `来自 ${from.name || from.email}`)
+  senderRuleMarkRead.value = false
+  senderRuleArchive.value = true
+  senderRuleTrash.value = false
+  senderRuleLabelId.value = ''
+  senderRuleRunNow.value = true
+  showSenderRuleForm.value = true
+}
+
+async function submitSenderRule() {
+  const matchFrom = senderRuleMatchFrom.value.trim()
+  if (!matchFrom || senderRuleSaving.value) return
+  if (!senderRuleMarkRead.value && !senderRuleArchive.value && !senderRuleTrash.value && !senderRuleLabelId.value) {
+    mail.showToast(t('Select at least one rule action', '请至少选择一项规则动作'), 'info')
+    return
+  }
+  senderRuleSaving.value = true
+  try {
+    await mail.createRule({
+      name: senderRuleName.value.trim() || matchFrom,
+      enabled: true,
+      matchFrom,
+      matchSubject: '',
+      matchBody: '',
+      matchHasAttachment: false,
+      actionMarkRead: senderRuleMarkRead.value,
+      actionArchive: senderRuleArchive.value,
+      actionSpam: false,
+      actionTrash: senderRuleTrash.value,
+      actionLabelId: senderRuleLabelId.value || null
+    })
+    showSenderRuleForm.value = false
+    if (senderRuleRunNow.value) {
+      await mail.runRulesNow()
+    }
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Failed to create rule', '创建规则失败'), 'error')
+  } finally {
+    senderRuleSaving.value = false
+  }
+}
 const accountFolders = ref<FolderView[]>([])
 const loadingFolders = ref(false)
 const unsubscribing = ref(false)
@@ -872,7 +927,18 @@ async function handlePreview(att: AttachmentView) {
             {{ displayedSubject || (loading ? t('Loading message…', '正在加载邮件正文…') : t('Message', '邮件正文')) }}
           </h2>
           <div v-if="detail" class="mt-1.5 space-y-0.5 text-xs text-[#52635c]">
-            <div><strong>{{ t('From: ', '发件人：') }}</strong>{{ formatAddress(detail.summary.from) }}</div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span><strong>{{ t('From: ', '发件人：') }}</strong>{{ formatAddress(detail.summary.from) }}</span>
+              <button
+                v-if="detail.summary.from?.email"
+                type="button"
+                class="rounded-md border border-[#c3d3c6] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#145a46] hover:bg-[#e8f3ea]"
+                :title="t('Create an automation rule for this sender', '为该发件人一键创建自动整理规则')"
+                @click="openSenderRuleForm"
+              >
+                {{ t('⚙ Rule', '⚙ 建规则') }}
+              </button>
+            </div>
             <div v-if="detail.to?.length">
               <strong>{{ t('To: ', '收件人：') }}</strong>{{ detail.to.map(formatAddress).join(isZh ? '、' : ', ') }}
             </div>
@@ -1147,6 +1213,73 @@ async function handlePreview(att: AttachmentView) {
               </button>
             </div>
           </template>
+        </div>
+      </div>
+
+      <!-- One-click Sender Automation Rule Form -->
+      <div
+        v-if="showSenderRuleForm && detail"
+        class="border-b border-[#bcd8c5] bg-[#eef8f1] px-5 py-3 text-xs text-[#142e2a]"
+      >
+        <div class="mb-2 flex items-center justify-between">
+          <span class="font-bold text-[#145a46]">{{ t('⚙ Create Automation Rule from Sender', '⚙ 为此发件人创建自动规则') }}</span>
+          <button type="button" class="text-[#52635c] hover:text-[#142e2a]" @click="showSenderRuleForm = false">✕</button>
+        </div>
+        <div class="grid gap-2 sm:grid-cols-2">
+          <input
+            v-model="senderRuleName"
+            type="text"
+            :placeholder="t('Rule name', '规则名称')"
+            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs"
+          >
+          <input
+            v-model="senderRuleMatchFrom"
+            type="text"
+            :placeholder="t('Sender email or @domain', '发件人邮箱或 @域名')"
+            class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 text-xs"
+          >
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-3">
+          <label class="inline-flex items-center gap-1">
+            <input v-model="senderRuleMarkRead" type="checkbox">
+            {{ t('Mark read', '标为已读') }}
+          </label>
+          <label class="inline-flex items-center gap-1">
+            <input
+              v-model="senderRuleArchive"
+              type="checkbox"
+              @change="senderRuleArchive && (senderRuleTrash = false)"
+            >
+            {{ t('Auto-archive', '自动归档') }}
+          </label>
+          <label class="inline-flex items-center gap-1">
+            <input
+              v-model="senderRuleTrash"
+              type="checkbox"
+              @change="senderRuleTrash && (senderRuleArchive = false)"
+            >
+            {{ t('Move to Trash', '移入垃圾箱') }}
+          </label>
+          <select
+            v-if="mail.labels.length > 0"
+            v-model="senderRuleLabelId"
+            class="rounded-md border border-[#b9cabd] bg-white px-2 py-1 text-xs"
+          >
+            <option value="">{{ t('No label', '不打标签') }}</option>
+            <option v-for="l in mail.labels" :key="l.id" :value="l.id">🏷 {{ l.name }}</option>
+          </select>
+          <label class="inline-flex items-center gap-1 text-[#52635c]">
+            <input v-model="senderRuleRunNow" type="checkbox">
+            {{ t('Apply to inbox now', '立即对收件箱生效') }}
+          </label>
+          <button
+            type="button"
+            class="ml-auto rounded-lg bg-[#145a46] px-3 py-1 font-semibold text-white hover:bg-[#104b3b] disabled:opacity-50"
+            :disabled="senderRuleSaving"
+            @click="submitSenderRule"
+          >
+            {{ senderRuleSaving ? t('Saving…', '保存中…') : t('Create Rule', '创建规则') }}
+          </button>
         </div>
       </div>
 

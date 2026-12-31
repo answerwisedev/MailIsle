@@ -788,15 +788,17 @@ class MailTemplateView {
   const MailTemplateView({
     required this.id,
     required this.name,
+    this.shortcut = '',
     required this.subject,
     required this.bodyText,
     this.bodyHtml,
   });
-  final String id, name, subject, bodyText;
+  final String id, name, shortcut, subject, bodyText;
   final String? bodyHtml;
   factory MailTemplateView.fromJson(Json j) => MailTemplateView(
     id: j['id'] as String? ?? '',
     name: j['name'] as String? ?? '',
+    shortcut: j['shortcut'] as String? ?? '',
     subject: j['subject'] as String? ?? '',
     bodyText: j['bodyText'] as String? ?? '',
     bodyHtml: j['bodyHtml'] as String?,

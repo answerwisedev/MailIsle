@@ -154,6 +154,68 @@ bool mentionsForgottenAttachment(
   return _attachmentIntentRe.hasMatch(combined);
 }
 
+const _consumerEmailDomains = <String>{
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'qq.com',
+  'foxmail.com',
+  '163.com',
+  '126.com',
+  'yeah.net',
+  'sina.com',
+  'sohu.com',
+  'aliyun.com',
+  'yahoo.com',
+  'yahoo.co.jp',
+  'proton.me',
+  'protonmail.com',
+  'fastmail.com',
+  'zoho.com',
+  'gmx.com',
+  'aol.com',
+};
+
+String? _extractEmailDomain(String raw) {
+  final cleaned = raw.trim().toLowerCase();
+  final at = cleaned.lastIndexOf('@');
+  if (at <= 0 || at >= cleaned.length - 1) return null;
+  final domain = cleaned.substring(at + 1).replaceAll(RegExp(r'[>\s,;]+$'), '');
+  return domain.contains('.') ? domain : null;
+}
+
+({int count, List<String> domains}) detectExternalRecipients(
+  String fromEmail,
+  Iterable<String> recipients,
+) {
+  final ownDomain = _extractEmailDomain(fromEmail);
+  if (ownDomain == null || _consumerEmailDomains.contains(ownDomain)) {
+    return (count: 0, domains: const []);
+  }
+  final externalDomains = <String>{};
+  var count = 0;
+  for (final addr in recipients) {
+    final d = _extractEmailDomain(addr);
+    if (d == null || d == ownDomain) continue;
+    count++;
+    externalDomains.add(d);
+  }
+  return (count: count, domains: externalDomains.toList(growable: false));
+}
+
+final _slashTemplateRe = RegExp(r'(?:^|[\s\n])/([^\s/]{0,30})$');
+
+String? extractSlashTemplateQuery(String bodyText) {
+  final m = _slashTemplateRe.firstMatch(bodyText);
+  return m?.group(1)?.toLowerCase();
+}
+
 Future<void> showCompose(
   BuildContext context, {
   MailDetail? reply,
@@ -761,6 +823,47 @@ class _ComposeDialogState extends State<ComposeDialog> {
     }
   }
 
+  void _swapSignatureIfUntouched(String? nextAccountId, String? nextFrom) {
+    if (nextAccountId == null) return;
+    final nextSig = _state.signatureFor(nextAccountId, nextFrom).trim();
+    final currentBody = _body.text.trim();
+    final prevDefault = _defaultSignatureOnly?.trim() ?? '';
+    final untouched =
+        currentBody.isEmpty ||
+        (prevDefault.isNotEmpty && currentBody == prevDefault);
+    final nextDefault = nextSig.isEmpty ? null : composeBodyWithSignature(nextSig).trim();
+    _defaultSignatureOnly = nextDefault;
+    if (untouched) {
+      _body.text = nextSig.isEmpty ? '' : composeBodyWithSignature(nextSig);
+      _body.selection = const TextSelection.collapsed(offset: 0);
+    }
+  }
+
+  List<MailTemplateView> _matchingSlashTemplates(List<MailTemplateView> all) {
+    if (all.isEmpty || _previewMarkdown) return const [];
+    final q = extractSlashTemplateQuery(_body.text);
+    if (q == null) return const [];
+    return all
+        .where((tpl) {
+          if (q.isEmpty) return true;
+          return tpl.name.toLowerCase().contains(q) ||
+              tpl.shortcut.toLowerCase().contains(q) ||
+              tpl.subject.toLowerCase().contains(q);
+        })
+        .take(5)
+        .toList(growable: false);
+  }
+
+  void _applySlashTemplate(MailTemplateView tpl) {
+    if (_subject.text.trim().isEmpty && tpl.subject.trim().isNotEmpty) {
+      _subject.text = tpl.subject;
+    }
+    _body.text = _body.text.replaceFirst(RegExp(r'/[^\s/]{0,30}$'), tpl.bodyText);
+    _body.selection = TextSelection.collapsed(offset: _body.text.length);
+    setState(() {});
+    _scheduleSave();
+  }
+
   void _applyMarkdownFormat(String prefix, [String suffix = '', String placeholder = '']) {
     final text = _body.text;
     final sel = _body.selection;
@@ -1317,7 +1420,10 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           onChanged: locked
                               ? null
                               : (v) {
-                                  setState(() => _from = v);
+                                  setState(() {
+                                    _from = v;
+                                    _swapSignatureIfUntouched(_accountId, v);
+                                  });
                                   _scheduleSave();
                                 },
                         ),
@@ -1383,6 +1489,56 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           ),
                           _contactSuggestionsList('bcc'),
                         ],
+                        ListenableBuilder(
+                          listenable: Listenable.merge([_to, _cc, _bcc]),
+                          builder: (ctx, _) {
+                            final ext = detectExternalRecipients(
+                              _from ?? account.email,
+                              [
+                                ..._addresses(_to.text),
+                                ..._addresses(_cc.text),
+                                ..._addresses(_bcc.text),
+                              ],
+                            );
+                            if (ext.count == 0) return const SizedBox.shrink();
+                            return Container(
+                              margin: const EdgeInsets.only(top: 10),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFDF9EE),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: const Color(0xFFE5D2A4),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 16,
+                                    color: Color(0xFF6E5214),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      trLocale(
+                                        '包含 ${ext.count} 个外部域名收件人：${ext.domains.take(3).join('、')}',
+                                        'Includes ${ext.count} external recipient(s): ${ext.domains.take(3).join(', ')}',
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF6E5214),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: _subject,
@@ -1561,7 +1717,10 @@ class _ComposeDialogState extends State<ComposeDialog> {
                         else
                           TextFormField(
                             controller: _body,
-                            onChanged: (_) => _scheduleSave(),
+                            onChanged: (_) {
+                              setState(() {});
+                              _scheduleSave();
+                            },
                             enabled: !locked,
                             minLines: 10,
                             maxLines: null,
@@ -1575,6 +1734,63 @@ class _ComposeDialogState extends State<ComposeDialog> {
                               alignLabelWithHint: true,
                             ),
                           ),
+                        ListenableBuilder(
+                          listenable: _body,
+                          builder: (ctx, _) {
+                            final tpls = ctx.select((AppState s) => s.templates);
+                            final matches = _matchingSlashTemplates(tpls);
+                            if (matches.isEmpty) return const SizedBox.shrink();
+                            return Container(
+                              margin: const EdgeInsets.only(top: 6),
+                              decoration: BoxDecoration(
+                                color: softAccentBg(ctx),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: borderLine(ctx)),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+                                    child: Text(
+                                      trLocale(
+                                        '快捷模板 (/)：点击插入',
+                                        'Quick template (/): tap to insert',
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: accentColor(ctx),
+                                      ),
+                                    ),
+                                  ),
+                                  for (final tpl in matches)
+                                    ListTile(
+                                      dense: true,
+                                      visualDensity: VisualDensity.compact,
+                                      title: Text(
+                                        tpl.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12),
+                                      ),
+                                      trailing: tpl.shortcut.isEmpty
+                                          ? null
+                                          : Text(
+                                              '/${tpl.shortcut}',
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontFamily: 'monospace',
+                                                color: muted,
+                                              ),
+                                            ),
+                                      onTap: () => _applySlashTemplate(tpl),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                         Row(
                           children: [
                             TextButton.icon(

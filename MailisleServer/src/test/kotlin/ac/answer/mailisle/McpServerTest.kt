@@ -19,6 +19,7 @@ import java.nio.file.Files
 class McpServerTest {
     companion object {
         private val dataDir = Files.createTempDirectory("mailisle-mcp-test-")
+        private val registerIpSeq = java.util.concurrent.atomic.AtomicInteger(10)
 
         @JvmStatic
         @DynamicPropertySource
@@ -37,10 +38,8 @@ class McpServerTest {
     @Autowired lateinit var secretVault: SecretVault
     @Autowired lateinit var mailCache: MailCache
 
-    private var registerIpSeq = 10
-
     private fun registerSession(username: String): String {
-        val ip = "10.0.1.${++registerIpSeq}"
+        val ip = "10.0.1.${registerIpSeq.incrementAndGet()}"
         val body = mvc.perform(
             post("/api/v1/auth/register")
                 .with { it.remoteAddr = ip; it }
@@ -106,11 +105,13 @@ class McpServerTest {
             "list_folders",
             "sync_folder",
             "read_attachment_text",
+            "read_thread",
+            "list_saved_searches",
             "create_draft",
             "create_reply_draft",
             "send_email",
         )
-        assertThat(anonToolNames).hasSize(18)
+        assertThat(anonToolNames).hasSize(20)
         assertThat(anonTools).allSatisfy { tool ->
             assertThat(tool.path("title").asText()).isNotBlank()
             val ann = tool.path("annotations")
@@ -857,5 +858,110 @@ class McpServerTest {
         mvc.perform(
             delete("/api/v1/saved-searches/$viewId").header("Authorization", "Bearer $alice"),
         ).andExpect(status().isOk)
+    }
+
+    @Test
+    fun `MCP read_thread and list_saved_searches work end-to-end with per-account isolation`() {
+        val sessionToken = registerSession("thread_user")
+        val ownerId = jdbc.queryForObject("SELECT id FROM app_owner WHERE username=?", String::class.java, "thread_user")!!
+        val now = System.currentTimeMillis()
+        val accId = "acc-thr-${java.util.UUID.randomUUID().toString().take(8)}"
+        jdbc.update(
+            """INSERT INTO mail_account(id,owner_id,name,email,provider_id,protocol,imap_host,imap_port,imap_security,smtp_host,smtp_port,smtp_security,username,auth_type,secret_cipher,identities_json,save_sent_copy,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,FALSE,?,?)""",
+            accId, ownerId, "Work", "me@acme.com", "custom", "IMAP_SMTP",
+            "imap.acme.com", 993, "TLS", "smtp.acme.com", 465, "TLS",
+            "me@acme.com", "PASSWORD", secretVault.encrypt("pw"), "[]", now, now,
+        )
+        // Save a Smart View
+        mvc.perform(
+            post("/api/v1/saved-searches")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"name":"Acme Invoices","query":"from:billing filename:pdf"}"""),
+        ).andExpect(status().isCreated)
+
+        val patRes = mvc.perform(
+            post("/api/v1/api-tokens")
+                .header("Authorization", "Bearer $sessionToken")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"name":"Thread AI","scopes":["read"]}"""),
+        ).andExpect(status().isCreated).andReturn().response.contentAsString
+        val pat = mapper.readTree(patRes).path("data").path("plainToken").asText()
+
+        // tools/list includes read_thread and list_saved_searches
+        val toolsRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $pat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val names = mapper.readTree(toolsRes).path("result").path("tools").map { it.path("name").asText() }
+        assertThat(names).contains("read_thread", "list_saved_searches")
+
+        // list_saved_searches returns the synced Smart View
+        val svRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $pat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_saved_searches","arguments":{}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val svText = mapper.readTree(svRes).path("result").path("content")[0].path("text").asText()
+        assertThat(svText).contains("Acme Invoices").contains("from:billing filename:pdf")
+
+        // Insert a 2-message cached thread and verify read_thread returns both in chronological order
+        val loc1 = MessageLocator(accId, "INBOX", 1L, 101L)
+        val loc2 = MessageLocator(accId, "INBOX", 1L, 102L)
+        val codec = MessageIds(mapper)
+        val id1 = codec.encode(loc1)
+        val id2 = codec.encode(loc2)
+        val m1 = MessageSummary(
+            id = id1, accountId = accId, accountName = "Work", accountEmail = "me@acme.com",
+            folder = "INBOX", subject = "Q3 Architecture Plan",
+            from = MailAddress("alice@acme.com", "Alice"), to = listOf(MailAddress("me@acme.com", "Me")),
+            receivedAt = now - 60_000L, unread = false, starred = false, snippet = "First draft attached.",
+        )
+        val m2 = MessageSummary(
+            id = id2, accountId = accId, accountName = "Work", accountEmail = "me@acme.com",
+            folder = "INBOX", subject = "Re: Q3 Architecture Plan",
+            from = MailAddress("bob@acme.com", "Bob"), to = listOf(MailAddress("me@acme.com", "Me")),
+            receivedAt = now - 10_000L, unread = true, starred = false, snippet = "Looks great, approved!",
+        )
+        for ((m, body) in listOf(m1 to "First draft of Q3 plan.", m2 to "Looks great, approved!")) {
+            val cacheId = sha256(m.id)
+            val detail = MessageDetail(
+                summary = m,
+                to = m.to,
+                cc = emptyList(),
+                bodyText = body,
+                bodyHtml = null,
+                attachments = emptyList(),
+                contentVersion = MAIL_CONTENT_VERSION,
+            )
+            jdbc.update(
+                """INSERT INTO mail_cache(id,owner_id,account_id,conversation_id,received_at,outgoing,blind_copy,detached,search_ready,summary_json,detail_json,participants_json)
+                   VALUES(?,?,?,?,?,FALSE,FALSE,FALSE,FALSE,?,?,?)""",
+                cacheId, ownerId, accId, "conv-thr", m.receivedAt,
+                mapper.writeValueAsString(m), mapper.writeValueAsString(detail), "[]",
+            )
+            jdbc.update(
+                """INSERT INTO mail_membership(cache_id,owner_id,account_id,folder_key,folder_path,folder_role,locator_hash,locator_id,received_at,unread,starred)
+                   VALUES(?,?,?,?,?,'inbox',?,?,?,?,?)""",
+                cacheId, ownerId, accId, sha256("INBOX"), "INBOX", sha256(m.id), m.id, m.receivedAt, m.unread, m.starred,
+            )
+        }
+
+        val threadRes = mvc.perform(
+            post("/api/v1/mcp")
+                .header("Authorization", "Bearer $pat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_thread","arguments":{"id":"$id2"}}}"""),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        val threadJson = mapper.readTree(mapper.readTree(threadRes).path("result").path("content")[0].path("text").asText())
+        assertThat(threadJson.path("threadSubject").asText()).isEqualTo("Q3 Architecture Plan")
+        assertThat(threadJson.path("messageCount").asInt()).isEqualTo(2)
+        val msgs = threadJson.path("messages")
+        assertThat(msgs[0].path("bodyText").asText()).contains("First draft of Q3 plan.")
+        assertThat(msgs[1].path("bodyText").asText()).contains("Looks great, approved!")
     }
 }

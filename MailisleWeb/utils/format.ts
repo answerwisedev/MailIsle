@@ -287,3 +287,53 @@ export function mentionsForgottenAttachment(
   if (!combined) return false
   return ATTACHMENT_INTENT_RE.test(combined)
 }
+
+const CONSUMER_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com',
+  'icloud.com', 'me.com', 'mac.com', 'qq.com', 'foxmail.com', '163.com', '126.com',
+  'yeah.net', 'sina.com', 'sohu.com', 'aliyun.com', 'yahoo.com', 'yahoo.co.jp',
+  'proton.me', 'protonmail.com', 'fastmail.com', 'zoho.com', 'gmx.com', 'aol.com'
+])
+
+function emailDomain(raw: string): string | null {
+  const cleaned = (raw || '').trim().toLowerCase()
+  const at = cleaned.lastIndexOf('@')
+  if (at <= 0 || at >= cleaned.length - 1) return null
+  const domain = cleaned.slice(at + 1).replace(/[>\s,;]+$/g, '')
+  return domain.includes('.') ? domain : null
+}
+
+/**
+ * When sending from a custom / organization domain, detects recipients whose domain
+ * differs from the sender domain. Personal freemail domains return empty so normal
+ * personal mail is never cluttered with warnings.
+ */
+export function detectExternalRecipients(
+  fromEmail: string,
+  recipients: string[]
+): { count: number; domains: string[] } {
+  const ownDomain = emailDomain(fromEmail)
+  if (!ownDomain || CONSUMER_EMAIL_DOMAINS.has(ownDomain)) {
+    return { count: 0, domains: [] }
+  }
+  const externalDomains = new Set<string>()
+  let count = 0
+  for (const addr of recipients) {
+    const d = emailDomain(addr)
+    if (!d || d === ownDomain) continue
+    count++
+    externalDomains.add(d)
+  }
+  return { count, domains: Array.from(externalDomains) }
+}
+
+const SLASH_TEMPLATE_RE = /(?:^|[\s\n])\/([^\s/]{0,30})$/
+
+/**
+ * Extracts a trailing `/keyword` slash-template query from the compose body,
+ * or returns null when the user is not currently invoking a slash template.
+ */
+export function extractSlashTemplateQuery(bodyText: string): string | null {
+  const match = SLASH_TEMPLATE_RE.exec(bodyText || '')
+  return match ? match[1].toLowerCase() : null
+}
