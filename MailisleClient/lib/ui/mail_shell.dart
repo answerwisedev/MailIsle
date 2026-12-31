@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../models.dart';
 import '../offline_outbox.dart';
+import '../platform/desktop_keyboard.dart';
 import '../platform/desktop_notifications.dart';
 import '../platform/desktop_update_checker.dart';
 import 'account_dialog.dart';
@@ -64,6 +66,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   double _listPaneWidth = 396;
   final _translateSignal = ValueNotifier<int>(0);
   final _shellFocus = FocusNode();
+  DateTime? _lastPrimaryPointerDownAt;
+  Offset? _lastPrimaryPointerDownPos;
+  DateTime? _suppressSingleKeyUntil;
   int _lastDesktopBadge = -1;
   DesktopUpdateInfo? _availableUpdate;
   Timer? _syncTimer;
@@ -1592,6 +1597,41 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     return null;
   }
 
+  void _recordPrimaryPointerDown(PointerDownEvent event) {
+    final isPrimary =
+        event.buttons == 0 || (event.buttons & kPrimaryButton) != 0;
+    if (!isPrimary) return;
+    final now = DateTime.now();
+    final prevAt = _lastPrimaryPointerDownAt;
+    final prevPos = _lastPrimaryPointerDownPos;
+    if (prevAt != null &&
+        prevPos != null &&
+        now.difference(prevAt) <= const Duration(milliseconds: 500) &&
+        (event.position - prevPos).distance <= 24.0) {
+      // Third-party Windows text-capture / dictionary tools commonly inject a
+      // synthetic Ctrl+C right after a double-click; briefly suppress bare
+      // single-key shortcuts so a missed Ctrl modifier can never open Compose.
+      _suppressSingleKeyUntil = now.add(const Duration(milliseconds: 750));
+      _lastPrimaryPointerDownAt = null;
+      _lastPrimaryPointerDownPos = null;
+      return;
+    }
+    _lastPrimaryPointerDownAt = now;
+    _lastPrimaryPointerDownPos = event.position;
+  }
+
+  void _openShortcutsDialog(AppState state) {
+    unawaited(
+      showKeyboardShortcutsDialog(
+        context,
+        localeCode: state.localeCode,
+        singleKeyEnabled: state.singleKeyShortcuts,
+        onToggleSingleKey: (enabled) =>
+            unawaited(state.setSingleKeyShortcuts(enabled)),
+      ),
+    );
+  }
+
   KeyEventResult _handleShellKeyEvent(
     KeyEvent event,
     AppState state,
@@ -1603,11 +1643,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
     }
     final key = event.logicalKey;
     final hw = HardwareKeyboard.instance;
-    final hasMetaOrCtrl = hw.isMetaPressed || hw.isControlPressed;
+    final hasMetaOrCtrl =
+        hw.isMetaPressed ||
+        hw.isControlPressed ||
+        isNativeControlOrMetaPressed();
     final hasShift = hw.isShiftPressed;
-    final hasAlt = hw.isAltPressed;
+    final hasAlt = hw.isAltPressed || isNativeAltPressed();
 
-    // Modifier shortcuts work even when search is focused.
+    // Modifier shortcuts work even when search is focused or single-key mode is off.
     if (hasMetaOrCtrl && !hasAlt) {
       if (key == LogicalKeyboardKey.keyN) {
         if (state.accounts.isNotEmpty) unawaited(showCompose(context));
@@ -1618,9 +1661,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.slash) {
-        unawaited(
-          showKeyboardShortcutsDialog(context, localeCode: state.localeCode),
-        );
+        _openShortcutsDialog(state);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -1652,14 +1693,56 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
 
-    // Never hijack single-key shortcuts when typing inside any text field.
+    // Never hijack shortcuts when typing inside any text field or holding Alt.
     if (isTextInputFocused() || hasAlt) return KeyEventResult.ignored;
+
+    final visible = _filteredMessages(state);
+
+    // Arrow navigation and Delete/Backspace always work even when single-key
+    // letter shortcuts are disabled.
+    if (!hasShift && visible.isNotEmpty) {
+      if (key == LogicalKeyboardKey.arrowDown) {
+        final currentIdx = visible.indexWhere(
+          (m) => m.id == state.selectedMessageId,
+        );
+        final nextIdx = currentIdx < 0
+            ? 0
+            : (currentIdx + 1).clamp(0, visible.length - 1);
+        _open(visible[nextIdx], wide);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        final currentIdx = visible.indexWhere(
+          (m) => m.id == state.selectedMessageId,
+        );
+        final prevIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
+        _open(visible[prevIdx], wide);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.backspace ||
+          key == LogicalKeyboardKey.delete) {
+        final active = _activeMessage(state, visible);
+        if (active != null) {
+          unawaited(_trashRow(state, active, wide: wide, visible: visible));
+          return KeyEventResult.handled;
+        }
+      }
+    }
+
+    // Single-key shortcuts are opt-in and guarded against synthetic Ctrl+C /
+    // control chars / post-double-click bursts from Windows text-capture tools.
+    if (!state.singleKeyShortcuts) return KeyEventResult.ignored;
+    if (isDisallowedSingleKeyCharacter(event.character)) {
+      return KeyEventResult.ignored;
+    }
+    final suppressUntil = _suppressSingleKeyUntil;
+    if (suppressUntil != null && DateTime.now().isBefore(suppressUntil)) {
+      return KeyEventResult.ignored;
+    }
 
     if (event.character == '?' ||
         (hasShift && key == LogicalKeyboardKey.slash)) {
-      unawaited(
-        showKeyboardShortcutsDialog(context, localeCode: state.localeCode),
-      );
+      _openShortcutsDialog(state);
       return KeyEventResult.handled;
     }
     if (hasShift && key == LogicalKeyboardKey.keyR) {
@@ -1679,10 +1762,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
 
-    final visible = _filteredMessages(state);
     if (visible.isEmpty) return KeyEventResult.ignored;
 
-    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.keyJ) {
+    if (key == LogicalKeyboardKey.keyJ) {
       final currentIdx = visible.indexWhere(
         (m) => m.id == state.selectedMessageId,
       );
@@ -1692,7 +1774,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       _open(visible[nextIdx], wide);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.keyK) {
+    if (key == LogicalKeyboardKey.keyK) {
       final currentIdx = visible.indexWhere(
         (m) => m.id == state.selectedMessageId,
       );
@@ -1709,10 +1791,6 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         _advanceAfterRemoval(state, active, visible, wide);
         _scheduleSwipeArchive(state, active);
       }
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.backspace || key == LogicalKeyboardKey.delete) {
-      unawaited(_trashRow(state, active, wide: wide, visible: visible));
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyS) {
@@ -1900,11 +1978,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                     ),
                   if (sidebar)
                     IconButton(
-                      onPressed: () => unawaited(
-                        showKeyboardShortcutsDialog(context, localeCode: lc),
-                      ),
+                      onPressed: () => _openShortcutsDialog(state),
                       icon: const Icon(Icons.keyboard_alt_outlined),
-                      tooltip: t('键盘快捷键 (?)', 'Keyboard shortcuts (?)'),
+                      tooltip: t('键盘快捷键', 'Keyboard shortcuts'),
                     ),
                   if (view.accounts.isNotEmpty)
                     IconButton(
@@ -2057,8 +2133,8 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                                         'Select a message to read',
                                       ),
                                       detail: t(
-                                        '从左侧选择邮件，或按 J / K 键盘切换，按 ? 查看快捷键。',
-                                        'Pick an email, press J / K to navigate, or ? for shortcuts.',
+                                        '从左侧选择邮件，或按 ↑ / ↓ 键盘切换，点顶部键盘图标查看快捷键。',
+                                        'Pick an email, press ↑ / ↓ to navigate, or open keyboard shortcuts.',
                                       ),
                                     )
                                   : _detail!,
@@ -2073,11 +2149,14 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
           ],
         );
         final effectiveSidebarWidth = _sidebarWidth.clamp(180.0, 340.0);
-        return Focus(
-          focusNode: _shellFocus,
-          autofocus: true,
-          onKeyEvent: (_, event) => _handleShellKeyEvent(event, state, wide),
-          child: Scaffold(
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _recordPrimaryPointerDown,
+          child: Focus(
+            focusNode: _shellFocus,
+            autofocus: true,
+            onKeyEvent: (_, event) => _handleShellKeyEvent(event, state, wide),
+            child: Scaffold(
             drawer: sidebar
                 ? null
                 : Drawer(
@@ -2124,6 +2203,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
                   )
                 : null,
           ),
+        ),
         );
       },
     );

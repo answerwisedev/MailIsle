@@ -234,6 +234,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
       :themeMode,
       :localeCode,
       :homeMode,
+      :singleKeyShortcuts,
     ) = context.select(
       (AppState state) => (
         accounts: state.accounts,
@@ -242,6 +243,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         themeMode: state.themeMode,
         localeCode: state.localeCode,
         homeMode: state.homeMode,
+        singleKeyShortcuts: state.singleKeyShortcuts,
       ),
     );
     String t(String zh, String en) => trCode(localeCode, zh, en);
@@ -487,6 +489,45 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     label: Text(t('后台推送与通知', 'Push & Notifications')),
                   ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              Material(
+                color: Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  side: BorderSide(color: borderLine(context)),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SwitchListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 2,
+                  ),
+                  title: Text(
+                    t(
+                      '单键快捷键（C / R / E / J / K 等）',
+                      'Single-key shortcuts (C / R / E / J / K)',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    t(
+                      '默认关闭以避免与划词取词工具或输入法冲突；Ctrl/⌘ 组合键、方向键和 Delete 始终可用。',
+                      'Off by default to avoid conflicts with text-capture tools or IMEs; Ctrl/⌘, arrow keys, and Delete always work.',
+                    ),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: mutedColor(context),
+                    ),
+                  ),
+                  value: singleKeyShortcuts,
+                  onChanged: (value) =>
+                      unawaited(state.setSingleKeyShortcuts(value)),
+                ),
               ),
               const SizedBox(height: 24),
               const Divider(),

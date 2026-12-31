@@ -153,7 +153,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     }
     return
   }
-  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return
+  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return
+  if ((window.getSelection()?.toString() || '').trim().length > 0) return
 
   if (e.key === '?') {
     e.preventDefault()

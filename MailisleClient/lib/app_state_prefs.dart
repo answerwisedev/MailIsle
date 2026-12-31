@@ -80,6 +80,16 @@ extension AppStatePrefsAndFolders on AppState {
     await storage.setPreference('ui_compact_list', value ? '1' : '0');
   }
 
+  Future<void> setSingleKeyShortcuts(bool value) async {
+    if (singleKeyShortcuts == value) return;
+    singleKeyShortcuts = value;
+    _notify();
+    await storage.setPreference(
+      'ui_single_key_shortcuts',
+      value ? '1' : '0',
+    );
+  }
+
   Future<void> setReaderFontScale(double value) async {
     final next = value.clamp(0.85, 1.4);
     if ((readerFontScale - next).abs() < 0.001) return;

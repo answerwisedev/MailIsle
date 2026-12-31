@@ -107,6 +107,7 @@ class AppState extends ChangeNotifier {
       homeMode = 'mail';
   ThemeMode themeMode = ThemeMode.system;
   bool compactList = false;
+  bool singleKeyShortcuts = false;
   double readerFontScale = 1.0;
   String? error, selectedAccountId, selectedMessageId;
   List<MailAccount> accounts = [];
@@ -400,6 +401,7 @@ class AppState extends ChangeNotifier {
         storage.preference('ui_home_mode'),
         storage.preference('ui_compact_list'),
         storage.preference('ui_reader_font_scale'),
+        storage.preference('ui_single_key_shortcuts'),
       ]);
       themeMode = switch (session[2]) {
         'dark' => ThemeMode.dark,
@@ -418,6 +420,7 @@ class AppState extends ChangeNotifier {
       if (savedFontScale != null) {
         readerFontScale = savedFontScale.clamp(0.85, 1.4);
       }
+      singleKeyShortcuts = session[7] == '1' || session[7] == 'true';
       api.token = session[0];
       final savedOwner = session[1];
       if (api.token != null && savedOwner != null) {

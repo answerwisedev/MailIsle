@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mailisle/app_state.dart';
+import 'package:mailisle/platform/desktop_keyboard.dart';
+import 'package:mailisle/ui/compose_dialog.dart';
 import 'package:mailisle/ui/desktop_efficiency.dart';
 import 'package:mailisle/ui/mail_shell.dart';
 import 'package:provider/provider.dart';
@@ -30,6 +32,7 @@ void main() {
       );
       await state.start();
       await state.authenticate('tester', 'test-password-long');
+      await state.setSingleKeyShortcuts(true);
       await state.loadInbox();
 
       await tester.pumpWidget(
@@ -112,6 +115,7 @@ void main() {
       );
       await state.start();
       await state.authenticate('tester', 'test-password-long');
+      await state.setSingleKeyShortcuts(true);
       await state.loadInbox();
 
       await tester.pumpWidget(
@@ -183,6 +187,7 @@ void main() {
       );
       await state.start();
       await state.authenticate('tester', 'test-password-long');
+      await state.setSingleKeyShortcuts(true);
       await state.loadInbox();
 
       await tester.pumpWidget(
@@ -261,6 +266,7 @@ void main() {
       );
       await state.start();
       await state.authenticate('tester', 'test-password-long');
+      await state.setSingleKeyShortcuts(true);
       await state.loadInbox();
 
       await tester.pumpWidget(
@@ -308,6 +314,92 @@ void main() {
       expect(calls, contains('PATCH /api/v1/messages/msg-2/snooze'));
       expect(state.activeSnoozedCount, 1);
       expect(find.text('稍后提醒 (1)'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Single-key shortcuts default off to prevent Windows double-click compose popup, and guard synthetic Ctrl+C even when enabled',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        debugNativeControlOrMetaOverride = null;
+        debugNativeAltOverride = null;
+      });
+
+      final state = testState(
+        withAccount: true,
+        onInboxMessage: (_) async => jsonResponse(incomingDetailJson),
+      );
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Default state: single-key shortcuts are OFF, so bare 'C' never opens Compose
+      expect(state.singleKeyShortcuts, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsNothing);
+
+      // ArrowDown still works out of the box when single-key shortcuts are OFF
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(state.selectedMessageId, 'opaque-id');
+
+      // Ctrl+N still opens Compose out of the box
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsOneWidget);
+      await tester.tap(find.byTooltip('保存草稿并关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsNothing);
+
+      // 2. Enable single-key shortcuts via the Keyboard Shortcuts dialog switch
+      await tester.tap(find.byIcon(Icons.keyboard_alt_outlined));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      expect(state.singleKeyShortcuts, isTrue);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+
+      // 3. Double-clicking an email list item followed by synthetic keyC (as
+      //    injected by Windows text-capture tools sending Ctrl+C) must NOT open Compose
+      final rowCenter = tester.getCenter(find.text('跨平台邮件测试').first);
+      await tester.tapAt(rowCenter);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(rowCenter);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsNothing);
+
+      // 4. Even outside the post-double-click window, native Win32 Ctrl state
+      //    blocks bare 'C' from opening Compose
+      await tester.pump(const Duration(milliseconds: 800));
+      debugNativeControlOrMetaOverride = true;
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsNothing);
+      debugNativeControlOrMetaOverride = null;
+
+      // 5. Control-character & non-ASCII IME helper checks
+      expect(isDisallowedSingleKeyCharacter('\x03'), isTrue);
+      expect(isDisallowedSingleKeyCharacter('的'), isTrue);
+      expect(isDisallowedSingleKeyCharacter('c'), isFalse);
+      expect(isDisallowedSingleKeyCharacter(null), isFalse);
     },
   );
 }

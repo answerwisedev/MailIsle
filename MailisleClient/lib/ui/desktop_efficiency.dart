@@ -75,10 +75,20 @@ class _SplitPaneHandleState extends State<SplitPaneHandle> {
   }
 }
 
+/// Returns true when [character] represents a control character (such as
+/// `\x03` produced by Windows synthetic `Ctrl+C`) or non-ASCII IME text that
+/// must never fire a bare ASCII single-key shortcut.
+bool isDisallowedSingleKeyCharacter(String? character) {
+  if (character == null || character.isEmpty) return false;
+  return character.codeUnits.any((c) => c < 0x20 || c >= 0x7f);
+}
+
 /// Keyboard shortcuts cheat sheet modal (triggered via `?` or Cmd/Ctrl+/).
 Future<void> showKeyboardShortcutsDialog(
   BuildContext context, {
   required String localeCode,
+  bool? singleKeyEnabled,
+  ValueChanged<bool>? onToggleSingleKey,
 }) {
   String t(String zh, String en) => trCode(localeCode, zh, en);
   final sections = <({String title, List<({List<String> keys, String desc})> items})>[
@@ -116,88 +126,140 @@ Future<void> showKeyboardShortcutsDialog(
     ),
   ];
 
+  var singleKeyOn = singleKeyEnabled ?? false;
   return showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: Row(
-        children: [
-          Icon(Icons.keyboard_alt_outlined, size: 22, color: accentColor(dialogContext)),
-          const SizedBox(width: 10),
-          Text(t('键盘快捷键', 'Keyboard Shortcuts')),
-        ],
-      ),
-      content: SizedBox(
-        width: 460,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final section in sections) ...[
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 8),
-                  child: Text(
-                    section.title,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: accentColor(dialogContext),
-                    ),
-                  ),
-                ),
-                for (final item in section.items)
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              Icons.keyboard_alt_outlined,
+              size: 22,
+              color: accentColor(dialogContext),
+            ),
+            const SizedBox(width: 10),
+            Text(t('键盘快捷键', 'Keyboard Shortcuts')),
+          ],
+        ),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (onToggleSingleKey != null) ...[
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 5),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.desc,
-                            style: const TextStyle(fontSize: 13),
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Material(
+                      color: subtleBg(dialogContext),
+                      shape: RoundedRectangleBorder(
+                        side: BorderSide(color: borderLine(dialogContext)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: SwitchListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 2,
+                        ),
+                        title: Text(
+                          t(
+                            '启用单键快捷键（C / R / E / J / K 等）',
+                            'Enable single-key shortcuts (C / R / E / J / K)',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        Wrap(
-                          spacing: 6,
-                          children: [
-                            for (final key in item.keys)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: chipBg(dialogContext),
-                                  border: Border.all(
-                                    color: borderLine(dialogContext),
-                                  ),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  key,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    fontFamily: 'monospace',
-                                    color: inkColor(dialogContext),
-                                  ),
-                                ),
-                              ),
-                          ],
+                        subtitle: Text(
+                          t(
+                            '默认关闭以避免与划词取词工具或输入法冲突；Ctrl/⌘ 组合键、方向键和 Delete 始终可用。',
+                            'Off by default to avoid conflicts with text-capture tools or IMEs; Ctrl/⌘, arrow keys, and Delete always work.',
+                          ),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: mutedColor(dialogContext),
+                          ),
                         ),
-                      ],
+                        value: singleKeyOn,
+                        onChanged: (next) {
+                          setDialogState(() => singleKeyOn = next);
+                          onToggleSingleKey(next);
+                        },
+                      ),
                     ),
                   ),
+                ],
+                for (final section in sections) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 8),
+                    child: Text(
+                      section.title,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: accentColor(dialogContext),
+                      ),
+                    ),
+                  ),
+                  for (final item in section.items)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.desc,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              for (final key in item.keys)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: chipBg(dialogContext),
+                                    border: Border.all(
+                                      color: borderLine(dialogContext),
+                                    ),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    key,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      fontFamily: 'monospace',
+                                      color: inkColor(dialogContext),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(t('知道了', 'Done')),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext),
-          child: Text(t('知道了', 'Done')),
-        ),
-      ],
     ),
   );
 }
