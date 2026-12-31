@@ -690,4 +690,119 @@ void main() {
       expect(extractSlashTemplateQuery('https://mailisle.com/docs'), isNull);
     },
   );
+
+  testWidgets(
+    'Sidebar right-click menus support Mark All Read, New Folder, and Delete Custom Folder',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final state = testState(
+        withAccount: true,
+        onFolderList: (_) async => jsonResponse([
+          {'path': 'INBOX', 'name': '收件箱', 'role': 'inbox', 'inTrash': false},
+          {'path': 'Archive', 'name': '归档', 'role': 'archive', 'inTrash': false},
+          {'path': 'Projects', 'name': '项目资料', 'role': null, 'inTrash': false},
+          {'path': 'Trash', 'name': '垃圾箱', 'role': 'trash', 'inTrash': true},
+        ]),
+        onMailAction: (request) async {
+          if (request.url.path.endsWith('/conversations/seen')) {
+            return jsonResponse({'marked': 1, 'remaining': 0, 'failures': []});
+          }
+          return jsonResponse(true);
+        },
+      );
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Right-click Unified Inbox -> shows Mark All Read & Refresh
+      final unifiedTile = find.text('统一收件箱').first;
+      await tester.tapAt(
+        tester.getCenter(unifiedTile),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('一键全部已读'), findsOneWidget);
+      expect(find.text('刷新收件箱'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // 2. Select mailbox so folders load, then right-click Mailbox row -> New Folder
+      final mailboxTile = find
+          .descendant(
+            of: find.byType(ListTile),
+            matching: find.text(state.accounts.first.name),
+          )
+          .first;
+      await tester.tap(mailboxTile);
+      await tester.pumpAndSettle();
+      await tester.tapAt(
+        tester.getCenter(mailboxTile),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('此邮箱一键已读'), findsOneWidget);
+      expect(find.text('新建文件夹…'), findsOneWidget);
+      expect(find.text('编辑邮箱设置…'), findsOneWidget);
+      await tester.tap(find.text('新建文件夹…'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == '输入文件夹名称',
+        ),
+        'Invoices',
+      );
+      await tester.tap(find.text('创建'));
+      await tester.pumpAndSettle();
+      expect(
+        state.folders.any((f) => f['name'] == 'Invoices'),
+        isTrue,
+      );
+
+      // 3. Right-click custom folder '项目资料' -> Delete Folder removes it
+      final customFolder = find.text('项目资料');
+      await tester.ensureVisible(customFolder);
+      await tester.pumpAndSettle();
+      expect(customFolder, findsOneWidget);
+      await tester.tapAt(
+        tester.getCenter(customFolder),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('此文件夹一键已读'), findsOneWidget);
+      expect(find.text('删除文件夹…'), findsOneWidget);
+      await tester.tap(find.text('删除文件夹…'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(
+        state.folders.any((f) => f['path'] == 'Projects'),
+        isFalse,
+      );
+
+      // 4. Right-click Trash folder -> exposes Empty Trash (and not Delete Folder)
+      final trashFolder = find.text('垃圾箱');
+      await tester.ensureVisible(trashFolder);
+      await tester.pumpAndSettle();
+      expect(trashFolder, findsOneWidget);
+      await tester.tapAt(
+        tester.getCenter(trashFolder),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('清空垃圾箱…'), findsOneWidget);
+      expect(find.text('删除文件夹…'), findsNothing);
+    },
+  );
 }

@@ -84,40 +84,49 @@ extension _MailShellNavigation on _MailShellState {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Column(
             children: [
-              ListTile(
-                selected:
-                    state.selectedAccountId == null &&
-                    !_starredOnly &&
-                    _search.text.trim().toLowerCase() != 'in:sent',
-                selectedTileColor: selectedTileBg(context),
-                selectedColor: accentColor(context),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                leading: const Icon(Icons.all_inbox_outlined, size: 21),
-                title: Text(
-                  trCode(state.localeCode, '统一收件箱', 'Unified Inbox'),
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+              GestureDetector(
+                onSecondaryTapDown: (details) => unawaited(
+                  _showUnifiedInboxContextMenu(
+                    state,
+                    details.globalPosition,
+                    drawer: drawer,
                   ),
                 ),
-                trailing: _unreadBadge(
-                  context,
-                  null,
+                child: ListTile(
                   selected:
                       state.selectedAccountId == null &&
                       !_starredOnly &&
                       _search.text.trim().toLowerCase() != 'in:sent',
+                  selectedTileColor: selectedTileBg(context),
+                  selectedColor: accentColor(context),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: const Icon(Icons.all_inbox_outlined, size: 21),
+                  title: Text(
+                    trCode(state.localeCode, '统一收件箱', 'Unified Inbox'),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  trailing: _unreadBadge(
+                    context,
+                    null,
+                    selected:
+                        state.selectedAccountId == null &&
+                        !_starredOnly &&
+                        _search.text.trim().toLowerCase() != 'in:sent',
+                  ),
+                  onTap: () {
+                    _clearFilters(state);
+                    state.selectMailbox(null);
+                    if (_shouldQueryUnread(state)) {
+                      unawaited(_loadUnreadInbox(state));
+                    }
+                    if (drawer) Navigator.pop(context);
+                  },
                 ),
-                onTap: () {
-                  _clearFilters(state);
-                  state.selectMailbox(null);
-                  if (_shouldQueryUnread(state)) {
-                    unawaited(_loadUnreadInbox(state));
-                  }
-                  if (drawer) Navigator.pop(context);
-                },
               ),
               if (state.accounts.isNotEmpty) ...[
                 ListTile(
@@ -220,79 +229,100 @@ extension _MailShellNavigation on _MailShellState {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             children: [
               ...state.accounts.map(
-                (a) => ListTile(
-                  selected: state.selectedAccountId == a.id,
-                  selectedColor: accentColor(context),
-                  selectedTileColor: selectedTileBg(context),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  leading: CircleAvatar(
-                    radius: 13,
-                    backgroundColor: chipBg(context),
-                    child: Text(
-                      a.name.characters.first,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: accentColor(context),
-                      ),
+                (a) => GestureDetector(
+                  onSecondaryTapDown: (details) => unawaited(
+                    _showMailboxContextMenu(
+                      state,
+                      a,
+                      details.globalPosition,
+                      drawer: drawer,
                     ),
                   ),
-                  title: Text(a.name, style: const TextStyle(fontSize: 13)),
-                  subtitle: Text(
-                    a.email,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10, color: muted),
-                  ),
-                  trailing: _unreadBadge(
-                    context,
-                    a.id,
+                  child: ListTile(
                     selected: state.selectedAccountId == a.id,
+                    selectedColor: accentColor(context),
+                    selectedTileColor: selectedTileBg(context),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    leading: CircleAvatar(
+                      radius: 13,
+                      backgroundColor: chipBg(context),
+                      child: Text(
+                        a.name.characters.first,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: accentColor(context),
+                        ),
+                      ),
+                    ),
+                    title: Text(a.name, style: const TextStyle(fontSize: 13)),
+                    subtitle: Text(
+                      a.email,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10, color: muted),
+                    ),
+                    trailing: _unreadBadge(
+                      context,
+                      a.id,
+                      selected: state.selectedAccountId == a.id,
+                    ),
+                    onTap: () {
+                      _resetSearch();
+                      state.selectMailbox(a.id);
+                      if (_shouldQueryUnread(state)) {
+                        unawaited(_loadUnreadInbox(state));
+                      }
+                      if (drawer) Navigator.pop(context);
+                    },
                   ),
-                  onTap: () {
-                    _resetSearch();
-                    state.selectMailbox(a.id);
-                    if (_shouldQueryUnread(state)) {
-                      unawaited(_loadUnreadInbox(state));
-                    }
-                    if (drawer) Navigator.pop(context);
-                  },
                 ),
               ),
               if (state.selectedAccountId != null)
                 ...state.folders
                     .where((f) => f['path'] != 'INBOX')
                     .map(
-                      (f) => ListTile(
-                        dense: true,
-                        contentPadding: const EdgeInsets.only(
-                          left: 32,
-                          right: 8,
+                      (f) => GestureDetector(
+                        onSecondaryTapDown: (details) => unawaited(
+                          _showFolderContextMenu(
+                            state,
+                            state.selectedAccountId!,
+                            f,
+                            details.globalPosition,
+                            drawer: drawer,
+                          ),
                         ),
-                        leading: Icon(
-                          f['inTrash'] == true
-                              ? Icons.delete_outline
-                              : Icons.folder_outlined,
-                          size: 17,
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.only(
+                            left: 32,
+                            right: 8,
+                          ),
+                          leading: Icon(
+                            f['inTrash'] == true
+                                ? Icons.delete_outline
+                                : Icons.folder_outlined,
+                            size: 17,
+                          ),
+                          title: Text(
+                            f['name'],
+                            style: const TextStyle(fontSize: 12),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          selected: state.folder == f['path'],
+                          onTap: () {
+                            _resetSearch();
+                            state.selectMailbox(
+                              state.selectedAccountId,
+                              f['path'],
+                            );
+                            if (_shouldQueryUnread(state)) {
+                              unawaited(_loadUnreadInbox(state));
+                            }
+                            if (drawer) Navigator.pop(context);
+                          },
                         ),
-                        title: Text(
-                          f['name'],
-                          style: const TextStyle(fontSize: 12),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        selected: state.folder == f['path'],
-                        onTap: () {
-                          _resetSearch();
-                          state.selectMailbox(
-                            state.selectedAccountId,
-                            f['path'],
-                          );
-                          if (_shouldQueryUnread(state)) {
-                            unawaited(_loadUnreadInbox(state));
-                          }
-                          if (drawer) Navigator.pop(context);
-                        },
                       ),
                     ),
               if (state.selectedAccountId != null)
@@ -592,16 +622,419 @@ extension _MailShellNavigation on _MailShellState {
     }
   }
 
+  Future<void> _showUnifiedInboxContextMenu(
+    AppState state,
+    Offset globalPosition, {
+    bool drawer = false,
+  }) async {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        globalPosition.dx,
+        globalPosition.dy,
+        globalPosition.dx + 1,
+        globalPosition.dy + 1,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'markAllRead',
+          enabled: state.accounts.isNotEmpty && !_markingAllRead,
+          child: Row(
+            children: [
+              const Icon(Icons.done_all_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('一键全部已读', 'Mark all as read')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'refresh',
+          child: Row(
+            children: [
+              const Icon(Icons.refresh_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('刷新收件箱', 'Refresh inbox')),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (drawer) Navigator.pop(context);
+    if (action == 'markAllRead') {
+      await _markScopedAllRead(
+        state,
+        accountId: null,
+        scopeName: t('统一收件箱', 'Unified Inbox'),
+      );
+    } else if (action == 'refresh') {
+      _clearFilters(state);
+      if (state.selectedAccountId != null || state.folder != 'INBOX') {
+        state.selectMailbox(null);
+      } else {
+        unawaited(state.loadInbox().catchError((_) {}));
+      }
+    }
+  }
+
+  Future<void> _showMailboxContextMenu(
+    AppState state,
+    MailAccount account,
+    Offset globalPosition, {
+    bool drawer = false,
+  }) async {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        globalPosition.dx,
+        globalPosition.dy,
+        globalPosition.dx + 1,
+        globalPosition.dy + 1,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'markAllRead',
+          enabled: !_markingAllRead,
+          child: Row(
+            children: [
+              const Icon(Icons.done_all_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('此邮箱一键已读', 'Mark mailbox as read')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'newFolder',
+          child: Row(
+            children: [
+              const Icon(Icons.create_new_folder_outlined, size: 18),
+              const SizedBox(width: 10),
+              Text(t('新建文件夹…', 'New folder…')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'refresh',
+          child: Row(
+            children: [
+              const Icon(Icons.refresh_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('刷新此邮箱', 'Refresh mailbox')),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'edit',
+          child: Row(
+            children: [
+              const Icon(Icons.settings_outlined, size: 18),
+              const SizedBox(width: 10),
+              Text(t('编辑邮箱设置…', 'Mailbox settings…')),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (drawer) Navigator.pop(context);
+    switch (action) {
+      case 'markAllRead':
+        await _markScopedAllRead(
+          state,
+          accountId: account.id,
+          scopeName: account.name,
+        );
+      case 'newFolder':
+        await _createFolder(state, account.id);
+      case 'refresh':
+        _resetSearch();
+        if (state.selectedAccountId != account.id || state.folder != 'INBOX') {
+          state.selectMailbox(account.id);
+        } else {
+          unawaited(state.loadInbox().catchError((_) {}));
+        }
+      case 'edit':
+        await showAccountDialog(context, account: account);
+    }
+  }
+
+  Future<void> _showFolderContextMenu(
+    AppState state,
+    String accountId,
+    Json folder,
+    Offset globalPosition, {
+    bool drawer = false,
+  }) async {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final folderPath = (folder['path'] as String?) ?? '';
+    final folderName = (folder['name'] as String?) ?? folderPath;
+    final inTrash = folder['inTrash'] == true;
+    final role = (folder['role'] as String?)?.trim();
+    final canDeleteFolder =
+        folderPath.isNotEmpty &&
+        folderPath.toUpperCase() != 'INBOX' &&
+        !inTrash &&
+        (role == null || role.isEmpty);
+
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        globalPosition.dx,
+        globalPosition.dy,
+        globalPosition.dx + 1,
+        globalPosition.dy + 1,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'markFolderRead',
+          enabled: !_markingAllRead,
+          child: Row(
+            children: [
+              const Icon(Icons.done_all_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('此文件夹一键已读', 'Mark folder as read')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'refresh',
+          child: Row(
+            children: [
+              const Icon(Icons.refresh_rounded, size: 18),
+              const SizedBox(width: 10),
+              Text(t('刷新此文件夹', 'Refresh folder')),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'newFolder',
+          child: Row(
+            children: [
+              const Icon(Icons.create_new_folder_outlined, size: 18),
+              const SizedBox(width: 10),
+              Text(t('新建文件夹…', 'New folder…')),
+            ],
+          ),
+        ),
+        if (inTrash) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            value: 'emptyTrash',
+            enabled: !_batchBusy,
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.delete_sweep_outlined,
+                  size: 18,
+                  color: Color(0xFFB3261E),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  t('清空垃圾箱…', 'Empty Trash…'),
+                  style: const TextStyle(color: Color(0xFFB3261E)),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (canDeleteFolder) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            value: 'deleteFolder',
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.delete_outline,
+                  size: 18,
+                  color: Color(0xFFB3261E),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  t('删除文件夹…', 'Delete folder…'),
+                  style: const TextStyle(color: Color(0xFFB3261E)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (drawer) Navigator.pop(context);
+    switch (action) {
+      case 'markFolderRead':
+        if (state.selectedAccountId != accountId ||
+            state.folder != folderPath) {
+          _resetSearch();
+          state.selectMailbox(accountId, folderPath);
+          await state.loadInbox().catchError((_) {});
+          if (!mounted) return;
+        }
+        await _markAllInboxRead(state);
+      case 'refresh':
+        _resetSearch();
+        if (state.selectedAccountId != accountId ||
+            state.folder != folderPath) {
+          state.selectMailbox(accountId, folderPath);
+        } else {
+          unawaited(state.loadInbox().catchError((_) {}));
+        }
+      case 'newFolder':
+        await _createFolder(state, accountId);
+      case 'emptyTrash':
+        if (state.selectedAccountId != accountId ||
+            state.folder != folderPath) {
+          _resetSearch();
+          state.selectMailbox(accountId, folderPath);
+        }
+        await _emptyTrash(state);
+      case 'deleteFolder':
+        await _deleteFolder(state, accountId, folderPath, folderName);
+    }
+  }
+
+  Future<void> _markScopedAllRead(
+    AppState state, {
+    required String? accountId,
+    required String scopeName,
+  }) async {
+    if (_markingAllRead) return;
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final unreadTargets = state.messages
+        .where((m) => m.unread && (accountId == null || m.accountId == accountId))
+        .toList();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(t('全部标为已读？', 'Mark all as read?')),
+        content: Text(
+          unreadTargets.isNotEmpty
+              ? t(
+                  '将「$scopeName」中当前 ${unreadTargets.length} 封未读邮件（及收件箱未读会话）一键标为已读。',
+                  'Mark ${unreadTargets.length} unread message(s) in "$scopeName" as read.',
+                )
+              : t(
+                  '将「$scopeName」中全部未读邮件一键标为已读。',
+                  'Mark all unread messages in "$scopeName" as read.',
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(t('全部已读', 'Mark All Read')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    _update(() => _markingAllRead = true);
+    try {
+      var marked = 0;
+      var hasFailures = false;
+      if (unreadTargets.isNotEmpty &&
+          (accountId == null || state.selectedAccountId == accountId)) {
+        final res = await state.markInboxAllRead(unreadTargets);
+        marked = res.marked;
+        hasFailures = res.hasFailures;
+      } else {
+        final res = await state.markAllRead(accountId);
+        marked = res.marked;
+        hasFailures = res.hasFailures;
+        if (mounted &&
+            (accountId == null || state.selectedAccountId == accountId)) {
+          await state.loadInbox().catchError((_) {});
+        }
+      }
+      if (!mounted) return;
+      _handleDesktopNotifications(state);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            hasFailures
+                ? t(
+                    '已将 $marked 封邮件标为已读（部分邮箱同步有警告）',
+                    'Marked $marked message(s) as read (some mailboxes reported warnings)',
+                  )
+                : marked > 0
+                ? t('已将 $marked 封邮件标为已读', 'Marked $marked message(s) as read')
+                : t('所有邮件均已为已读状态', 'All messages are already read'),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) _update(() => _markingAllRead = false);
+    }
+  }
+
+  Future<void> _deleteFolder(
+    AppState state,
+    String accountId,
+    String path,
+    String name,
+  ) async {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(t('删除文件夹？', 'Delete folder?')),
+        content: Text(
+          t(
+            '确认删除自定义文件夹「$name」？部分邮件服务商仅允许删除空文件夹。',
+            'Delete custom folder "$name"? Some providers only allow deleting empty folders.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(t('删除', 'Delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await state.deleteFolder(accountId, path);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(t('已删除文件夹「$name」', 'Deleted folder "$name"')),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _createFolder(AppState state, String accountId) async {
     final lc = state.localeCode;
-    final controller = TextEditingController();
+    var input = '';
     final name = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(trCode(lc, '新建文件夹', 'New Folder')),
         content: TextField(
-          controller: controller,
           autofocus: true,
+          onChanged: (v) => input = v,
+          onSubmitted: (v) => Navigator.pop(dialogContext, v.trim()),
           decoration: InputDecoration(
             hintText: trCode(lc, '输入文件夹名称', 'Enter folder name'),
           ),
@@ -612,13 +1045,12 @@ extension _MailShellNavigation on _MailShellState {
             child: Text(trCode(lc, '取消', 'Cancel')),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            onPressed: () => Navigator.pop(dialogContext, input.trim()),
             child: Text(trCode(lc, '创建', 'Create')),
           ),
         ],
       ),
     );
-    controller.dispose();
     if (name == null || name.isEmpty || !mounted) return;
     try {
       await state.createFolder(accountId, name);

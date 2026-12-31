@@ -32,6 +32,8 @@ h1, h2, h3, p, figure { margin: 0; }
 nav, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem; }
 nav a, .bottom > a:not(.brand) { color: var(--muted); text-decoration: none; font-size: .9rem; }
 nav a:hover { text-decoration: underline; }
+.lang-toggle { display: inline-flex; align-items: center; gap: .3rem; padding: .28rem .65rem; border: 1px solid #b9cabd; border-radius: 999px; background: var(--white); color: var(--ink); font-size: .82rem; font-weight: 600; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+.lang-toggle:hover { background: #e9f1e9; border-color: var(--accent); color: var(--accent); }
 .hero { display: grid; align-items: center; grid-template-columns: .9fr 1.1fr; gap: clamp(1.5rem, 5vw, 4.5rem); padding-block: clamp(3rem, 8vw, 6.5rem); }
 .eyebrow { display: inline-block; margin-bottom: 1rem; padding: .28rem .72rem; border-radius: 999px; background: #e7f0e9; border: 1px solid #cbdace; color: var(--accent); font-size: .8rem; font-weight: 650; letter-spacing: .01em; }
 .hero h1 { line-height: 1.08; font-size: clamp(2.6rem, 5vw, 4.5rem); letter-spacing: -.04em; font-weight: 780; }

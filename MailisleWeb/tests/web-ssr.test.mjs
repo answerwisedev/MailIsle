@@ -70,6 +70,23 @@ test('MailisleWeb SSR serves landing page, privacy, SEO files, healthz and CSR a
     assert.match(homeHtml, /rel="canonical"[^>]*href="https:\/\/mailisle\.com\/"/)
     assert.match(homeHtml, /application\/ld\+json/)
 
+    // Chinese browser Accept-Language automatically serves Chinese SSR landing page
+    const homeZh = await fetch(`${base}/`, { headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' } })
+    assert.equal(homeZh.status, 200)
+    const homeZhHtml = await homeZh.text()
+    assert.match(homeZhHtml, /<html[^>]*lang="zh-CN"/)
+    assert.match(homeZhHtml, /信屿 MailIsle/)
+    assert.match(homeZhHtml, /一处从容收齐/)
+
+    // Explicit locale cookie overrides Accept-Language
+    const homeCookieEn = await fetch(`${base}/`, {
+      headers: { 'Accept-Language': 'zh-CN,zh;q=0.9', Cookie: 'mailisle_locale=en' }
+    })
+    assert.equal(homeCookieEn.status, 200)
+    const homeCookieEnHtml = await homeCookieEn.text()
+    assert.match(homeCookieEnHtml, /<html[^>]*lang="en"/)
+    assert.match(homeCookieEnHtml, /One calm inbox/)
+
     const privacy = await fetch(`${base}/privacy`)
     assert.equal(privacy.status, 200)
     const privacyHtml = await privacy.text()
