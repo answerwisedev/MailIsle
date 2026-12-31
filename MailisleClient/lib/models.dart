@@ -1058,3 +1058,24 @@ class SubscriptionHubPage {
     totalMessages: (j['totalMessages'] as num?)?.toInt() ?? 0,
   );
 }
+
+class SavedSearchView {
+  const SavedSearchView({
+    required this.id,
+    required this.name,
+    required this.query,
+    this.icon = 'search',
+    this.createdAt = 0,
+  });
+
+  final String id, name, query, icon;
+  final int createdAt;
+
+  factory SavedSearchView.fromJson(Json j) => SavedSearchView(
+    id: j['id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    query: j['query'] as String? ?? '',
+    icon: j['icon'] as String? ?? 'search',
+    createdAt: (j['createdAt'] as num?)?.toInt() ?? 0,
+  );
+}

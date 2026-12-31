@@ -177,6 +177,7 @@ class AuthService(private val jdbc: JdbcTemplate, private val properties: MailPr
         jdbc.update("DELETE FROM mail_cache WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM mail_draft_file WHERE draft_id IN (SELECT id FROM mail_draft WHERE owner_id=?)", ownerId)
         jdbc.update("DELETE FROM mail_draft WHERE owner_id=?", ownerId)
+        runCatching { jdbc.update("DELETE FROM mail_saved_search WHERE owner_id=?", ownerId) }
         jdbc.update("DELETE FROM oauth_flow WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM oauth_grant WHERE owner_id=?", ownerId)
         jdbc.update("DELETE FROM send_attempt WHERE owner_id=?", ownerId)

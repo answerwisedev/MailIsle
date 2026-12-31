@@ -203,6 +203,7 @@ AppState testState({
           path.endsWith('/mute') ||
           path.endsWith('/unsubscribe') ||
           path.endsWith('/messages/search') ||
+          path.contains('/saved-searches') ||
           path.contains('/scheduled-sends')) {
         if (onMailAction != null) return onMailAction(request);
         if (path.endsWith('/messages/batch')) {
@@ -224,6 +225,9 @@ AppState testState({
           });
         }
         if (path.endsWith('/scheduled-sends') && request.method == 'GET') {
+          return jsonResponse([]);
+        }
+        if (path.endsWith('/saved-searches') && request.method == 'GET') {
           return jsonResponse([]);
         }
         if (path.endsWith('/scheduled-sends') && request.method == 'POST') {

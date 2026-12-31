@@ -142,6 +142,7 @@ class AppState extends ChangeNotifier {
   Map<String, int> snoozedMessages = const {};
   List<MailRuleView> rules = const [];
   List<MailTemplateView> templates = const [];
+  List<SavedSearchView> savedSearches = const [];
   List<OfflineOutboxItem> offlineOutbox = const [];
   bool flushingOutbox = false;
   final _openingConversationReads =
@@ -1591,6 +1592,7 @@ class AppState extends ChangeNotifier {
     labelAssignments = const {};
     rules = const [];
     templates = const [];
+    savedSearches = const [];
     offlineOutbox = const [];
     flushingOutbox = false;
     selectedAccountId = null;

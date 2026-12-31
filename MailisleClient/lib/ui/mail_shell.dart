@@ -13,6 +13,7 @@ import '../platform/desktop_keyboard.dart';
 import '../platform/desktop_notifications.dart';
 import '../platform/desktop_update_checker.dart';
 import 'account_dialog.dart';
+import 'command_palette_dialog.dart';
 import 'compose_dialog.dart';
 import 'desktop_efficiency.dart';
 import 'draft_list.dart';
@@ -131,6 +132,9 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         }
         if (state.labels.isEmpty) {
           unawaited(state.loadLabels().catchError((_) {}));
+        }
+        if (state.savedSearches.isEmpty) {
+          unawaited(state.loadSavedSearches().catchError((_) {}));
         }
         unawaited(state.loadMessageTriageState());
         unawaited(state.registerMobilePush());
@@ -1642,6 +1646,10 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
   }
 
   void _openUnifiedSent(AppState state, {bool drawer = false}) {
+    _openSmartView(state, 'in:sent', drawer: drawer);
+  }
+
+  void _openSmartView(AppState state, String query, {bool drawer = false}) {
     _resetSearch();
     state.selectMailbox(null);
     setState(() {
@@ -1649,11 +1657,272 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
       _unreadOnly = false;
       _snoozedOnly = false;
       _triageFilter = null;
-      _search.text = 'in:sent';
+      _search.text = query;
     });
-    state.setFilter('in:sent');
+    state.setFilter(query);
     unawaited(_runFullTextSearch(state, refresh: true));
     if (drawer) Navigator.pop(context);
+  }
+
+  Future<void> _promptSaveSmartView(AppState state) async {
+    final query = _search.text.trim();
+    if (query.isEmpty) return;
+    final lc = state.localeCode;
+    final ctrl = TextEditingController(
+      text: query.length > 28 ? query.substring(0, 28) : query,
+    );
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(trCode(lc, '保存为智能视图', 'Save as Smart View')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              query,
+              style: TextStyle(
+                fontSize: 12,
+                fontFamily: 'monospace',
+                color: mutedColor(dialogCtx),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              maxLength: 80,
+              decoration: InputDecoration(
+                labelText: trCode(lc, '视图名称', 'View name'),
+                counterText: '',
+              ),
+              onSubmitted: (v) => Navigator.pop(dialogCtx, v.trim()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: Text(trCode(lc, '取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogCtx, ctrl.text.trim()),
+            child: Text(trCode(lc, '保存', 'Save')),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    try {
+      await state.createSavedSearch(name: name, query: query);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            trCode(lc, '已保存智能视图「$name」', 'Saved smart view "$name"'),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _deleteSmartView(AppState state, SavedSearchView sv) async {
+    final lc = state.localeCode;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(trCode(lc, '删除智能视图？', 'Delete Smart View?')),
+        content: Text(
+          trCode(
+            lc,
+            '确认删除智能视图「${sv.name}」？不会影响任何邮件。',
+            'Delete "${sv.name}"? Your emails will not be affected.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: Text(trCode(lc, '取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: Text(trCode(lc, '删除', 'Delete')),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await state.deleteSavedSearch(sv.id);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  void _openCommandPalette(AppState state) {
+    final lc = state.localeCode;
+    String t(String zh, String en) => trCode(lc, zh, en);
+    final entries = <CommandPaletteEntry>[
+      if (state.accounts.isNotEmpty)
+        CommandPaletteEntry(
+          id: 'compose',
+          groupLabel: t('操作', 'Action'),
+          title: t('写新邮件', 'Compose new email'),
+          subtitle: t('打开写信窗口', 'Open email composer'),
+          shortcut: '⌘N',
+          keywords: 'compose new write send 写信 新邮件',
+          icon: Icons.edit_outlined,
+          onRun: () => unawaited(showCompose(context)),
+        ),
+      CommandPaletteEntry(
+        id: 'sync',
+        groupLabel: t('操作', 'Action'),
+        title: t('同步全部邮箱', 'Sync all mailboxes'),
+        shortcut: 'Shift+R',
+        keywords: 'sync refresh reload 同步 刷新',
+        icon: Icons.refresh_rounded,
+        onRun: () => unawaited(state.loadInbox().catchError((_) {})),
+      ),
+      CommandPaletteEntry(
+        id: 'unified-inbox',
+        groupLabel: t('视图', 'View'),
+        title: t('统一收件箱', 'Unified Inbox'),
+        keywords: 'inbox unified all 收件箱 全部',
+        icon: Icons.all_inbox_outlined,
+        onRun: () {
+          _clearFilters(state);
+          state.selectMailbox(null);
+        },
+      ),
+      CommandPaletteEntry(
+        id: 'starred',
+        groupLabel: t('视图', 'View'),
+        title: t('星标邮件', 'Starred Mail'),
+        keywords: 'star starred favorite 星标 收藏',
+        icon: Icons.star_outline_rounded,
+        onRun: () => _openUnifiedStarred(state),
+      ),
+      CommandPaletteEntry(
+        id: 'sent',
+        groupLabel: t('视图', 'View'),
+        title: t('已发送', 'Sent Mail'),
+        keywords: 'sent outgoing 已发送 发件箱',
+        icon: Icons.send_outlined,
+        onRun: () => _openUnifiedSent(state),
+      ),
+      CommandPaletteEntry(
+        id: 'drafts',
+        groupLabel: t('视图', 'View'),
+        title: t('草稿箱', 'Drafts'),
+        keywords: 'draft drafts 草稿',
+        icon: Icons.drafts_outlined,
+        onRun: () => unawaited(_openDraftsPicker()),
+      ),
+      CommandPaletteEntry(
+        id: 'attachments-hub',
+        groupLabel: t('工具', 'Tool'),
+        title: t('附件中心', 'Attachments Hub'),
+        keywords: 'attachments files pdf docx xlsx 附件',
+        icon: Icons.attach_file_rounded,
+        onRun: () => unawaited(
+          showAttachmentsHubDialog(
+            context,
+            onOpenMessage: (id) => _openById(state, id),
+          ),
+        ),
+      ),
+      CommandPaletteEntry(
+        id: 'subscriptions-hub',
+        groupLabel: t('工具', 'Tool'),
+        title: t('订阅与一键退订', 'Subscriptions & Unsubscribe'),
+        keywords: 'subscriptions newsletter unsubscribe 订阅 退订',
+        icon: Icons.unsubscribe_outlined,
+        onRun: () => unawaited(
+          showSubscriptionsHubDialog(
+            context,
+            onOpenMessage: (id) => _openById(state, id),
+          ),
+        ),
+      ),
+      CommandPaletteEntry(
+        id: 'productivity',
+        groupLabel: t('工具', 'Tool'),
+        title: t('标签 / 规则 / 模板', 'Labels, Rules & Templates'),
+        keywords: 'labels rules templates filters 标签 规则 模板',
+        icon: Icons.auto_fix_high_outlined,
+        onRun: () => unawaited(showProductivityTools(context)),
+      ),
+      CommandPaletteEntry(
+        id: 'mcp-tokens',
+        groupLabel: t('工具', 'Tool'),
+        title: t('AI / MCP 接入与权限', 'AI / MCP Access & Permissions'),
+        keywords: 'mcp ai claude token oauth 令牌 权限 审计',
+        icon: Icons.smart_toy_outlined,
+        onRun: () => unawaited(showMcpTokensDialog(context)),
+      ),
+      CommandPaletteEntry(
+        id: 'toggle-density',
+        groupLabel: t('操作', 'Action'),
+        title: state.compactList
+            ? t('切换为舒适视图', 'Switch to comfortable list')
+            : t('切换为紧凑视图', 'Switch to compact list'),
+        keywords: 'density compact comfortable 紧凑 舒适',
+        icon: Icons.view_headline_rounded,
+        onRun: () => unawaited(state.setCompactList(!state.compactList)),
+      ),
+      CommandPaletteEntry(
+        id: 'shortcuts',
+        groupLabel: t('操作', 'Action'),
+        title: t('键盘快捷键', 'Keyboard Shortcuts'),
+        shortcut: '⌘/',
+        keywords: 'shortcuts keyboard keys 快捷键',
+        icon: Icons.keyboard_alt_outlined,
+        onRun: () => _openShortcutsDialog(state),
+      ),
+      CommandPaletteEntry(
+        id: 'settings',
+        groupLabel: t('操作', 'Action'),
+        title: t('应用设置', 'Settings'),
+        keywords: 'settings preferences theme language 设置 主题 语言',
+        icon: Icons.tune_rounded,
+        onRun: () => unawaited(showSettings(context)),
+      ),
+      for (final sv in state.savedSearches)
+        CommandPaletteEntry(
+          id: 'sv-${sv.id}',
+          groupLabel: t('智能视图', 'Smart View'),
+          title: sv.name,
+          subtitle: sv.query,
+          keywords: 'smart view saved search ${sv.name} ${sv.query} 智能视图',
+          icon: Icons.bookmark_outline_rounded,
+          onRun: () => _openSmartView(state, sv.query),
+        ),
+      for (final acc in state.accounts)
+        CommandPaletteEntry(
+          id: 'acc-${acc.id}',
+          groupLabel: t('邮箱', 'Mailbox'),
+          title: acc.name,
+          subtitle: acc.email,
+          keywords: 'mailbox account ${acc.name} ${acc.email} 切换邮箱',
+          icon: Icons.mail_outline_rounded,
+          onRun: () {
+            _resetSearch();
+            state.selectMailbox(acc.id);
+          },
+        ),
+    ];
+    unawaited(
+      showCommandPalette(
+        context,
+        state: state,
+        entries: entries,
+        onRunSearch: (q) => _openSmartView(state, q),
+      ),
+    );
   }
 
   void _openShortcutsDialog(AppState state) {
@@ -1693,7 +1962,7 @@ class _MailShellState extends State<MailShell> with WidgetsBindingObserver {
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyK) {
-        _searchFocus.requestFocus();
+        _openCommandPalette(state);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.slash) {

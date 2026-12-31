@@ -14,6 +14,7 @@ import {
   isArchivedMail,
   isImageAttachment,
   isPdfAttachment,
+  mentionsForgottenAttachment,
   normalizeForwardSubject,
   normalizeReplySubject,
   parseEmailList,
@@ -493,4 +494,20 @@ test('parseMailSearchQuery & matchesLocalMailSearch handle quotes, negation, dat
   const q3 = parseMailSearchQuery('after:hours', now)
   assert.equal(q3.afterMs, null)
   assert.deepEqual(q3.terms, ['after:hours'])
+})
+
+test('mentionsForgottenAttachment detects ZH/EN intent while ignoring quoted replies and signatures', () => {
+  assert.equal(mentionsForgottenAttachment('报价单', '请查收附件中的合同。', false), true)
+  assert.equal(mentionsForgottenAttachment('Invoice attached', 'Hi team, please find attached the Q2 invoice.', false), true)
+  // Already attached -> no warning
+  assert.equal(mentionsForgottenAttachment('报价单', '请查收附件。', true), false)
+  // Mentioned only inside quoted reply or signature -> no false positive
+  assert.equal(
+    mentionsForgottenAttachment(
+      'Re: Weekly sync',
+      'Sounds good, see you at 3pm!\n\n-- \nSent with signature\n\n—— 原始邮件 ——\n> Please see attached slides.',
+      false
+    ),
+    false
+  )
 })

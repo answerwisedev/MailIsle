@@ -759,3 +759,111 @@ class MessageTriageController(private val service: MessageTriageService) {
         return ApiResponse(data = true)
     }
 }
+
+// --- Synced Smart Views / Saved Searches ---
+
+data class SavedSearchView(
+    val id: String,
+    val name: String,
+    val query: String,
+    val icon: String = "search",
+    val createdAt: Long,
+)
+
+data class SavedSearchInput(
+    @field:NotBlank @field:Size(min = 1, max = 80) val name: String,
+    @field:NotBlank @field:Size(min = 1, max = 500) val query: String,
+    @field:Size(max = 32) val icon: String = "search",
+)
+
+private const val MAX_SAVED_SEARCHES_PER_OWNER = 30
+private val allowedSavedSearchIcons = setOf("search", "star", "attachment", "schedule", "label", "inbox", "filter")
+
+@Service
+@DependsOnDatabaseInitialization
+class SavedSearchService(
+    private val jdbc: JdbcTemplate,
+    private val changes: ChangeFeed? = null,
+) {
+    init {
+        jdbc.execute(
+            """CREATE TABLE IF NOT EXISTS mail_saved_search (
+                id VARCHAR(36) PRIMARY KEY,
+                owner_id VARCHAR(36) NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                query VARCHAR(500) NOT NULL,
+                icon VARCHAR(32) NOT NULL DEFAULT 'search',
+                created_at BIGINT NOT NULL
+            )""",
+        )
+        ensureIndexes(jdbc, "mail_saved_search", mapOf("idx_saved_search_owner" to "owner_id, created_at"))
+    }
+
+    fun list(ownerId: String): List<SavedSearchView> = jdbc.query(
+        "SELECT id,name,query,icon,created_at FROM mail_saved_search WHERE owner_id=? ORDER BY created_at ASC",
+        { rs, _ ->
+            SavedSearchView(
+                id = rs.getString("id"),
+                name = rs.getString("name"),
+                query = rs.getString("query"),
+                icon = rs.getString("icon"),
+                createdAt = rs.getLong("created_at"),
+            )
+        },
+        ownerId,
+    )
+
+    fun create(ownerId: String, input: SavedSearchInput): SavedSearchView {
+        val name = input.name.trim()
+        val query = input.query.trim()
+        if (name.isEmpty() || name.length > 80) throw ApiException(400, "智能视图名称需为 1–80 个字符")
+        if (query.isEmpty() || query.length > 500) throw ApiException(400, "搜索条件需为 1–500 个字符")
+        val existingCount = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM mail_saved_search WHERE owner_id=?",
+            Int::class.java,
+            ownerId,
+        ) ?: 0
+        if (existingCount >= MAX_SAVED_SEARCHES_PER_OWNER) {
+            throw ApiException(400, "最多保存 $MAX_SAVED_SEARCHES_PER_OWNER 个智能视图")
+        }
+        val icon = input.icon.trim().lowercase().takeIf { it in allowedSavedSearchIcons } ?: "search"
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        jdbc.update(
+            "INSERT INTO mail_saved_search(id,owner_id,name,query,icon,created_at) VALUES(?,?,?,?,?,?)",
+            id, ownerId, name, query, icon, now,
+        )
+        changes?.bump(ownerId)
+        return SavedSearchView(id, name, query, icon, now)
+    }
+
+    fun delete(ownerId: String, id: String) {
+        val deleted = jdbc.update("DELETE FROM mail_saved_search WHERE id=? AND owner_id=?", id, ownerId)
+        if (deleted == 0) throw ApiException(404, "智能视图不存在")
+        changes?.bump(ownerId)
+    }
+}
+
+@RestController
+@RequestMapping("/api/v1/saved-searches")
+class SavedSearchController(private val service: SavedSearchService) {
+    @GetMapping
+    fun list(request: HttpServletRequest): ApiResponse<List<SavedSearchView>> =
+        ApiResponse(data = service.list(owner(request).id))
+
+    @PostMapping
+    fun create(
+        @Valid @RequestBody input: SavedSearchInput,
+        request: HttpServletRequest,
+    ): ResponseEntity<ApiResponse<SavedSearchView>> =
+        ResponseEntity.status(201).body(ApiResponse(data = service.create(owner(request).id, input)))
+
+    @DeleteMapping("/{id}")
+    fun delete(
+        @PathVariable id: String,
+        request: HttpServletRequest,
+    ): ApiResponse<Boolean> {
+        service.delete(owner(request).id, id)
+        return ApiResponse(data = true)
+    }
+}

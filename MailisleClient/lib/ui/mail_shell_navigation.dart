@@ -52,6 +52,20 @@ extension _MailShellNavigation on _MailShellState {
                   ),
                 ],
               ),
+              const Spacer(),
+              IconButton(
+                tooltip: trCode(
+                  state.localeCode,
+                  '命令面板 (⌘/Ctrl+K)',
+                  'Command Palette (⌘/Ctrl+K)',
+                ),
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  if (drawer) Navigator.pop(context);
+                  _openCommandPalette(state);
+                },
+                icon: const Icon(Icons.terminal_rounded, size: 18),
+              ),
             ],
           ),
         ),
@@ -142,8 +156,56 @@ extension _MailShellNavigation on _MailShellState {
             ],
           ),
         ),
+        if (state.savedSearches.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(26, 14, 18, 6),
+            child: Text(
+              trCode(state.localeCode, '智能视图', 'SMART VIEWS'),
+              style: const TextStyle(
+                fontSize: 11,
+                color: muted,
+                letterSpacing: 1,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Column(
+              children: [
+                for (final sv in state.savedSearches)
+                  ListTile(
+                    dense: true,
+                    selected:
+                        _fullTextResults != null &&
+                        _search.text.trim() == sv.query,
+                    selectedTileColor: selectedTileBg(context),
+                    selectedColor: accentColor(context),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    leading: const Icon(Icons.bookmark_outline_rounded, size: 18),
+                    title: Text(
+                      sv.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    trailing: IconButton(
+                      tooltip: trCode(state.localeCode, '删除智能视图', 'Delete smart view'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.close, size: 14),
+                      onPressed: () => unawaited(_deleteSmartView(state, sv)),
+                    ),
+                    onTap: () => _openSmartView(state, sv.query, drawer: drawer),
+                  ),
+              ],
+            ),
+          ),
+        ],
         Padding(
-          padding: const EdgeInsets.fromLTRB(26, 28, 18, 10),
+          padding: const EdgeInsets.fromLTRB(26, 20, 18, 10),
           child: Text(
             trCode(state.localeCode, '我的邮箱', 'MAILBOXES'),
             style: const TextStyle(

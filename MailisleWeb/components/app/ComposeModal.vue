@@ -12,6 +12,7 @@ import {
   extractTrailingRecipientQuery,
   formatBytes,
   generateUuid,
+  mentionsForgottenAttachment,
   normalizeForwardSubject,
   normalizeReplySubject,
   parseEmailList
@@ -442,6 +443,16 @@ async function handleScheduleSend(targetMs: number) {
     errorMsg.value = t('Scheduled send time must be at least 15 seconds from now', '定时发送时间需晚于当前时间至少 15 秒')
     return
   }
+  const hasAnyAttachment = files.value.length > 0 || existingFileIds.value.length > 0
+  if (mentionsForgottenAttachment(subject.value, bodyText.value, hasAnyAttachment)) {
+    const proceed = window.confirm(
+      t(
+        'You mentioned an attachment in this email, but no files are attached. Schedule send anyway?',
+        '你在邮件中似乎提到了附件，但当前尚未添加任何文件。确认仍要设定定时发送吗？'
+      )
+    )
+    if (!proceed) return
+  }
   scheduling.value = true
   showScheduleMenu.value = false
   try {
@@ -489,6 +500,16 @@ async function handleSend() {
   if (!subject.value.trim() && !bodyText.value.trim() && files.value.length === 0) {
     errorMsg.value = t('Please enter a subject or message body', '请填写主题或正文')
     return
+  }
+  const hasAnyAttachment = files.value.length > 0 || existingFileIds.value.length > 0
+  if (mentionsForgottenAttachment(subject.value, bodyText.value, hasAnyAttachment)) {
+    const proceed = window.confirm(
+      t(
+        'You mentioned an attachment in this email, but no files are attached. Send anyway?',
+        '你在邮件中似乎提到了附件，但当前尚未添加任何文件。确认仍要直接发送吗？'
+      )
+    )
+    if (!proceed) return
   }
 
   const snapshot: RestoredComposeData = {

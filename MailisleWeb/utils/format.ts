@@ -264,3 +264,26 @@ export function splitQuotedText(body: string): { main: string; quoted: string } 
   }
   return { main: body, quoted: '' }
 }
+
+const ATTACHMENT_INTENT_RE = /(?:附件|见附|附上|附带|附寄|\b(?:attached|attaching|attachment|attachments|enclosed|find\s+attached|see\s+attached|i(?:'ve|\s+have)\s+attached)\b)/i
+
+/**
+ * Detects whether newly authored subject/body text mentions an attachment when no files are attached.
+ * Strips quoted reply blocks, trailing signatures, and `>` quote lines to avoid false positives.
+ */
+export function mentionsForgottenAttachment(
+  subject: string,
+  bodyText: string,
+  hasAttachments: boolean
+): boolean {
+  if (hasAttachments) return false
+  const mainBody = splitQuotedText(bodyText || '').main
+  const withoutSig = mainBody.split(/\r?\n-- \r?\n/)[0] || ''
+  const authoredLines = withoutSig
+    .split(/\r?\n/)
+    .filter(line => !line.trim().startsWith('>'))
+    .join('\n')
+  const combined = `${subject || ''}\n${authoredLines}`.trim()
+  if (!combined) return false
+  return ATTACHMENT_INTENT_RE.test(combined)
+}

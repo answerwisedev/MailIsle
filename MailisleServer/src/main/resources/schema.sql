@@ -274,6 +274,15 @@ CREATE TABLE IF NOT EXISTS mail_template (
     updated_at BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS mail_saved_search (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_id VARCHAR(36) NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    query VARCHAR(500) NOT NULL,
+    icon VARCHAR(32) NOT NULL DEFAULT 'search',
+    created_at BIGINT NOT NULL
+);
+
 -- A provider locator is a position, not the primary key of the cached message.
 CREATE TABLE IF NOT EXISTS mail_membership (
     cache_id VARCHAR(64) NOT NULL,

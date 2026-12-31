@@ -46,6 +46,12 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterDesktopNotificationChannel();
+  file_drop_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "ac.answer.mailisle/file_drop",
+          &flutter::StandardMethodCodec::GetInstance());
+  DragAcceptFiles(GetHandle(), TRUE);
   SetupTrayIcon();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -63,6 +69,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   RemoveTrayIcon();
+  file_drop_channel_.reset();
   notification_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -221,6 +228,36 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_DROPFILES: {
+      HDROP hdrop = reinterpret_cast<HDROP>(wparam);
+      UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+      flutter::EncodableList paths;
+      for (UINT i = 0; i < count; ++i) {
+        UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+        if (len == 0) continue;
+        std::wstring wide(len + 1, L'\0');
+        if (DragQueryFileW(hdrop, i, wide.data(), len + 1) > 0) {
+          wide.resize(len);
+          int utf8_len = WideCharToMultiByte(
+              CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr,
+              0, nullptr, nullptr);
+          if (utf8_len > 0) {
+            std::string utf8(utf8_len, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
+                                static_cast<int>(wide.size()), utf8.data(),
+                                utf8_len, nullptr, nullptr);
+            paths.emplace_back(utf8);
+          }
+        }
+      }
+      DragFinish(hdrop);
+      if (!paths.empty() && file_drop_channel_) {
+        file_drop_channel_->InvokeMethod(
+            "filesDropped",
+            std::make_unique<flutter::EncodableValue>(std::move(paths)));
+      }
+      return 0;
+    }
     case kTrayIconMessage:
       if (LOWORD(lparam) == WM_LBUTTONUP ||
           LOWORD(lparam) == WM_LBUTTONDBLCLK) {

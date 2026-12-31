@@ -383,6 +383,38 @@ extension AppStateProductivity on AppState {
     _notify();
   }
 
+  Future<void> loadSavedSearches() async {
+    if (!authenticated) return;
+    final data = await api.request('GET', '/saved-searches');
+    if (data is! List) return;
+    savedSearches = data
+        .map((item) => SavedSearchView.fromJson(item as Json))
+        .toList();
+    _notify();
+  }
+
+  Future<SavedSearchView> createSavedSearch({
+    required String name,
+    required String query,
+    String icon = 'search',
+  }) async {
+    final data = await api.request(
+      'POST',
+      '/saved-searches',
+      body: {'name': name, 'query': query, 'icon': icon},
+    );
+    final created = SavedSearchView.fromJson(data as Json);
+    savedSearches = [...savedSearches, created];
+    _notify();
+    return created;
+  }
+
+  Future<void> deleteSavedSearch(String id) async {
+    await api.request('DELETE', '/saved-searches/${Uri.encodeComponent(id)}');
+    savedSearches = savedSearches.where((s) => s.id != id).toList();
+    _notify();
+  }
+
   Future<List<ContactSuggestion>> searchContacts({
     String query = '',
     int limit = 12,

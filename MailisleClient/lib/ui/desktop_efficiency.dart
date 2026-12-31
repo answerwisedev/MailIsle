@@ -97,7 +97,8 @@ Future<void> showKeyboardShortcutsDialog(
       items: [
         (keys: ['↓', 'J'], desc: t('下一封邮件', 'Next message')),
         (keys: ['↑', 'K'], desc: t('上一封邮件', 'Previous message')),
-        (keys: ['/', '⌘K'], desc: t('聚焦搜索框', 'Focus search')),
+        (keys: ['⌘K'], desc: t('打开快捷命令面板', 'Open command palette')),
+        (keys: ['/'], desc: t('聚焦搜索框', 'Focus search')),
         (keys: ['Shift', 'R'], desc: t('刷新当前邮箱', 'Refresh inbox')),
         (keys: ['Esc'], desc: t('清除筛选 / 退出多选', 'Clear filters / exit multi-select')),
       ],

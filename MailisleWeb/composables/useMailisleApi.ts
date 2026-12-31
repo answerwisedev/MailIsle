@@ -739,6 +739,19 @@ export function createMailisleApiClient(cfg: ApiClientConfig) {
         timeoutMs: 60_000
       }),
 
+    // Synced Smart Views / Saved Searches
+    listSavedSearches: () =>
+      request<import('~/types/mailisle').SavedSearchView[]>('/api/v1/saved-searches'),
+    createSavedSearch: (input: { name: string; query: string; icon?: string }) =>
+      request<import('~/types/mailisle').SavedSearchView>('/api/v1/saved-searches', {
+        method: 'POST',
+        body: input
+      }),
+    deleteSavedSearch: (id: string) =>
+      request<boolean>(`/api/v1/saved-searches/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      }),
+
     // AI / MCP Personal Access Tokens, Audit Log & OAuth 2.1 Grants
     listApiTokens: () => request<ApiTokenView[]>('/api/v1/api-tokens'),
     createApiToken: (input: CreateApiTokenInput) =>

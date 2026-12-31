@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
@@ -14,6 +15,7 @@ import '../draft_sync.dart';
 import '../models.dart';
 import '../offline_outbox.dart';
 import '../platform/desktop_clipboard.dart';
+import '../platform/desktop_file_drop.dart';
 import 'draft_attachments.dart';
 import 'theme.dart';
 
@@ -121,6 +123,37 @@ String composeBodyWithSignature(String signature, [String quote = '']) {
   return '\n\n-- \n$sig$quote';
 }
 
+final _attachmentIntentRe = RegExp(
+  r'(?:附件|见附|附上|附带|附寄|\b(?:attached|attaching|attachment|attachments|enclosed|find\s+attached|see\s+attached|i(?:\x27ve|\s+have)\s+attached)\b)',
+  caseSensitive: false,
+);
+
+/// Detects whether newly authored subject/body text mentions an attachment
+/// when no files are attached. Strips quoted replies and signatures to avoid
+/// false positives.
+bool mentionsForgottenAttachment(
+  String subject,
+  String bodyText,
+  bool hasAttachments,
+) {
+  if (hasAttachments) return false;
+  final lines = bodyText.split(RegExp(r'\r?\n'));
+  final authored = <String>[];
+  for (final line in lines) {
+    final trimmed = line.trim();
+    if (trimmed == '--' ||
+        RegExp(r'^-{2,}\s*(Original Message|Forwarded message|转发的邮件|转发邮件)\s*-{2,}$', caseSensitive: false).hasMatch(trimmed) ||
+        RegExp(r'^—{2,}\s*(原始邮件|Original Message)\s*—{2,}$', caseSensitive: false).hasMatch(trimmed)) {
+      break;
+    }
+    if (trimmed.startsWith('>')) continue;
+    authored.add(line);
+  }
+  final combined = '$subject\n${authored.join('\n')}'.trim();
+  if (combined.isEmpty) return false;
+  return _attachmentIntentRe.hasMatch(combined);
+}
+
 Future<void> showCompose(
   BuildContext context, {
   MailDetail? reply,
@@ -192,7 +225,10 @@ class _ComposeDialogState extends State<ComposeDialog> {
       _pickingAttachments = false,
       _loadingForwardAttachments = false,
       _showBcc = false,
-      _richHtml = false;
+      _richHtml = false,
+      _previewMarkdown = false,
+      _dragHovering = false;
+  VoidCallback? _dropUnsub;
   int _undoSecondsLeft = 0;
   String? _activeRecipientField;
   List<ContactSuggestion> _contactSuggestions = const [];
@@ -212,6 +248,14 @@ class _ComposeDialogState extends State<ComposeDialog> {
     final source = reply ?? forward;
     _state = state;
     _scope = state.scope;
+    _dropUnsub = subscribeDesktopFileDrop(
+      onFilesDropped: _handleDroppedFiles,
+      onDragHover: (hovering) {
+        if (mounted && _dragHovering != hovering) {
+          setState(() => _dragHovering = hovering);
+        }
+      },
+    );
     if (state.templates.isEmpty) {
       unawaited(state.loadTemplates().catchError((_) {}));
     }
@@ -422,6 +466,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
 
   @override
   void dispose() {
+    _dropUnsub?.call();
+    _dropUnsub = null;
     if (!_forwardAbort.isCompleted) _forwardAbort.complete();
     if (_bound) _draftSync.cancelRestore();
     if (_saveTimer?.isActive == true && !_busy && !_restoring) {
@@ -679,6 +725,110 @@ class _ComposeDialogState extends State<ComposeDialog> {
     }
   }
 
+  void _handleDroppedFiles(List<DroppedAttachment> dropped) {
+    if (!mounted ||
+        _busy ||
+        _restoring ||
+        _status != null ||
+        _undoSecondsLeft > 0 ||
+        dropped.isEmpty) {
+      return;
+    }
+    try {
+      final updated = appendMemoryAttachments(_attachments, dropped);
+      setState(() {
+        _dragHovering = false;
+        _attachments = updated;
+        _error = null;
+      });
+      _scheduleSave();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            trLocale(
+              '已拖入 ${dropped.length} 个附件',
+              'Added ${dropped.length} dropped attachment(s)',
+            ),
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() => _dragHovering = false);
+        showError(context, error);
+      }
+    }
+  }
+
+  void _applyMarkdownFormat(String prefix, [String suffix = '', String placeholder = '']) {
+    final text = _body.text;
+    final sel = _body.selection;
+    final start = sel.isValid ? sel.start.clamp(0, text.length) : text.length;
+    final end = sel.isValid ? sel.end.clamp(0, text.length) : text.length;
+    final selected = text.substring(start, end);
+    final inner = selected.isEmpty ? placeholder : selected;
+    final inserted = '$prefix$inner$suffix';
+    final nextText = text.replaceRange(start, end, inserted);
+    _body.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection(
+        baseOffset: start + prefix.length,
+        extentOffset: start + prefix.length + inner.length,
+      ),
+    );
+    setState(() {
+      _richHtml = true;
+      _previewMarkdown = false;
+    });
+    _scheduleSave();
+  }
+
+  Future<bool> _confirmForgottenAttachmentIfNeeded() async {
+    if (!mentionsForgottenAttachment(
+      _subject.text,
+      _body.text,
+      _attachments.isNotEmpty,
+    )) {
+      return true;
+    }
+    final decision = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(
+          trLocale('似乎忘记添加附件？', 'Did you forget an attachment?'),
+        ),
+        content: Text(
+          trLocale(
+            '你在邮件中提到了附件，但当前尚未添加任何文件。',
+            'You mentioned an attachment in your message, but no files are attached yet.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, 'cancel'),
+            child: Text(trLocale('取消', 'Cancel')),
+          ),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.pop(dialogCtx, 'attach'),
+            icon: const Icon(Icons.attach_file, size: 16),
+            label: Text(trLocale('添加附件', 'Attach file')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogCtx, 'send'),
+            child: Text(trLocale('仍然发送', 'Send anyway')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return false;
+    if (decision == 'attach') {
+      unawaited(_addAttachments());
+      return false;
+    }
+    return decision == 'send';
+  }
+
   Future<void> _send() async {
     if (_busy ||
         _restoring ||
@@ -688,6 +838,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
         !_form.currentState!.validate()) {
       return;
     }
+    if (!await _confirmForgottenAttachmentIfNeeded()) return;
+    if (!mounted) return;
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
@@ -882,6 +1034,8 @@ class _ComposeDialogState extends State<ComposeDialog> {
         !_form.currentState!.validate()) {
       return;
     }
+    if (!await _confirmForgottenAttachmentIfNeeded()) return;
+    if (!mounted) return;
     final now = DateTime.now();
     var tonight = DateTime(now.year, now.month, now.day, 18);
     if (tonight.isBefore(now.add(const Duration(minutes: 2)))) {
@@ -1241,22 +1395,186 @@ class _ComposeDialogState extends State<ComposeDialog> {
                           ),
                         ),
                         const SizedBox(height: 14),
-                        TextFormField(
-                          controller: _body,
-                          onChanged: (_) => _scheduleSave(),
-                          enabled: !locked,
-                          minLines: 10,
-                          maxLines: null,
-                          maxLength: 200000,
-                          decoration: InputDecoration(
-                            hintText: trLocale(
-                              '从这里开始写下你的消息…',
-                              'Write your message here…',
+                        if (_dragHovering)
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
                             ),
-                            counterText: '',
-                            alignLabelWithHint: true,
+                            decoration: BoxDecoration(
+                              color: softAccentBg(context),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: accentColor(context),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.file_upload_outlined,
+                                  size: 18,
+                                  color: accentColor(context),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  trLocale(
+                                    '松开鼠标即可添加为邮件附件',
+                                    'Drop files here to attach',
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: accentColor(context),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+                        if (_richHtml)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: subtleBg(context),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: borderLine(context)),
+                            ),
+                            child: Wrap(
+                              spacing: 2,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                IconButton(
+                                  tooltip: trLocale('粗体 (**文字**)', 'Bold'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.format_bold, size: 18),
+                                  onPressed: locked
+                                      ? null
+                                      : () => _applyMarkdownFormat(
+                                          '**',
+                                          '**',
+                                          trLocale('粗体文字', 'bold'),
+                                        ),
+                                ),
+                                IconButton(
+                                  tooltip: trLocale('斜体 (*文字*)', 'Italic'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.format_italic, size: 18),
+                                  onPressed: locked
+                                      ? null
+                                      : () => _applyMarkdownFormat(
+                                          '*',
+                                          '*',
+                                          trLocale('斜体文字', 'italic'),
+                                        ),
+                                ),
+                                IconButton(
+                                  tooltip: trLocale('列表 (- 项目)', 'Bullet list'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(
+                                    Icons.format_list_bulleted,
+                                    size: 18,
+                                  ),
+                                  onPressed: locked
+                                      ? null
+                                      : () => _applyMarkdownFormat(
+                                          '\n- ',
+                                          '',
+                                          trLocale('列表项', 'List item'),
+                                        ),
+                                ),
+                                IconButton(
+                                  tooltip: trLocale('引用 (> 内容)', 'Quote'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(
+                                    Icons.format_quote_outlined,
+                                    size: 18,
+                                  ),
+                                  onPressed: locked
+                                      ? null
+                                      : () => _applyMarkdownFormat(
+                                          '\n> ',
+                                          '',
+                                          trLocale('引用内容', 'Quote'),
+                                        ),
+                                ),
+                                IconButton(
+                                  tooltip: trLocale('行内代码 (`code`)', 'Inline code'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.code_rounded, size: 18),
+                                  onPressed: locked
+                                      ? null
+                                      : () => _applyMarkdownFormat('`', '`', 'code'),
+                                ),
+                                IconButton(
+                                  tooltip: trLocale('插入链接', 'Insert link'),
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.link_rounded, size: 18),
+                                  onPressed: locked
+                                      ? null
+                                      : () => _applyMarkdownFormat(
+                                          '[',
+                                          '](https://)',
+                                          trLocale('链接文字', 'link'),
+                                        ),
+                                ),
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    _previewMarkdown
+                                        ? trLocale('返回编辑', 'Edit')
+                                        : trLocale('预览排版', 'Preview'),
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  selected: _previewMarkdown,
+                                  onSelected: (v) =>
+                                      setState(() => _previewMarkdown = v),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (_richHtml && _previewMarkdown)
+                          Container(
+                            width: double.infinity,
+                            constraints: const BoxConstraints(minHeight: 200),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: subtleBg(context),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: borderLine(context)),
+                            ),
+                            child: _body.text.trim().isEmpty
+                                ? Text(
+                                    trLocale('暂无正文内容', 'No content to preview'),
+                                    style: const TextStyle(color: muted),
+                                  )
+                                : HtmlWidget(simpleMarkdownToHtml(_body.text)),
+                          )
+                        else
+                          TextFormField(
+                            controller: _body,
+                            onChanged: (_) => _scheduleSave(),
+                            enabled: !locked,
+                            minLines: 10,
+                            maxLines: null,
+                            maxLength: 200000,
+                            decoration: InputDecoration(
+                              hintText: trLocale(
+                                '从这里开始写下你的消息…',
+                                'Write your message here…',
+                              ),
+                              counterText: '',
+                              alignLabelWithHint: true,
+                            ),
+                          ),
                         Row(
                           children: [
                             TextButton.icon(
@@ -1294,7 +1612,10 @@ class _ComposeDialogState extends State<ComposeDialog> {
                               selected: _richHtml,
                               onSelected: locked
                                   ? null
-                                  : (v) => setState(() => _richHtml = v),
+                                  : (v) => setState(() {
+                                      _richHtml = v;
+                                      if (!v) _previewMarkdown = false;
+                                    }),
                             ),
                           ],
                         ),

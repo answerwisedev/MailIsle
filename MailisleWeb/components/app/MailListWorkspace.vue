@@ -50,6 +50,27 @@ function openQuickView(query: string) {
   runLocalFullTextSearch()
 }
 
+async function handleSaveSmartView() {
+  const q = quickSearch.value.trim()
+  if (!q) return
+  const name = window.prompt(t('Name this Smart View:', '为这个智能视图起个名称：'), q.slice(0, 28))
+  if (!name || !name.trim()) return
+  try {
+    await mail.createSavedSearch({ name: name.trim(), query: q })
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Failed to save smart view', '保存智能视图失败'), 'error')
+  }
+}
+
+async function handleDeleteSmartView(id: string, name: string) {
+  if (!window.confirm(t(`Delete smart view "${name}"?`, `确认删除智能视图「${name}」？`))) return
+  try {
+    await mail.deleteSavedSearch(id)
+  } catch (err) {
+    mail.showToast(err instanceof Error ? err.message : t('Failed to delete smart view', '删除智能视图失败'), 'error')
+  }
+}
+
 defineExpose({
   openQuickView,
   focusSearch: () => searchInputRef.value?.focus(),
@@ -871,6 +892,15 @@ onBeforeUnmount(() => {
         {{ fullTextSearching ? t('Searching…', '搜索中…') : t('Search', '全文搜') }}
       </button>
       <button
+        v-if="quickSearch.trim()"
+        type="button"
+        class="rounded-lg border border-[#b9cabd] bg-white px-2.5 py-1.5 font-medium text-[#145a46] hover:bg-[#e8f3ea]"
+        :title="t('Save current search as a synced Smart View', '将当前搜索条件收藏为跨端智能视图')"
+        @click="handleSaveSmartView"
+      >
+        {{ t('★ Save view', '★ 保存视图') }}
+      </button>
+      <button
         v-if="fullTextMode"
         type="button"
         class="rounded-lg border border-[#c3d3c6] bg-white px-2 py-1.5 text-[#52635c]"
@@ -925,6 +955,37 @@ onBeforeUnmount(() => {
       >
         {{ mail.loadingMail ? t('Refreshing…', '刷新中…') : t('Refresh', '刷新') }}
       </button>
+    </div>
+
+    <!-- Synced Smart Views bar -->
+    <div
+      v-if="mail.savedSearches.length > 0"
+      class="flex flex-wrap items-center gap-1.5 border-b border-[#e3ebe4] bg-[#fafcf9] px-4 py-1.5 text-[11px]"
+    >
+      <span class="font-semibold text-[#52635c]">{{ t('Smart Views:', '智能视图：') }}</span>
+      <div
+        v-for="sv in mail.savedSearches"
+        :key="sv.id"
+        class="inline-flex items-center overflow-hidden rounded-full border transition"
+        :class="fullTextMode && quickSearch.trim() === sv.query ? 'border-[#145a46] bg-[#145a46] text-white' : 'border-[#c3d3c6] bg-white text-[#142e2a] hover:bg-[#eef8f1]'"
+      >
+        <button
+          type="button"
+          class="px-2.5 py-0.5 font-medium"
+          :title="sv.query"
+          @click="fullTextMode && quickSearch.trim() === sv.query ? resetSearch() : openQuickView(sv.query)"
+        >
+          ★ {{ sv.name }}
+        </button>
+        <button
+          type="button"
+          class="px-1.5 py-0.5 opacity-65 hover:opacity-100"
+          :title="t('Delete smart view', '删除智能视图')"
+          @click.stop="handleDeleteSmartView(sv.id, sv.name)"
+        >
+          ×
+        </button>
+      </div>
     </div>
 
     <!-- Batch action toolbar -->

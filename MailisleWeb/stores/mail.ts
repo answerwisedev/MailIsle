@@ -29,6 +29,7 @@ import type {
   PendingSendRecord,
   ProviderPreset,
   RuleRunResult,
+  SavedSearchView,
   ScheduledSendView,
   SendInput,
   SendResult,
@@ -86,6 +87,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
   const snoozedMessages = ref<Record<string, number>>({})
   const rules = ref<MailRuleView[]>([])
   const templates = ref<MailTemplateView[]>([])
+  const savedSearches = ref<SavedSearchView[]>([])
 
   // Pending sends (strictly preserves requestId across network ambiguity)
   const pendingSends = ref<PendingSendRecord[]>([])
@@ -206,7 +208,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     if (!auth.isAuthenticated) return
     const session = auth.token
     loadPendingSends()
-    const [accList, convList, provList, oauthList, draftList, schedList, labelList, assignMap, ruleList, tplList] = await Promise.all([
+    const [accList, convList, provList, oauthList, draftList, schedList, labelList, assignMap, ruleList, tplList, savedList] = await Promise.all([
       auth.api.listAccounts().catch(() => [] as AccountView[]),
       auth.api.listConversations().catch(() => [] as ConversationView[]),
       auth.api.listProviders().catch(() => [] as ProviderPreset[]),
@@ -216,7 +218,8 @@ export const useMailStore = defineStore('mailisle-mail', () => {
       auth.api.listLabels().catch(() => [] as MailLabelView[]),
       auth.api.getLabelAssignments().catch(() => ({} as Record<string, string[]>)),
       auth.api.listRules().catch(() => [] as MailRuleView[]),
-      auth.api.listTemplates().catch(() => [] as MailTemplateView[])
+      auth.api.listTemplates().catch(() => [] as MailTemplateView[]),
+      auth.api.listSavedSearches().catch(() => [] as SavedSearchView[])
     ])
     if (!auth.isAuthenticated || session !== auth.token) return
     accounts.value = accList
@@ -229,6 +232,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     labelAssignments.value = assignMap
     rules.value = ruleList
     templates.value = tplList
+    savedSearches.value = savedList
 
     if (accounts.value.length > 0) {
       triggerBackgroundSync()
@@ -266,6 +270,7 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     labelAssignments.value = {}
     rules.value = []
     templates.value = []
+    savedSearches.value = []
     historyResults.value = []
     historyWarnings.value = []
     liveMode.value = false
@@ -1260,6 +1265,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     labelAssignments,
     rules,
     templates,
+    savedSearches,
+    createSavedSearch,
+    deleteSavedSearch,
     detailCache,
     showToast,
     refreshConversations,
@@ -1267,6 +1275,19 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     triggerBackgroundSync,
     loadMailList: () => loadMailList()
   })
+
+  async function createSavedSearch(input: { name: string; query: string; icon?: string }): Promise<SavedSearchView> {
+    const created = await auth.api.createSavedSearch(input)
+    savedSearches.value = [...savedSearches.value, created]
+    showToast(tr(`Saved smart view "${created.name}"`, `已保存智能视图「${created.name}」`), 'success')
+    return created
+  }
+
+  async function deleteSavedSearch(id: string): Promise<void> {
+    await auth.api.deleteSavedSearch(id)
+    savedSearches.value = savedSearches.value.filter(s => s.id !== id)
+    showToast(tr('Removed smart view', '已移除智能视图'), 'info')
+  }
 
   return {
     accounts,
@@ -1303,6 +1324,9 @@ export const useMailStore = defineStore('mailisle-mail', () => {
     snoozedMessages,
     rules,
     templates,
+    savedSearches,
+    createSavedSearch,
+    deleteSavedSearch,
     pendingSends,
     contacts,
     queuedSend,

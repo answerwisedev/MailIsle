@@ -220,6 +220,14 @@ export interface AttachmentPreviewResult {
   note?: string | null
 }
 
+export interface SavedSearchView {
+  id: string
+  name: string
+  query: string
+  icon: string
+  createdAt: number
+}
+
 export interface UnsubscribeInfo {
   url?: string | null
   mailto?: string | null

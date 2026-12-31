@@ -37,9 +37,13 @@ class McpServerTest {
     @Autowired lateinit var secretVault: SecretVault
     @Autowired lateinit var mailCache: MailCache
 
+    private var registerIpSeq = 10
+
     private fun registerSession(username: String): String {
+        val ip = "10.0.1.${++registerIpSeq}"
         val body = mvc.perform(
             post("/api/v1/auth/register")
+                .with { it.remoteAddr = ip; it }
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(mapper.writeValueAsString(mapOf("username" to username, "password" to "StrongPass123!"))),
         ).andExpect(status().isOk).andReturn().response.contentAsString
@@ -819,5 +823,39 @@ class McpServerTest {
 
         val excludedByLabel = mailCache.search(ownerId = ownerId, rawQuery = """-label:Finance""")
         assertThat(excludedByLabel.map { it.id }).containsExactly("msg-old-2")
+    }
+
+    @Test
+    fun `SavedSearch CRUD syncs per-owner Smart Views and enforces isolation`() {
+        val alice = registerSession("sv_alice")
+        val bob = registerSession("sv_bob")
+
+        val createdRes = mvc.perform(
+            post("/api/v1/saved-searches")
+                .header("Authorization", "Bearer $alice")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"name":"Recent PDFs","query":"filename:pdf newer_than:30d","icon":"attachment"}"""),
+        ).andExpect(status().isCreated).andReturn().response.contentAsString
+        val viewId = mapper.readTree(createdRes).path("data").path("id").asText()
+        assertThat(viewId).isNotBlank()
+
+        // Alice sees her smart view; Bob does not and cannot delete Alice's view
+        val aliceList = mvc.perform(
+            get("/api/v1/saved-searches").header("Authorization", "Bearer $alice"),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(aliceList).contains("Recent PDFs").contains("filename:pdf newer_than:30d")
+
+        val bobList = mvc.perform(
+            get("/api/v1/saved-searches").header("Authorization", "Bearer $bob"),
+        ).andExpect(status().isOk).andReturn().response.contentAsString
+        assertThat(bobList).doesNotContain("Recent PDFs")
+
+        mvc.perform(
+            delete("/api/v1/saved-searches/$viewId").header("Authorization", "Bearer $bob"),
+        ).andExpect(status().isNotFound)
+
+        mvc.perform(
+            delete("/api/v1/saved-searches/$viewId").header("Authorization", "Bearer $alice"),
+        ).andExpect(status().isOk)
     }
 }

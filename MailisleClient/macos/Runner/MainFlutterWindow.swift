@@ -3,6 +3,8 @@ import FlutterMacOS
 import UserNotifications
 
 class MainFlutterWindow: NSWindow {
+  private var fileDropChannel: FlutterMethodChannel?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -17,11 +19,50 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerDesktopNotificationChannel(flutterViewController)
+    fileDropChannel = FlutterMethodChannel(
+      name: "ac.answer.mailisle/file_drop",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    self.registerForDraggedTypes([.fileURL])
     DispatchQueue.main.async {
       (NSApp.delegate as? AppDelegate)?.ensureStatusItem()
     }
 
     super.awakeFromNib()
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    let hasFiles = sender.draggingPasteboard.canReadObject(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    )
+    if hasFiles {
+      fileDropChannel?.invokeMethod("dragState", arguments: true)
+      return .copy
+    }
+    return []
+  }
+
+  override func draggingExited(_ sender: NSDraggingInfo?) {
+    fileDropChannel?.invokeMethod("dragState", arguments: false)
+  }
+
+  override func draggingEnded(_ sender: NSDraggingInfo) {
+    fileDropChannel?.invokeMethod("dragState", arguments: false)
+  }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    fileDropChannel?.invokeMethod("dragState", arguments: false)
+    guard let urls = sender.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    ) as? [URL] else {
+      return false
+    }
+    let paths = urls.filter { $0.isFileURL }.map { $0.path }
+    guard !paths.isEmpty else { return false }
+    fileDropChannel?.invokeMethod("filesDropped", arguments: paths)
+    return true
   }
 
   private func registerDesktopNotificationChannel(_ controller: FlutterViewController) {

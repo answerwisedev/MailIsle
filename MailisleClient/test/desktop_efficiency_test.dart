@@ -8,6 +8,7 @@ import 'package:mailisle/app_state.dart';
 import 'package:mailisle/mail_media.dart';
 import 'package:mailisle/models.dart';
 import 'package:mailisle/platform/desktop_clipboard.dart';
+import 'package:mailisle/platform/desktop_file_drop.dart';
 import 'package:mailisle/platform/desktop_keyboard.dart';
 import 'package:mailisle/ui/compose_dialog.dart';
 import 'package:mailisle/ui/desktop_efficiency.dart';
@@ -523,6 +524,123 @@ void main() {
         ),
         AttachmentKind.document,
       );
+    },
+  );
+
+  test('mentionsForgottenAttachment catches missing files and ignores quoted replies', () {
+    expect(mentionsForgottenAttachment('合同', '请查收附件中的PDF。', false), isTrue);
+    expect(
+      mentionsForgottenAttachment('Report', 'Please find attached the deck.', false),
+      isTrue,
+    );
+    expect(mentionsForgottenAttachment('合同', '请查收附件。', true), isFalse);
+    expect(
+      mentionsForgottenAttachment(
+        'Re: Sync',
+        '好的，准时参加。\n\n—— 原始邮件 ——\n> 请看附件材料',
+        false,
+      ),
+      isFalse,
+    );
+  });
+
+  testWidgets(
+    'MailShell Command Palette (Ctrl+K), Smart Views, Compose file drop, Markdown toolbar, and forgotten-attachment guard work',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final state = testState(
+        withAccount: true,
+        onMailAction: (request) async {
+          if (request.url.path.endsWith('/saved-searches')) {
+            return jsonResponse([
+              {
+                'id': 'sv-1',
+                'name': '近30天PDF',
+                'query': 'filename:pdf newer_than:30d',
+                'icon': 'attachment',
+                'createdAt': 1000,
+              },
+            ]);
+          }
+          return jsonResponse(true);
+        },
+      );
+      await state.start();
+      await state.authenticate('tester', 'test-password-long');
+      await state.loadInbox();
+      await state.loadSavedSearches();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: const MaterialApp(home: MailShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Sidebar displays synced Smart Views
+      expect(find.text('智能视图'), findsOneWidget);
+      expect(find.text('近30天PDF'), findsOneWidget);
+
+      // Open Command Palette via button and filter for Smart View
+      await tester.tap(find.byTooltip('命令面板 (⌘/Ctrl+K)'));
+      await tester.pumpAndSettle();
+      expect(find.text('MailIsle 命令面板'), findsOneWidget);
+      await tester.enterText(
+        find.byWidgetPredicate(
+          (w) =>
+              w is TextField &&
+              w.decoration?.hintText?.contains('输入命令') == true,
+        ),
+        'PDF',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('filename:pdf newer_than:30d'), findsOneWidget);
+
+      // Close Command Palette & open Compose
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('写邮件'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposeDialog), findsOneWidget);
+
+      // Fill recipient and mention attachment without attaching -> guard triggers
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '收件人'),
+        'bob@example.com',
+      );
+      await tester.enterText(
+        find.byWidgetPredicate(
+          (w) =>
+              w is TextField &&
+              w.decoration?.hintText?.contains('写下你的消息') == true,
+        ),
+        '请查收附件中的最新方案。',
+      );
+      await tester.tap(find.text('发送邮件'));
+      await tester.pumpAndSettle();
+      expect(find.text('似乎忘记添加附件？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // Simulate native file drag-and-drop -> attaches file cleanly
+      debugSimulateDesktopFileDrop([
+        (name: 'proposal.pdf', bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46])),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('proposal.pdf'), findsOneWidget);
+
+      // Enable Rich Formatting -> Markdown toolbar & live HTML Preview toggle appear
+      await tester.tap(find.text('富文本排版'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('粗体 (**文字**)'), findsOneWidget);
+      await tester.tap(find.text('预览排版'));
+      await tester.pumpAndSettle();
+      expect(find.text('返回编辑'), findsOneWidget);
     },
   );
 }

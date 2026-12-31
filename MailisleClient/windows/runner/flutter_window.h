@@ -43,6 +43,10 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       notification_channel_;
 
+  // Method channel for native OS file drag-and-drop into the window.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      file_drop_channel_;
+
   NOTIFYICONDATAW tray_icon_data_ = {};
   HICON tray_icon_ = nullptr;
   bool tray_added_ = false;

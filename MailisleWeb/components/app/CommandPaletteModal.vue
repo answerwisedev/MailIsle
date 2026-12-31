@@ -175,6 +175,17 @@ const commands = computed<PaletteCommand[]>(() => {
     }
   ]
 
+  for (const sv of mail.savedSearches) {
+    list.push({
+      id: `sv-${sv.id}`,
+      group: 'view',
+      title: `★ ${sv.name}`,
+      subtitle: sv.query,
+      keywords: `smart view saved search ${sv.name} ${sv.query} 智能视图 收藏搜索`,
+      run: () => emit('openQuickView', sv.query)
+    })
+  }
+
   for (const acc of mail.accounts) {
     list.push({
       id: `acc-${acc.id}`,

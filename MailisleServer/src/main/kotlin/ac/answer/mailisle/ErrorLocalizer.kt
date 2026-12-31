@@ -425,5 +425,8 @@ object ErrorLocalizer {
         "演示请求过于频繁，请一分钟后重试" to "Too many demo requests. Please try again in a minute.",
         "演示账号尚未就绪" to "The demo account is not ready yet.",
         "演示模式为只读体验，不支持发送、删除或修改设置，请免费注册账号使用完整功能" to "Read-only demo mode does not allow sending, deleting, or changing settings. Sign up free to use all features.",
+        "智能视图名称需为 1–80 个字符" to "Smart view name must be 1–80 characters.",
+        "搜索条件需为 1–500 个字符" to "Search query must be 1–500 characters.",
+        "智能视图不存在" to "Smart view not found.",
     )
 }

@@ -314,6 +314,11 @@ extension _MailShellSearch on _MailShellState {
                           : const Icon(Icons.manage_search, size: 19),
                     ),
                     IconButton(
+                      tooltip: t('保存为智能视图', 'Save as Smart View'),
+                      onPressed: () => unawaited(_promptSaveSmartView(state)),
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                    ),
+                    IconButton(
                       tooltip: t('清空邮件筛选文字', 'Clear search'),
                       onPressed: () {
                         _update(() {
